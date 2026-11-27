@@ -31,6 +31,7 @@ from PIL import Image, ImageColor, ImageDraw
 
 from ocrmypdf._concurrent import Executor
 from ocrmypdf._exec import unpaper
+from ocrmypdf._iotarget import IOKind, IOTarget
 from ocrmypdf._jobcontext import PageContext, PdfContext
 from ocrmypdf._metadata import metadata_fixup, repair_docinfo_nuls
 from ocrmypdf._options import OcrOptions, PathOrIO, ProcessingMode, TaggedPdfMode
@@ -1752,16 +1753,18 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
     return False
 
 
-def copy_final(input_file: Path, output_file: PathOrIO) -> None:
+def copy_final(input_file: Path, output_file: IOTarget | PathOrIO) -> None:
     """Copy the final temporary file to the output destination.
 
     Args:
         input_file: The intermediate input file to copy.
-        output_file: The output file to copy to.
+        output_file: Where to copy it: an :class:`IOTarget`, or an output
+            option value, where ``'-'`` means standard output.
     """
-    log.debug('%s -> %s', input_file, output_file)
+    destination = IOTarget.destination(output_file)
+    log.debug('%s -> %s', input_file, destination)
     with input_file.open('rb') as input_stream:
-        if output_file == '-':
+        if destination.kind is IOKind.STDOUT:
             fd = get_protected_stdout_fd()
             if fd is not None:
                 # Stdout protection is active: write to the preserved real
@@ -1774,8 +1777,8 @@ def copy_final(input_file: Path, output_file: PathOrIO) -> None:
                 # No protection installed (e.g. plain API use): legacy behavior.
                 copyfileobj(input_stream, sys.stdout.buffer)  # type: ignore[misc]
                 sys.stdout.flush()
-        elif hasattr(output_file, 'writable'):
-            output_stream = cast(BinaryIO, output_file)
+        elif destination.is_stream:
+            output_stream = cast(BinaryIO, destination.stream)
             copyfileobj(input_stream, output_stream)  # type: ignore[misc]
             with suppress(AttributeError):
                 output_stream.flush()
@@ -1783,9 +1786,8 @@ def copy_final(input_file: Path, output_file: PathOrIO) -> None:
             # At this point we overwrite the output_file specified by the user
             # use copyfileobj because then we use open() to create the file and
             # get the appropriate umask, ownership, etc.
-            # The `hasattr` check above already ruled out stream-like objects.
-            assert isinstance(output_file, str | bytes | os.PathLike)
-            output_path = Path(os.fsdecode(output_file))
+            assert destination.path is not None
+            output_path = destination.path
             if _replace_existing_file(input_stream, output_path):
                 return
             with output_path.open('w+b') as output_stream:

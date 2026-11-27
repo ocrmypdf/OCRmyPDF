@@ -559,9 +559,10 @@ def report_output_pdf(
     *,
     plugin_manager: OcrmypdfPluginManager,
 ) -> ExitCode:
-    if options.output_file == '-':
+    destination = options.output_target
+    if destination.is_stdio:
         log.info("Output sent to stdout")
-    elif hasattr(options.output_file, 'writable') and options.output_file.writable():
+    elif destination.is_stream:
         log.info("Output written to stream")
     elif samefile(options.output_file, Path(os.devnull)):
         pass  # Say nothing when sending to dev null

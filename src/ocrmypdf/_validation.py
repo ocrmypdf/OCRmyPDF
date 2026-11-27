@@ -20,6 +20,7 @@ import pikepdf
 
 from ocrmypdf._defaults import DEFAULT_ROTATE_PAGES_THRESHOLD
 from ocrmypdf._exec import unpaper
+from ocrmypdf._iotarget import IOKind
 from ocrmypdf._options import OcrOptions, ProcessingMode
 from ocrmypdf._plugin_manager import OcrmypdfPluginManager
 from ocrmypdf._stdoutprotect import protected_stdout_isatty
@@ -87,36 +88,9 @@ def check_options_languages(
         raise MissingDependencyError(msg)
 
 
-def _same_target(a: object, b: object) -> bool:
-    """Return True if two option values denote the same file.
-
-    A plain ``==`` only catches byte-identical strings, so ``out.txt`` and
-    ``./out.txt`` -- or a ``Path`` against the equivalent ``str`` -- would slip
-    through. Canonicalize both sides instead: ``os.path.realpath`` resolves
-    ``.``, ``..`` and symlinks while tolerating a path that does not exist yet
-    (the sidecar usually does not), and ``os.path.normcase`` folds case on
-    platforms where the filesystem does.
-
-    Streams and the ``-`` (stdout) sentinel are not filesystem paths and are
-    compared only for identity.
-    """
-    if a is b:
-        return True
-    if not isinstance(a, str | os.PathLike) or not isinstance(b, str | os.PathLike):
-        return False
-    if a == '-' or b == '-':
-        return False
-    return _norm_target(a) == _norm_target(b)
-
-
-def _norm_target(path: str | os.PathLike[str]) -> Path:
-    """Canonicalize a path for same-file comparison."""
-    return Path(os.path.normcase(os.path.realpath(os.fspath(path))))
-
-
 def check_options_sidecar(options: OcrOptions) -> None:
     if options.sidecar == '\0':
-        if options.output_file == '-':
+        if options.output_target.is_stdio:
             raise BadArgsError("--sidecar filename needed when output file is stdout.")
         elif options.output_file == os.devnull:
             raise BadArgsError(
@@ -131,11 +105,12 @@ def check_options_sidecar(options: OcrOptions) -> None:
                 "--sidecar filename needed when output file is not a path."
             )
         options.sidecar = os.fspath(options.output_file) + '.txt'
-    # stdin ('-') and stdout ('-') are distinct streams even though both share
-    # the '-' sentinel
-    if (
-        _same_target(options.sidecar, options.input_file) and options.sidecar != '-'
-    ) or _same_target(options.sidecar, options.output_file):
+    sidecar = options.sidecar_target
+    if sidecar is None:
+        return
+    if sidecar.same_target(options.input_target) or sidecar.same_target(
+        options.output_target
+    ):
         raise BadArgsError(
             "--sidecar file must be different from the input and output files"
         )
@@ -239,16 +214,16 @@ class InputFile:
 
 
 def create_input_file(options: OcrOptions, work_folder: Path) -> InputFile:
-    if options.input_file == '-':
-        # stdin
+    source = options.input_target
+    if source.kind is IOKind.STDIN:
         log.info('reading file from standard input')
         target = work_folder / 'stdin'
         with target.open('wb') as stream_buffer:
             copyfileobj(sys.stdin.buffer, stream_buffer)
         return InputFile(target, "stdin")
-    elif hasattr(options.input_file, 'readable'):
-        input_stream = cast(BinaryIO, options.input_file)
-        if not input_stream.readable():
+    elif source.is_stream:
+        input_stream = cast(BinaryIO, source.stream)
+        if not getattr(input_stream, 'readable', lambda: True)():
             raise InputFileError("Input file stream is not readable")
         log.info('reading file from input stream')
         target = work_folder / 'stream'
@@ -256,15 +231,13 @@ def create_input_file(options: OcrOptions, work_folder: Path) -> InputFile:
             copyfileobj(input_stream, stream_buffer)
         return InputFile(target, "stream")
     else:
-        # The branches above already ruled out the stdin sentinel and
-        # stream-like objects, so this must be a filesystem path.
-        assert isinstance(options.input_file, str | bytes | os.PathLike)
+        assert source.path is not None
         try:
             target = work_folder / 'origin'
-            safe_symlink(options.input_file, target)
-            return InputFile(target, os.fsdecode(options.input_file))
+            safe_symlink(source.path, target)
+            return InputFile(target, str(source))
         except FileNotFoundError as e:
-            msg = f"File not found - {os.fsdecode(options.input_file)}"
+            msg = f"File not found - {source}"
             if running_in_docker():  # pragma: no cover
                 msg += (
                     "\nDocker cannot access your working directory unless you "
@@ -288,7 +261,8 @@ def create_input_file(options: OcrOptions, work_folder: Path) -> InputFile:
 
 
 def check_requested_output_file(options: OcrOptions) -> None:
-    if options.output_file == '-':
+    destination = options.output_target
+    if destination.kind is IOKind.STDOUT:
         # When stdout protection is active, fd 1 has been redirected to stderr,
         # so sys.stdout.isatty() would report stderr's status. Consult the
         # preserved real stdout instead, falling back when protection is off.
@@ -301,23 +275,22 @@ def check_requested_output_file(options: OcrOptions) -> None:
                 "is connected to a terminal.  Please redirect stdout to a "
                 "file."
             )
-    elif hasattr(options.output_file, 'writable'):
-        if not options.output_file.writable():
+    elif destination.is_stream:
+        if not getattr(destination.stream, 'writable', lambda: True)():
             raise OutputFileAccessError("Output stream is not writable")
-    elif not is_file_writable(options.output_file):
+    elif destination.path is not None and not is_file_writable(destination.path):
         raise OutputFileAccessError(
-            f"Output file location ({os.fsdecode(options.output_file)}) is not a "
-            "writable file."
+            f"Output file location ({destination}) is not a writable file."
         )
 
     if (
         options.no_overwrite
-        and not hasattr(options.output_file, 'writable')
-        and options.output_file != '-'
-        and Path(str(options.output_file)).exists()
+        and destination.is_path
+        and destination.path is not None
+        and destination.path.exists()
     ):
         raise OutputFileAccessError(
-            f"Output file already exists: {os.fsdecode(options.output_file)}\n"
+            f"Output file already exists: {destination}\n"
             "To overwrite it, omit the --no-overwrite / -n option."
         )
 
