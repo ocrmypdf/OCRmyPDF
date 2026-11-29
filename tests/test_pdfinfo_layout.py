@@ -22,6 +22,11 @@ from pikepdf import Dictionary, Name
 
 from ocrmypdf.exceptions import EncryptedPdfError, InputFileError
 from ocrmypdf.pdfinfo import PdfInfo
+from ocrmypdf.pdfinfo._symbol_encodings import (
+    BUILTIN_ENCODINGS,
+    glyph_to_unicode,
+    glyph_width,
+)
 from ocrmypdf.pdfinfo.layout import (
     LayoutResourceManager,
     LTStateAwareChar,
@@ -327,6 +332,116 @@ class TestLayoutResourceManager:
             'DescendantFonts': [descendant],
         }
         assert LayoutResourceManager().get_font(1, spec).is_multibyte()
+
+
+class TestSymbolicStandardFonts:
+    SHOW = b'BT /F 10 Tf 20 100 Td <%s> Tj ET'
+
+    @staticmethod
+    def font(basefont, **kwargs):
+        def build(pdf):
+            return Dictionary(
+                Type=Name.Font,
+                Subtype=Name.Type1,
+                BaseFont=Name('/' + basefont),
+                **{
+                    key: value(pdf) if callable(value) else value
+                    for key, value in kwargs.items()
+                },
+            )
+
+        return build
+
+    @pytest.mark.parametrize('fontname', ['Symbol', 'ZapfDingbats'])
+    def test_tables_match_reportlab(self, fontname):
+        fontdata = pytest.importorskip('reportlab.pdfbase._fontdata')
+        expected = fontdata.encodings[f'{fontname}Encoding']
+        actual = BUILTIN_ENCODINGS[fontname]
+        assert dict(actual) == {c: name for c, name in enumerate(expected) if name}
+        for glyph in actual.values():
+            width = fontdata.widthsByFontGlyph[fontname][glyph]
+            assert glyph_width(fontname, glyph) == width
+            assert glyph_to_unicode(fontname, glyph)
+
+    def test_dingbat_characters_match_fonttools(self):
+        agl = pytest.importorskip('fontTools.agl')
+        for glyph in BUILTIN_ENCODINGS['ZapfDingbats'].values():
+            assert glyph_to_unicode('ZapfDingbats', glyph) == agl.toUnicode(
+                glyph, isZapfDingbats=True
+            )
+
+    @pytest.mark.parametrize(
+        'fontname, kwargs, codes, text, width',
+        [
+            ('ZapfDingbats', {}, b'34', '\u2714', 846),
+            ('Symbol', {}, b'6162', '\u03b1\u03b2', 631 + 549),
+            # ToUnicode decides the text, but must not cost us the widths
+            (
+                'ZapfDingbats',
+                {
+                    'ToUnicode': lambda pdf: pdf.make_stream(
+                        b'1 beginbfchar <34> <0078> endbfchar'
+                    )
+                },
+                b'34',
+                'x',
+                846,
+            ),
+            # Differences apply on top of the built-in encoding
+            (
+                'ZapfDingbats',
+                {'Encoding': Dictionary(Differences=[0x41, Name.a20])},
+                b'4134',
+                '\u2714\u2714',
+                846 * 2,
+            ),
+        ],
+    )
+    def test_text_and_width(self, tmp_path, fontname, kwargs, codes, text, width):
+        pdf = make_font_pdf(
+            tmp_path / 'a.pdf', self.font(fontname, **kwargs), content=self.SHOW % codes
+        )
+        with PdfMinerState(pdf, pscript5_mode=False) as state:
+            page = state.get_page_analysis(0)
+        (box,) = get_text_boxes(page)
+        assert box.get_text().strip() == text
+        assert box.width == pytest.approx(width / 100)
+        (info,) = get_boxes(pdf)
+        assert not info.is_corrupt
+
+    def test_unknown_glyph_in_differences_is_not_mapped(self):
+        spec = {
+            'Subtype': LIT('Type1'),
+            'BaseFont': LIT('ZapfDingbats'),
+            'Encoding': {'Differences': [0x41, LIT('nonesuch'), 0x34, LIT('a99999')]},
+        }
+        font = LayoutResourceManager().get_font(None, spec)
+        for code in (0x41, 0x34):
+            with pytest.raises(PDFUnicodeNotDefined):
+                font.to_unichr(code)
+
+    def test_explicit_base_encoding_is_left_alone(self):
+        spec = {
+            'Subtype': LIT('Type1'),
+            'BaseFont': LIT('Symbol'),
+            'Encoding': LIT('WinAnsiEncoding'),
+        }
+        assert LayoutResourceManager().get_font(None, spec).to_unichr(0x61) == 'a'
+
+    def test_embedded_font_is_corrupt_but_has_width(self, tmp_path):
+        font = self.font(
+            'Symbol',
+            FirstChar=0x61,
+            LastChar=0x62,
+            Widths=[700, 800],
+            FontDescriptor=lambda pdf: Dictionary(
+                FontName=Name.Symbol, Flags=4, FontFile3=pdf.make_stream(b'')
+            ),
+        )
+        pdf = make_font_pdf(tmp_path / 'a.pdf', font, content=self.SHOW % b'6162')
+        (box,) = get_boxes(pdf)
+        assert box.is_corrupt
+        assert box.bbox[2] - box.bbox[0] == pytest.approx(15)
 
 
 class TestPdfMinerState:

@@ -22,6 +22,7 @@ from pdfminer.pdfdevice import PDFTextSeq
 from pdfminer.pdfdocument import PDFTextExtractionNotAllowed
 from pdfminer.pdffont import (
     FONT_METRICS,
+    FontWidthDict,
     PDFFont,
     PDFSimpleFont,
     PDFTrueTypeFont,
@@ -30,10 +31,16 @@ from pdfminer.pdffont import (
 )
 from pdfminer.pdfinterp import PDFGraphicState, PDFResourceManager, PDFTextState
 from pdfminer.pdfpage import PDFPage
-from pdfminer.pdftypes import dict_value
+from pdfminer.pdftypes import dict_value, int_value, list_value, num_value, resolve1
+from pdfminer.psparser import PSLiteral, literal_name
 from pdfminer.utils import Matrix, bbox2str, matrix2str
 
 from ocrmypdf.exceptions import EncryptedPdfError, InputFileError
+from ocrmypdf.pdfinfo._symbol_encodings import (
+    BUILTIN_ENCODINGS,
+    glyph_to_unicode,
+    glyph_width,
+)
 
 if sys.version_info >= (3, 13):
     from warnings import deprecated
@@ -74,10 +81,48 @@ def _has_unknown_encoding(font: PDFSimpleFont, spec: Mapping[str, Any]) -> bool:
     if font.basefont in FONT_METRICS:
         # Not only is the encoding known; pdfminer.six looks up the widths of these
         # fonts by character, so without a mapping all text would have zero width
-        return font.basefont in SYMBOLIC_STANDARD_FONTS
+        return False
     if isinstance(font, PDFTrueTypeFont) or _is_embedded(spec):
         return True
     return font.flags & (FLAG_SYMBOLIC | FLAG_NONSYMBOLIC) != FLAG_NONSYMBOLIC
+
+
+def _use_builtin_encoding(font: PDFType1Font, spec: Mapping[str, Any]) -> None:
+    """Give a Symbol or ZapfDingbats font its built-in encoding and widths."""
+    basefont = font.basefont
+    if _is_embedded(spec):
+        # The embedded font program may be encoded in some other way. pdfminer.six
+        # uses the standard font's widths by character; use the font's own.
+        first = int_value(spec.get('FirstChar', 0))
+        widths = list_value(spec.get('Widths', []))
+        font.widths = {
+            code: num_value(width) for code, width in enumerate(widths, start=first)
+        }
+        if not font.unicode_map and 'Encoding' not in spec:
+            font.cid2unicode = {}
+        return
+
+    encoding = resolve1(spec.get('Encoding', {}))
+    if not isinstance(encoding, dict) or 'BaseEncoding' in encoding:
+        return  # An explicit base encoding replaces the built-in encoding
+    glyphs = dict(BUILTIN_ENCODINGS[basefont])
+    code = 0
+    for item in map(resolve1, list_value(encoding.get('Differences', []))):
+        if isinstance(item, int):
+            code = item
+        elif isinstance(item, PSLiteral):
+            glyphs[code] = str(literal_name(item))
+            code += 1
+
+    cid2unicode: dict[int, str] = {}
+    code_widths: FontWidthDict = {}
+    for code, glyph in glyphs.items():
+        if (char := glyph_to_unicode(basefont, glyph)) is not None:
+            cid2unicode[code] = char
+        if (width := glyph_width(basefont, glyph)) is not None:
+            code_widths[code] = width
+    font.cid2unicode = cid2unicode
+    font.widths = code_widths
 
 
 class LayoutResourceManager(PDFResourceManager):
@@ -92,7 +137,9 @@ class LayoutResourceManager(PDFResourceManager):
         if objid and objid in self._cached_fonts:
             return self._cached_fonts[objid]
         font = super().get_font(objid, spec)
-        if isinstance(font, PDFSimpleFont) and _has_unknown_encoding(font, spec):
+        if isinstance(font, PDFType1Font) and font.basefont in SYMBOLIC_STANDARD_FONTS:
+            _use_builtin_encoding(font, spec)
+        elif isinstance(font, PDFSimpleFont) and _has_unknown_encoding(font, spec):
             # Replace, don't clear: this dict is shared by all fonts
             font.cid2unicode = {}
         return font
