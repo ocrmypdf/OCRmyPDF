@@ -1,4 +1,5 @@
 % SPDX-FileCopyrightText: 2025 James R. Barlow
+% SPDX-FileCopyrightText: 2026 Sviatoslav Barbutsa
 % SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Cookbook
@@ -550,6 +551,27 @@ OCR quality will suffer if the resolution of input images is not correct
 will also be incorrect).
 
 ## PDF optimization
+
+If you scan at 600 DPI to recognize small print but want to deliver a
+300 DPI copy, use `--output-dpi`:
+
+```bash
+ocrmypdf --output-dpi 300 scan.pdf searchable.pdf
+```
+
+OCR runs at its usual resolution. The output uses fewer pixels for the
+scan, keeping the page size and the position of the searchable text.
+An image below 300 DPI keeps its pixels. In Python, pass `output_dpi=300`
+to `ocrmypdf.ocr()`.
+
+The cap applies throughout the output document, including with `--optimize 0`.
+When the same image is drawn at several sizes, OCRmyPDF sizes it for its
+largest placement. Smaller copies can therefore have a higher effective DPI.
+Images used by annotations, patterns, glyphs, or soft masks keep their original
+pixels. So do images with transparency, masks, or unsupported color encodings.
+JBIG2 images need `jbig2dec` to be resized. Black-and-white scans may take
+more space because OCRmyPDF uses gray pixels to preserve thin strokes when
+reducing their resolution.
 
 By default OCRmyPDF will attempt to perform lossless optimizations on
 the images inside PDFs after OCR is complete. Optimization is performed
