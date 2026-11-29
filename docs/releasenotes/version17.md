@@ -24,6 +24,19 @@
 - Fixed internal links being disabled when their destination is an explicit
   page reference rather than a named destination. Such links were wrongly
   treated as pointing to a missing named destination. Thanks @bbmedia.
+- Importing `ocrmypdf` no longer modifies pdfminer.six or fpdf2. Previously,
+  other users of pdfminer.six in the same process could not extract text in
+  fonts with neither an `/Encoding` nor a `/ToUnicode`, such as plain
+  `/Helvetica`, once OCRmyPDF had been imported. The fpdf2 patch is no longer
+  needed as of fpdf2 2.9.0.
+- Fixed `--redo-ocr` overlooking existing text in standard fonts, including
+  Symbol and ZapfDingbats, that do not declare an encoding.
+- Fixed `--redo-ocr` always failing when using worker processes, for files
+  with enough pages to need more than one worker.
+- Errors while examining pages for `--redo-ocr` are now reported, instead of
+  an unrelated `AttributeError`.
+- Removed a workaround for Type 3 fonts in PDFs created by PScript5.dll. Current
+  versions of pdfminer.six do not need it, and it could misplace text.
 
 **Other**
 
