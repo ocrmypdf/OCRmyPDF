@@ -12,7 +12,7 @@ readme = "README.md"
 license = "MPL-2.0"
 requires-python = ">=3.11"
 dependencies = [
-  "fpdf2>=2.9.0",
+  "fpdf2>=2.9.0", # limits CMap blocks to 100 entries (gh #1747)
   "img2pdf>=0.6",
   "packaging>=20",
   "pdfminer.six>=20260107", # fixes parsing of tokens split across the read buffer/streams (gh #1361)
