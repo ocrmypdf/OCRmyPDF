@@ -5,28 +5,30 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import patch
 
+import pikepdf
 import pytest
+from pdfminer.encodingdb import EncodingDB
 from pdfminer.layout import LTChar, LTPage
 from pdfminer.pdfcolor import PREDEFINED_COLORSPACE
 from pdfminer.pdfdocument import PDFTextExtractionNotAllowed
-from pdfminer.pdffont import PDFFont, PDFType3Font
+from pdfminer.pdffont import PDFFont, PDFUnicodeNotDefined
 from pdfminer.pdfinterp import PDFGraphicState, PDFTextState
 from pdfminer.pdfpage import PDFPage
+from pdfminer.pdftypes import PDFStream
+from pdfminer.psparser import LIT
+from pikepdf import Dictionary, Name
 
 from ocrmypdf.exceptions import EncryptedPdfError, InputFileError
+from ocrmypdf.pdfinfo import PdfInfo
 from ocrmypdf.pdfinfo.layout import (
+    LayoutResourceManager,
     LTStateAwareChar,
     PdfMinerState,
     _is_undefined_char,
     get_page_analysis,
     get_text_boxes,
-    patch_pdfminer,
-    pdftype3font__pscript5_get_ascent,
-    pdftype3font__pscript5_get_descent,
-    pdftype3font__pscript5_get_height,
 )
 
 UNDEFINED = '�'
@@ -129,59 +131,202 @@ def test_is_compatible_rejects_plain_ltchar():
     assert make_char('A').is_compatible(plain) is False
 
 
-def make_type3_stub(bbox=(0, 0, 100, 200), ascent=800, descent=-200, vscale=0.001):
-    return SimpleNamespace(bbox=bbox, ascent=ascent, descent=descent, vscale=vscale)
+def make_font_pdf(path, font, *, content=None, creator=None, in_form=False):
+    """Write a one page PDF that shows text with a font given as a function of pdf."""
+    content = content or b'BT /F 10 Tf 20 100 Td (Hello) Tj ET'
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(200, 200))
+    resources = Dictionary(Font=Dictionary(F=pdf.make_indirect(font(pdf))))
+    if in_form:
+        form = pdf.make_stream(
+            content,
+            Type=Name.XObject,
+            Subtype=Name.Form,
+            BBox=[0, 0, 200, 200],
+            Resources=resources,
+        )
+        page.Resources = Dictionary(XObject=Dictionary(X=form))
+        page.Contents = pdf.make_stream(b'/X Do')
+    else:
+        page.Resources = resources
+        page.Contents = pdf.make_stream(content)
+    if creator:
+        pdf.docinfo[Name.Creator] = creator
+    pdf.save(path)
+    return path
 
 
-def test_pscript5_height_from_bbox():
-    assert pdftype3font__pscript5_get_height(make_type3_stub()) == 200
+def bare_helvetica(pdf):
+    return Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)
 
 
-def test_pscript5_height_falls_back_to_ascent_minus_descent():
-    """A degenerate (zero-height) FontBBox is the bug this patch exists for."""
-    stub = make_type3_stub(bbox=(0, 50, 100, 50))
-    assert pdftype3font__pscript5_get_height(stub) == 1000
-
-
-@pytest.mark.parametrize('vscale', [0.001, -0.001])
-def test_pscript5_metrics_follow_sign_of_vscale(vscale):
-    """PScript5 encodes a flipped glyph space in the sign of vscale."""
-    stub = make_type3_stub(vscale=vscale)
-    sign = 1 if vscale > 0 else -1
-    assert pdftype3font__pscript5_get_height(stub) == 200 * sign
-    assert pdftype3font__pscript5_get_ascent(stub) == 800 * sign
-    assert pdftype3font__pscript5_get_descent(stub) == -200 * sign
-
-
-def test_patch_pdfminer_installs_and_removes_patches():
-    original = (
-        PDFType3Font.get_ascent,
-        PDFType3Font.get_descent,
-        PDFType3Font.get_height,
+def symbolic_truetype(pdf):
+    """Return an embedded, symbolic TrueType font with no encoding."""
+    return Dictionary(
+        Type=Name.Font,
+        Subtype=Name.TrueType,
+        BaseFont=Name('/ABCDEF+Foo'),
+        FirstChar=0,
+        LastChar=255,
+        Widths=[500] * 256,
+        FontDescriptor=Dictionary(
+            Type=Name.FontDescriptor,
+            FontName=Name('/ABCDEF+Foo'),
+            Flags=4,
+            FontBBox=[0, 0, 1000, 1000],
+            FontFile2=pdf.make_stream(b''),
+        ),
     )
-    with patch_pdfminer(True):
-        assert PDFType3Font.get_ascent is pdftype3font__pscript5_get_ascent
-        assert PDFType3Font.get_descent is pdftype3font__pscript5_get_descent
-        assert PDFType3Font.get_height is pdftype3font__pscript5_get_height
-    assert (
-        PDFType3Font.get_ascent,
-        PDFType3Font.get_descent,
-        PDFType3Font.get_height,
-    ) == original
 
 
-def test_patch_pdfminer_disabled_is_a_no_op():
-    original = (
-        PDFType3Font.get_ascent,
-        PDFType3Font.get_descent,
-        PDFType3Font.get_height,
+def type3_font(bbox):
+    def build(pdf):
+        glyph = pdf.make_stream(b'40 0 4 -39 34 1 d1 4 -39 30 40 re f')
+        return Dictionary(
+            Type=Name.Font,
+            Subtype=Name.Type3,
+            FontBBox=bbox,
+            FontMatrix=[1 / 83, 0, 0, -1 / 83, 0, 0],
+            FirstChar=0,
+            LastChar=255,
+            Widths=[40] * 256,
+            CharProcs=Dictionary({'/g258': glyph}),
+            Encoding=Dictionary(
+                Type=Name.Encoding, Differences=[ord('H'), Name('/g258')]
+            ),
+        )
+
+    return build
+
+
+def get_boxes(path):
+    return PdfInfo(path, detailed_analysis=True, max_workers=1)[0]._textboxes
+
+
+@pytest.mark.parametrize('in_form', [False, True])
+def test_bare_standard_font_is_normal_text(tmp_path, in_form):
+    """A standard font with no /Encoding is readable and has nonzero width."""
+    pdf = make_font_pdf(tmp_path / 'a.pdf', bare_helvetica, in_form=in_form)
+    (box,) = get_boxes(pdf)
+    assert not box.is_corrupt
+    # H, e, l, l, o in Helvetica
+    assert box.bbox[2] - box.bbox[0] == pytest.approx(
+        (722 + 556 + 222 + 222 + 556) / 100
     )
-    with patch_pdfminer(False):
-        assert (
-            PDFType3Font.get_ascent,
-            PDFType3Font.get_descent,
-            PDFType3Font.get_height,
-        ) == original
+
+
+@pytest.mark.parametrize('in_form', [False, True])
+def test_embedded_font_with_unread_encoding_is_corrupt(tmp_path, in_form):
+    pdf = make_font_pdf(tmp_path / 'a.pdf', symbolic_truetype, in_form=in_form)
+    (box,) = get_boxes(pdf)
+    assert box.is_corrupt
+
+
+@pytest.mark.parametrize('creator', [None, 'PScript5.dll Version 5.2.2'])
+@pytest.mark.parametrize('bbox', [[0, 0, 1, -1], [-5, -18, 80, 70]])
+def test_type3_box_has_font_size_height(tmp_path, bbox, creator):
+    """A placeholder FontBBox must not shrink or displace Type 3 text."""
+    pdf = make_font_pdf(
+        tmp_path / 'a.pdf',
+        type3_font(bbox),
+        creator=creator,
+        content=b'BT /F 10 Tf 20 100 Td (HH) Tj ET',
+    )
+    (box,) = get_boxes(pdf)
+    x0, y0, x1, y1 = box.bbox
+    assert y1 - y0 == pytest.approx(10)
+    assert y0 == pytest.approx(100, abs=3)
+    assert x1 - x0 == pytest.approx(2 * 10 * 40 / 83, abs=0.01)
+
+
+class TestLayoutResourceManager:
+    DESCRIPTOR = {'FontName': LIT('Foo'), 'FontBBox': [0, 0, 1000, 1000]}
+
+    def font(self, subtype, basefont='Foo', flags=None, **kwargs):
+        descriptor = dict(self.DESCRIPTOR, Flags=flags or 0)
+        for key in [k for k in kwargs if k.startswith('FontFile')]:
+            descriptor[key] = kwargs.pop(key)
+        spec = {
+            'Type': LIT('Font'),
+            'Subtype': LIT(subtype),
+            'BaseFont': LIT(basefont),
+            'FontDescriptor': descriptor,
+            **kwargs,
+        }
+        if subtype == 'Type3':
+            spec.update(FontBBox=[0, 0, 1, 1], FontMatrix=[1, 0, 0, 1, 0, 0])
+        return LayoutResourceManager().get_font(None, spec)
+
+    @pytest.mark.parametrize(
+        'subtype, kwargs, mapped',
+        [
+            ('Type1', dict(basefont='Helvetica'), True),
+            ('TrueType', dict(basefont='Arial'), True),
+            ('Type1', dict(flags=32), True),
+            ('MMType1', dict(flags=32), True),
+            # Symbolic, contradictory or missing flags
+            ('Type1', dict(flags=4), False),
+            ('Type1', dict(flags=4 | 32), False),
+            ('Type1', dict(), False),
+            # TrueType with no encoding selects glyphs without using names
+            ('TrueType', dict(flags=32), False),
+            ('TrueType', dict(flags=4, FontFile2=PDFStream({}, b'')), False),
+            # Built-in encoding in a font program that pdfminer does not read
+            ('Type1', dict(flags=32, FontFile3=PDFStream({}, b'')), False),
+            ('Type3', dict(), False),
+            # Type 1 font programs are read by pdfminer
+            (
+                'Type1',
+                dict(
+                    flags=4,
+                    FontFile=PDFStream({'Length1': 14}, b'dup 65 /A put '),
+                ),
+                True,
+            ),
+            # Any encoding is trusted
+            ('TrueType', dict(flags=4, Encoding=LIT('WinAnsiEncoding')), True),
+            ('Type3', dict(Encoding=LIT('WinAnsiEncoding')), True),
+        ],
+    )
+    def test_unicode_mapping(self, subtype, kwargs, mapped):
+        font = self.font(subtype, **kwargs)
+        if mapped:
+            assert font.to_unichr(65) == 'A'
+        else:
+            with pytest.raises(PDFUnicodeNotDefined):
+                font.to_unichr(65)
+
+    def test_to_unicode_is_trusted(self):
+        cmap = b'1 beginbfchar <41> <0042> endbfchar'
+        font = self.font('TrueType', flags=4, ToUnicode=PDFStream({}, cmap))
+        assert font.to_unichr(65) == 'B'
+
+    def test_does_not_modify_shared_tables(self):
+        std = dict(EncodingDB.std2unicode)
+        win = dict(EncodingDB.win2unicode)
+        self.font('Type1')
+        self.font('TrueType')
+        assert EncodingDB.std2unicode == std
+        assert EncodingDB.win2unicode == win
+
+    def test_caches_by_object_id(self):
+        rman = LayoutResourceManager()
+        spec = {'Subtype': LIT('Type1'), 'BaseFont': LIT('Helvetica')}
+        assert rman.get_font(1, spec) is rman.get_font(1, spec)
+        assert rman.get_font(1, spec) is not rman.get_font(2, spec)
+
+    def test_type0_font(self):
+        descendant = {
+            'Subtype': LIT('CIDFontType2'),
+            'BaseFont': LIT('Foo'),
+            'FontDescriptor': self.DESCRIPTOR,
+        }
+        spec = {
+            'Subtype': LIT('Type0'),
+            'Encoding': LIT('Identity-H'),
+            'DescendantFonts': [descendant],
+        }
+        assert LayoutResourceManager().get_font(1, spec).is_multibyte()
 
 
 class TestPdfMinerState:
@@ -244,10 +389,8 @@ class TestDeprecatedGetPageAnalysis:
         ):
             get_page_analysis(resources / 'trivial.pdf', 0, False)
 
-    def test_pscript5_mode_analyzes_and_unpatches(self, resources):
-        """pscript5_mode analyzes normally and leaves pdfminer unpatched after."""
-        original = PDFType3Font.get_height
+    @pytest.mark.parametrize('pscript5_mode', [False, True])
+    def test_pscript5_mode_is_accepted(self, resources, pscript5_mode):
         with pytest.warns(DeprecationWarning):
-            page = get_page_analysis(resources / 'link.pdf', 0, True)
+            page = get_page_analysis(resources / 'link.pdf', 0, pscript5_mode)
         assert isinstance(page, LTPage)
-        assert PDFType3Font.get_height is original
