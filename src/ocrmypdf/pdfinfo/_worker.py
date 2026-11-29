@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import threading
 from collections.abc import Container
 from contextlib import contextmanager
 from functools import partial
@@ -27,8 +28,15 @@ logger = logging.getLogger()
 
 worker_pdf = None  # pylint: disable=invalid-name
 
+# Holds miner_state, this worker's own PdfMinerState. A PdfMinerState cannot be sent
+# to another process, nor can its file be shared with one. Thread-local because an
+# executor may substitute threads where processes are not available.
+worker_local = threading.local()
 
-def _pdf_pageinfo_sync_init(pdf: Pdf | None, infile: Path, pdfminer_loglevel):
+
+def _pdf_pageinfo_sync_init(
+    pdf: Pdf | None, infile: Path, pdfminer_loglevel, detailed_analysis: bool
+):
     global worker_pdf  # pylint: disable=global-statement,invalid-name
     pikepdf_enable_mmap()
 
@@ -44,6 +52,17 @@ def _pdf_pageinfo_sync_init(pdf: Pdf | None, infile: Path, pdfminer_loglevel):
         # Close when this process exits
         atexit.register(on_process_close)
 
+        if detailed_analysis:
+            # Deferred to avoid circular import
+            from ocrmypdf.pdfinfo.layout import PdfMinerState
+
+            # Keep this open for the life of the worker, since reopening the file
+            # for each page would take quadratic time
+            miner_state = PdfMinerState(infile)
+            miner_state.__enter__()
+            worker_local.miner_state = miner_state
+            atexit.register(miner_state.__exit__, None, None, None)
+
 
 @contextmanager
 def _pdf_pageinfo_sync_pdf(thread_pdf: Pdf | None, infile: Path):
@@ -54,6 +73,21 @@ def _pdf_pageinfo_sync_pdf(thread_pdf: Pdf | None, infile: Path):
     else:
         with Pdf.open(infile, conversion_mode='explicit') as pdf:
             yield pdf
+
+
+@contextmanager
+def _pdf_pageinfo_sync_miner(
+    thread_miner: PdfMinerState | None, infile: Path, detailed_analysis: bool
+):
+    if thread_miner is not None or not detailed_analysis:
+        yield thread_miner
+    elif (miner_state := getattr(worker_local, 'miner_state', None)) is not None:
+        yield miner_state
+    else:
+        from ocrmypdf.pdfinfo.layout import PdfMinerState
+
+        with PdfMinerState(infile) as miner_state:
+            yield miner_state
 
 
 def _pdf_pageinfo_sync(
@@ -68,10 +102,11 @@ def _pdf_pageinfo_sync(
     # but PageInfo is defined in info.py
     from ocrmypdf.pdfinfo.info import PageInfo
 
-    with _pdf_pageinfo_sync_pdf(thread_pdf, infile) as pdf:
-        return PageInfo(
-            pdf, pageno, infile, check_pages, detailed_analysis, miner_state
-        )
+    with (
+        _pdf_pageinfo_sync_pdf(thread_pdf, infile) as pdf,
+        _pdf_pageinfo_sync_miner(miner_state, infile, detailed_analysis) as miner,
+    ):
+        return PageInfo(pdf, pageno, infile, check_pages, detailed_analysis, miner)
 
 
 def _pdf_pageinfo_concurrent(
@@ -113,9 +148,10 @@ def _pdf_pageinfo_concurrent(
     # If we use processes, we pass a None which tells the init function to open its
     # own
     initial_pdf = pdf if use_threads else None
+    initial_miner = miner_state if use_threads else None
 
     contexts = (
-        (n, initial_pdf, infile, check_pages, detailed_analysis, miner_state)
+        (n, initial_pdf, infile, check_pages, detailed_analysis, initial_miner)
         for n in range(total)
     )
     assert n_workers == 1 if use_threads else n_workers >= 1, "Not multithreadable"
@@ -135,6 +171,7 @@ def _pdf_pageinfo_concurrent(
             initial_pdf,
             infile,
             logging.getLogger('pdfminer').level,
+            detailed_analysis,
         ),
         task=_pdf_pageinfo_sync,
         task_arguments=contexts,

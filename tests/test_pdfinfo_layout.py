@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from unittest.mock import patch
 
 import pikepdf
@@ -13,15 +15,19 @@ from pdfminer.encodingdb import EncodingDB
 from pdfminer.layout import LTChar, LTPage
 from pdfminer.pdfcolor import PREDEFINED_COLORSPACE
 from pdfminer.pdfdocument import PDFTextExtractionNotAllowed
+from pdfminer.pdfexceptions import PDFTypeError
 from pdfminer.pdffont import PDFFont, PDFUnicodeNotDefined
 from pdfminer.pdfinterp import PDFGraphicState, PDFTextState
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import PDFStream
+from pdfminer.psexceptions import PSSyntaxError
 from pdfminer.psparser import LIT
 from pikepdf import Dictionary, Name
 
+from ocrmypdf._concurrent import SerialExecutor
+from ocrmypdf.builtin_plugins.concurrency import StandardExecutor
 from ocrmypdf.exceptions import EncryptedPdfError, InputFileError
-from ocrmypdf.pdfinfo import PdfInfo
+from ocrmypdf.pdfinfo import PdfInfo, _worker
 from ocrmypdf.pdfinfo._symbol_encodings import (
     BUILTIN_ENCODINGS,
     glyph_to_unicode,
@@ -477,6 +483,112 @@ class TestPdfMinerState:
         with state:
             assert state.file is not None
         assert state.file.closed
+
+    @pytest.mark.parametrize('exc', [ValueError, KeyboardInterrupt, AssertionError])
+    def test_exceptions_propagate_and_file_is_closed(self, resources, exc):
+        state = PdfMinerState(resources / 'trivial.pdf')
+        with pytest.raises(exc), state:
+            raise exc()
+        assert state.file.closed
+
+    @pytest.mark.parametrize('exc', [ValueError, KeyboardInterrupt])
+    def test_exceptions_propagate_from_pdfinfo(self, resources, exc):
+        with (
+            patch.object(PdfMinerState, 'get_page_analysis', side_effect=exc),
+            pytest.raises(exc),
+        ):
+            PdfInfo(resources / 'link.pdf', detailed_analysis=True, max_workers=1)
+
+    @pytest.mark.parametrize(
+        'exc, expected',
+        [
+            (PSSyntaxError, InputFileError),
+            (PDFTypeError, InputFileError),
+            (PDFTextExtractionNotAllowed, EncryptedPdfError),
+        ],
+    )
+    @pytest.mark.parametrize(
+        'target', ['PDFPage.create_pages', 'PDFPageInterpreter.process_page']
+    )
+    def test_pdfminer_errors_are_translated(self, resources, target, exc, expected):
+        target = {
+            'PDFPage.create_pages': 'pdfminer.pdfpage.PDFPage.create_pages',
+            'PDFPageInterpreter.process_page': (
+                'pdfminer.pdfinterp.PDFPageInterpreter.process_page'
+            ),
+        }[target]
+        with (
+            PdfMinerState(resources / 'link.pdf') as state,
+            patch(target, side_effect=exc('bad')),
+            pytest.raises(expected),
+        ):
+            state.get_page_analysis(0)
+
+
+class TestWorkers:
+    N_PAGES = 12
+
+    @pytest.fixture
+    def many_pages(self, tmp_path):
+        pdf = pikepdf.new()
+        font = pdf.make_indirect(bare_helvetica(pdf))
+        for n in range(self.N_PAGES):
+            page = pdf.add_blank_page(page_size=(200, 200))
+            page.Resources = Dictionary(Font=Dictionary(F=font))
+            # Each page has text in a different position
+            page.Contents = pdf.make_stream(
+                b'BT /F 10 Tf 20 %d Td (Hello) Tj ET' % (10 + 10 * n)
+            )
+        pdf.save(tmp_path / 'many.pdf')
+        return tmp_path / 'many.pdf'
+
+    @pytest.mark.parametrize(
+        'executor, use_threads',
+        [
+            (SerialExecutor(), True),
+            (SerialExecutor(), False),
+            (StandardExecutor(), True),
+            (StandardExecutor(), False),
+        ],
+    )
+    def test_detailed_analysis(self, many_pages, executor, use_threads):
+        info = PdfInfo(
+            many_pages,
+            detailed_analysis=True,
+            max_workers=3,
+            use_threads=use_threads,
+            executor=executor,
+        )
+        bottoms = [page._textboxes[0].bbox[1] for page in info.pages]
+        steps = [b - a for a, b in zip(bottoms, bottoms[1:], strict=False)]
+        assert steps == pytest.approx([10] * (self.N_PAGES - 1))
+
+    def test_worker_opens_file_once(self, many_pages, monkeypatch):
+        """Reopening the file for each page would take quadratic time."""
+        opened = []
+        original = PdfMinerState.__enter__
+
+        def enter(self):
+            opened.append(self)
+            return original(self)
+
+        monkeypatch.setattr(PdfMinerState, '__enter__', enter)
+        monkeypatch.setattr(_worker, 'worker_pdf', None)
+        monkeypatch.setattr(_worker.atexit, 'register', lambda *args: None)
+        monkeypatch.setattr(_worker, 'worker_local', threading.local())
+        _worker._pdf_pageinfo_sync_init(
+            None, many_pages, logging.getLogger('pdfminer').level, True
+        )
+        try:
+            for n in range(self.N_PAGES):
+                page = _worker._pdf_pageinfo_sync(
+                    n, None, many_pages, range(self.N_PAGES), True, None
+                )
+                assert page._textboxes
+        finally:
+            _worker.worker_pdf.close()
+            _worker.worker_local.miner_state.__exit__(None, None, None)
+        assert len(opened) == 1
 
 
 class TestDeprecatedGetPageAnalysis:

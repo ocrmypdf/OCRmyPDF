@@ -32,6 +32,7 @@ from pdfminer.pdffont import (
 from pdfminer.pdfinterp import PDFGraphicState, PDFResourceManager, PDFTextState
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import dict_value, int_value, list_value, num_value, resolve1
+from pdfminer.psexceptions import PSException
 from pdfminer.psparser import PSLiteral, literal_name
 from pdfminer.utils import Matrix, bbox2str, matrix2str
 
@@ -379,14 +380,28 @@ class PdfMinerState:
         self.page_iter = PDFPage.get_pages(self.file)
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
         """Exit the context manager."""
         if self.file:
             self.file.close()
-        return True
 
-    def get_page_analysis(self, pageno: int):
-        """Get the page analysis for a given page."""
+    def get_page_analysis(self, pageno: int) -> LTPage | None:
+        """Get the page analysis for a given page.
+
+        Raises:
+            EncryptedPdfError: If the PDF does not permit text extraction.
+            InputFileError: If pdfminer.six cannot process the page.
+        """
+        try:
+            return self._get_page_analysis(pageno)
+        except PDFTextExtractionNotAllowed as e:
+            raise EncryptedPdfError() from e
+        except PSException as e:
+            raise InputFileError(
+                f"pdfminer could not process page {pageno} (counting from 0): {e}"
+            ) from e
+
+    def _get_page_analysis(self, pageno: int) -> LTPage | None:
         assert self.page_iter is not None, "must be used as a context manager"
         while len(self.page_cache) <= pageno:
             try:
