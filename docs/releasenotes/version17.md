@@ -37,6 +37,9 @@
   an unrelated `AttributeError`.
 - Removed a workaround for Type 3 fonts in PDFs created by PScript5.dll. Current
   versions of pdfminer.six do not need it, and it could misplace text.
+- Fixed `--sidecar -` being rejected when the input file is also `-`. The
+  input is read from standard input and the sidecar written to standard
+  output, so they do not collide. {issue}`1791` Thanks @tubist2004.
 
 **Other**
 
