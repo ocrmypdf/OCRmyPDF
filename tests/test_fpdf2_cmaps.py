@@ -6,17 +6,19 @@
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pikepdf
 import pytest
 from fpdf import FPDF
 
+from ocrmypdf._exec import ghostscript
 from ocrmypdf.font import MultiFontManager
 from ocrmypdf.fpdf_renderer import Fpdf2PdfRenderer
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
+from ocrmypdf.subprocess import run
+
+from .conftest import have_poppler_pdftotext
 
 FONT_DIR = Path(__file__).parent.parent / "src" / "ocrmypdf" / "data"
 NOTO_SANS = FONT_DIR / "NotoSans-Regular.ttf"
@@ -151,9 +153,9 @@ class TestFpdf2Output:
 
 
 def _run_gs_pdfa(src: Path, out: Path) -> None:
-    subprocess.run(
+    run(
         [
-            'gs',
+            ghostscript.GS,
             '-dBATCH',
             '-dNOPAUSE',
             '-dSAFER',
@@ -168,7 +170,7 @@ def _run_gs_pdfa(src: Path, out: Path) -> None:
     )
 
 
-@pytest.mark.skipif(shutil.which('gs') is None, reason="Ghostscript not installed")
+@pytest.mark.skipif(not ghostscript.available(), reason="Ghostscript not installed")
 @pytest.mark.parametrize(
     'font_path, text, expected',
     [
@@ -199,8 +201,11 @@ def test_ghostscript_pdfwrite_keeps_text(tmp_path, font_path, text, expected):
     assert cmaps, "Ghostscript dropped the ToUnicode CMap"
     assert sum(len(_mapping_entries(c)) for c in cmaps) > CMAP_BLOCK_LIMIT
 
-    if shutil.which('pdftotext'):
-        extracted = subprocess.check_output(
-            ['pdftotext', '-enc', 'UTF-8', str(out), '-'], text=True
-        )
+    if have_poppler_pdftotext():
+        extracted = run(
+            ['pdftotext', '-enc', 'UTF-8', str(out), '-'],
+            check=True,
+            capture_output=True,
+            encoding='utf-8',
+        ).stdout
         assert expected in extracted.replace("\n", "")
