@@ -153,7 +153,7 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
         messages = finished.optimize_messages
 
         # Copy PDF file to destination
-        copy_final(finished.pdf, options.output_file)
+        copy_final(finished.pdf, options.output_target)
     return messages
 
 

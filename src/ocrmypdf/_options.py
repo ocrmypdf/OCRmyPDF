@@ -21,6 +21,7 @@ from typing import Annotated, Any, BinaryIO, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ocrmypdf._defaults import DEFAULT_LANGUAGE, DEFAULT_ROTATE_PAGES_THRESHOLD
+from ocrmypdf._iotarget import IOTarget
 from ocrmypdf.exceptions import BadArgsError
 from ocrmypdf.helpers import monotonic
 
@@ -462,9 +463,8 @@ class OcrOptions(BaseModel):
     @model_validator(mode='after')
     def validate_output_type_compatibility(self):
         """Validate output type is compatible with output file."""
-        if self.output_type == 'none' and str(self.output_file) not in (
-            os.devnull,
-            '-',
+        if self.output_type == 'none' and not (
+            self.output_target.is_stdio or str(self.output_file) == os.devnull
         ):
             raise ValueError(
                 "Since you specified `--output-type none`, the output file "
@@ -472,6 +472,23 @@ class OcrOptions(BaseModel):
                 f"`-` to suppress this message."
             )
         return self
+
+    @property
+    def input_target(self) -> IOTarget:
+        """The input file option, resolved; ``'-'`` is standard input."""
+        return IOTarget.source(self.input_file)
+
+    @property
+    def output_target(self) -> IOTarget:
+        """The output file option, resolved; ``'-'`` is standard output."""
+        return IOTarget.destination(self.output_file)
+
+    @property
+    def sidecar_target(self) -> IOTarget | None:
+        """The sidecar option, resolved; ``'-'`` is standard output."""
+        if self.sidecar is None:
+            return None
+        return IOTarget.destination(self.sidecar)
 
     @property
     def lossless_reconstruction(self):

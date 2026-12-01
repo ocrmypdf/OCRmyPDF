@@ -115,9 +115,8 @@ class ValidationCoordinator:
             if isinstance(options.output_file, bytes)
             else str(options.output_file)
         )
-        if options.output_type == 'none' and output_file_display not in (
-            os.devnull,
-            '-',
+        if options.output_type == 'none' and not (
+            options.output_target.is_stdio or output_file_display == os.devnull
         ):
             raise ValueError(
                 "Since you specified `--output-type none`, the output file "

@@ -1,32 +1,33 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
 # SPDX-License-Identifier: MPL-2.0
 
-"""Tests for the runtime patches OCRmyPDF applies to fpdf2."""
+"""Tests that fpdf2 writes CMaps that all versions of Ghostscript accept."""
 
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pikepdf
 import pytest
 from fpdf import FPDF
 
+from ocrmypdf._exec import ghostscript
 from ocrmypdf.font import MultiFontManager
 from ocrmypdf.fpdf_renderer import Fpdf2PdfRenderer
-from ocrmypdf.fpdf_renderer.fpdf2_patches import (
-    CMAP_BLOCK_LIMIT,
-    install_fpdf2_patches,
-    split_cmap_blocks,
-)
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
+from ocrmypdf.subprocess import run
+
+from .conftest import have_poppler_pdftotext
 
 FONT_DIR = Path(__file__).parent.parent / "src" / "ocrmypdf" / "data"
 NOTO_SANS = FONT_DIR / "NotoSans-Regular.ttf"
 # CFF CID-keyed OpenType font: fpdf2 writes its Encoding CMap as cidchar blocks
 NOTO_CJK = Path(__file__).parent / "resources" / "NotoSansCJKjp-Medium-subset.otf"
+
+# Maximum number of entries in one begin*/end* CMap block, per Adobe Technical Note
+# #5014. Ghostscript 9.56 through 10.04 drop a CMap that exceeds it.
+CMAP_BLOCK_LIMIT = 100
 
 # Enough distinct printable glyphs, all in NotoSans, to exceed the 100-entry
 # limit on a bfchar block.
@@ -34,30 +35,6 @@ MANY_CHARS = "".join(chr(c) for c in range(0x21, 0x7F)) + "".join(
     chr(c) for c in range(0xA1, 0xFF)
 )
 MANY_CJK_CHARS = "".join(chr(c) for c in range(0x4E00, 0x4E00 + 180))
-
-CMAP_HEADER = (
-    "/CIDInit /ProcSet findresource begin\n"
-    "12 dict begin\n"
-    "begincmap\n"
-    "/CIDSystemInfo\n"
-    "<</Registry (Adobe)\n"
-    "/Ordering (UCS)\n"
-    "/Supplement 0\n"
-    ">> def\n"
-    "/CMapName /Adobe-Identity-UCS def\n"
-    "/CMapType 2 def\n"
-    "1 begincodespacerange\n"
-    "<0000> <FFFF>\n"
-    "endcodespacerange\n"
-)
-CMAP_FOOTER = "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
-
-
-def _cmap_with_bfchar_entries(n: int) -> bytes:
-    entries = "".join(f"<{i:04X}> <{0x21 + i:04X}>\n" for i in range(n))
-    return (f"{CMAP_HEADER}{n} beginbfchar\n{entries}endbfchar\n{CMAP_FOOTER}").encode(
-        "latin-1"
-    )
 
 
 def _bfchar_block_sizes(cmap: bytes) -> list[int]:
@@ -105,64 +82,7 @@ def _tounicode_cmaps(pdf_path: Path) -> list[bytes]:
         ]
 
 
-class TestSplitCmapBlocks:
-    def test_over_limit_is_chunked(self):
-        original = _cmap_with_bfchar_entries(117)
-        result = split_cmap_blocks(original)
-
-        assert _bfchar_block_sizes(result) == [CMAP_BLOCK_LIMIT, 17]
-        assert _bfchar_entries(result) == _bfchar_entries(original)
-        assert result.startswith(CMAP_HEADER.encode("latin-1"))
-        assert result.endswith(CMAP_FOOTER.encode("latin-1"))
-        # Each declared count must match the entries physically in the block
-        for count, body in re.findall(
-            rb"(\d+) beginbfchar\n(.*?)endbfchar\n", result, flags=re.DOTALL
-        ):
-            assert int(count) == len(body.strip(b"\n").split(b"\n"))
-
-    def test_exact_multiple_of_limit(self):
-        result = split_cmap_blocks(_cmap_with_bfchar_entries(200))
-        assert _bfchar_block_sizes(result) == [100, 100]
-
-    def test_within_limit_is_unchanged(self):
-        original = _cmap_with_bfchar_entries(92)
-        assert split_cmap_blocks(original) == original
-
-    def test_empty_block_is_unchanged(self):
-        original = _cmap_with_bfchar_entries(0)
-        assert split_cmap_blocks(original) == original
-
-    def test_bfrange_is_also_chunked(self):
-        entries = "".join(f"<{i:04X}> <{i:04X}> <{0x21 + i:04X}>\n" for i in range(150))
-        original = (
-            f"{CMAP_HEADER}150 beginbfrange\n{entries}endbfrange\n{CMAP_FOOTER}"
-        ).encode("latin-1")
-        result = split_cmap_blocks(original)
-        assert re.findall(rb"(\d+) beginbfrange\n", result) == [b"100", b"50"]
-
-    def test_cidchar_is_also_chunked(self):
-        entries = "".join(f"<{i:04X}> {i + 1}\n" for i in range(182))
-        original = (
-            f"{CMAP_HEADER}182 begincidchar\n{entries}endcidchar\n{CMAP_FOOTER}"
-        ).encode("latin-1")
-        result = split_cmap_blocks(original)
-        assert _block_sizes(result, "cidchar") == [100, 82]
-        assert result.count(b"endcidchar\n") == 2
-
-    def test_non_cmap_content_is_unchanged(self):
-        content = b"BT /F1 12 Tf (Hello) Tj ET"
-        assert split_cmap_blocks(content) == content
-
-
 class TestFpdf2Output:
-    def test_install_is_idempotent(self):
-        from fpdf.output import OutputProducer
-
-        install_fpdf2_patches()
-        first = OutputProducer._add_pdf_obj
-        install_fpdf2_patches()
-        assert OutputProducer._add_pdf_obj is first
-
     def test_composite_font_tounicode_blocks_limited(self, tmp_path):
         pdf = FPDF()
         pdf.add_font("noto", "", NOTO_SANS)
@@ -181,10 +101,7 @@ class TestFpdf2Output:
             assert sum(sizes) == len(_bfchar_entries(cmap)) > CMAP_BLOCK_LIMIT
 
     def test_cff_cid_font_encoding_blocks_limited(self, tmp_path):
-        """The Encoding CMap of a CFF CID-keyed font is split too.
-
-        fpdf2 2.8.9 splits ToUnicode blocks but not this one.
-        """
+        """The Encoding CMap of a CFF CID-keyed font is split too."""
         pdf = FPDF()
         pdf.add_font("cjk", "", NOTO_CJK)
         pdf.set_font("cjk", "", 10)
@@ -236,9 +153,9 @@ class TestFpdf2Output:
 
 
 def _run_gs_pdfa(src: Path, out: Path) -> None:
-    subprocess.run(
+    run(
         [
-            'gs',
+            ghostscript.GS,
             '-dBATCH',
             '-dNOPAUSE',
             '-dSAFER',
@@ -253,7 +170,7 @@ def _run_gs_pdfa(src: Path, out: Path) -> None:
     )
 
 
-@pytest.mark.skipif(shutil.which('gs') is None, reason="Ghostscript not installed")
+@pytest.mark.skipif(not ghostscript.available(), reason="Ghostscript not installed")
 @pytest.mark.parametrize(
     'font_path, text, expected',
     [
@@ -284,8 +201,11 @@ def test_ghostscript_pdfwrite_keeps_text(tmp_path, font_path, text, expected):
     assert cmaps, "Ghostscript dropped the ToUnicode CMap"
     assert sum(len(_mapping_entries(c)) for c in cmaps) > CMAP_BLOCK_LIMIT
 
-    if shutil.which('pdftotext'):
-        extracted = subprocess.check_output(
-            ['pdftotext', '-enc', 'UTF-8', str(out), '-'], text=True
-        )
+    if have_poppler_pdftotext():
+        extracted = run(
+            ['pdftotext', '-enc', 'UTF-8', str(out), '-'],
+            check=True,
+            capture_output=True,
+            encoding='utf-8',
+        ).stdout
         assert expected in extracted.replace("\n", "")

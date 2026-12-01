@@ -445,13 +445,8 @@ class PdfInfo:
         with Pdf.open(infile, conversion_mode='explicit') as pdf:
             if pdf.is_encrypted:
                 raise EncryptedPdfError()  # Triggered by encryption with empty passwd
-            pscript5_mode = str(pdf.docinfo.get(Name.Creator, "")).startswith(
-                'PScript5'
-            )
             self._miner_state = (
-                PdfMinerState(infile, pscript5_mode)
-                if detailed_analysis
-                else nullcontext()
+                PdfMinerState(infile) if detailed_analysis else nullcontext()
             )
             with self._miner_state as miner_state:
                 self._pages = _pdf_pageinfo_concurrent(
