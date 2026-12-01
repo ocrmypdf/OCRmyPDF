@@ -106,7 +106,7 @@ def _render_page_to_bitmap(
     if rotation:
         # pypdfium2 rotation is in degrees, same as our input
         # we track rotation in CCW, and pypdfium2 expects CW, so negate
-        page.set_rotation(-rotation % 360)
+        page.set_rotation((page.get_rotation() - rotation) % 360)
         # When rotation is 90 or 270, dimensions are swapped in output
         if rotation % 180 == 90:
             expected_width, expected_height = expected_height, expected_width
