@@ -69,6 +69,7 @@ def _images_in_unmeasured_scopes(pdf: Pdf) -> set[tuple[int, int]]:
 
 def _image_sizes(pdf: Pdf, limit: int) -> dict[tuple[int, int], tuple[int, int]]:
     sizes: dict[tuple[int, int], tuple[int, int]] = {}
+    has_oversampled_image = False
     for page in pdf.pages:
         page.externalize_inline_images()
         unit = float(page.obj.get_decimal(Name.UserUnit, Decimal(1), coerce=True))
@@ -86,11 +87,23 @@ def _image_sizes(pdf: Pdf, limit: int) -> dict[tuple[int, int], tuple[int, int]]
                 continue
             width = max(1, floor(image.width * min(1, limit / dpi.x)))
             height = max(1, floor(image.height * min(1, limit / dpi.y)))
+            if width < image.width or height < image.height:
+                has_oversampled_image = True
             # A shared image needs enough samples for its largest drawing on any page.
             old_width, old_height = sizes.get(image.objgen, (0, 0))
             sizes[image.objgen] = max(width, old_width), max(height, old_height)
+    if not has_oversampled_image:
+        return {}
     for protected in _images_in_unmeasured_scopes(pdf):
         sizes.pop(protected, None)
+    # A mask can also be painted as an ordinary image. Its drawing size does
+    # not account for the resolution needed by the image that uses it as a mask.
+    for obj in pdf.objects:
+        if isinstance(obj, Stream) and obj.get(Name.Subtype) == Name.Image:
+            for key in (Name.SMask, Name.Mask):
+                mask = obj.get(key)
+                if isinstance(mask, Stream):
+                    sizes.pop(mask.objgen, None)
     return sizes
 
 

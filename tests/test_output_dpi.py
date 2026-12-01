@@ -34,7 +34,11 @@ PDF_OPTIONS = (
 
 @pytest.mark.parametrize(
     ('args', 'first_image_size'),
-    [([], (1200, 600)), (['--output-dpi', '300'], (600, 300))],
+    [
+        ([], (1200, 600)),
+        (['--output-dpi', '1200'], (1200, 600)),
+        (['--output-dpi', '300'], (600, 300)),
+    ],
 )
 def test_output_dpi_preserves_ocr_resolution(
     args, first_image_size, tmp_path, outpdf, monkeypatch
@@ -192,6 +196,47 @@ def test_output_dpi_keeps_transparent_pixels(tmp_path, outpdf):
         page = pdf[0].render().to_pil().convert('RGB')
         assert page.getpixel((18, 18)) == (255, 0, 0)
         assert page.getpixel((54, 18)) == (0, 0, 255)
+
+
+def test_output_dpi_preserves_a_soft_mask_also_drawn_as_an_image(tmp_path, outpdf):
+    buffer = BytesIO()
+    canvas = Canvas(buffer, pagesize=(180, 108))
+    stripes = (bytes(4) + b'\xff' * 4) * 36 * 144
+    picture = Image.new('RGBA', (288, 144), 'red')
+    picture.putalpha(Image.frombytes('L', picture.size, stripes))
+    canvas.beginForm('picture')
+    canvas.drawImage(ImageReader(picture), 0, 0, 144, 72, mask='auto')
+    canvas.endForm()
+    canvas.doForm('picture')
+    canvas.drawImage(ImageReader(Image.new('RGB', picture.size, 'blue')), 150, 0, 18, 9)
+    canvas.drawString(34, 96, 'Mask preview')
+    canvas.save()
+
+    source = tmp_path / 'shared-mask.pdf'
+    with pikepdf.open(buffer) as pdf:
+        page = pdf.pages[0]
+        image = next(im for im in page.get_images().values() if '/SMask' in im)
+        page.Resources.XObject.Preview = image.SMask
+        page.contents_add(b'q 18 0 0 9 0 90 cm /Preview Do Q', prepend=True)
+        pdf.save(source)
+
+    check_ocrmypdf(source, outpdf, *PDF_OPTIONS, '--mode', 'skip', '--output-dpi', '72')
+
+    with pikepdf.open(outpdf) as result:
+        page = result.pages[0]
+        images = page.get_images().values()
+        image = next(im for im in images if '/SMask' in im)
+        assert image.SMask.objgen == page.Resources.XObject.Preview.objgen
+        assert pikepdf.PdfImage(image.SMask).size == (288, 144)
+        assert image.SMask.read_bytes() == stripes
+        assert any(pikepdf.PdfImage(im).size == (18, 9) for im in images)
+
+    with pypdfium2.PdfDocument(outpdf) as pdf:
+        rendered = pdf[0].render().to_pil().convert('RGB')
+        assert {rendered.getpixel((x, 80)) for x in range(10, 18)} == {
+            (255, 0, 0),
+            (255, 255, 255),
+        }
 
 
 def test_output_dpi_preserves_packed_palette(tmp_path, outpdf):
