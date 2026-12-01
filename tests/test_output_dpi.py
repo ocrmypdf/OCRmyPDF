@@ -18,6 +18,7 @@ from reportlab.pdfgen.canvas import Canvas
 
 import ocrmypdf
 from ocrmypdf._options import OcrOptions
+from ocrmypdf._output_dpi import downsample_output_images
 from ocrmypdf.helpers import IMG2PDF_KWARGS
 
 from .conftest import check_ocrmypdf
@@ -248,8 +249,8 @@ def test_output_dpi_preserves_cmyk_jpeg_colors(inverted_decode, tmp_path, outpdf
             )
 
 
-def test_image_reused_in_stamp_keeps_appearance_resolution(tmp_path, outpdf):
-    source = tmp_path / 'stamp.pdf'
+@pytest.fixture
+def stamped_pdf():
     buffer = BytesIO()
     canvas = Canvas(buffer, pagesize=(3 * inch, 3 * inch))
     for x, gray in ((0, 32), (inch, 200)):
@@ -264,7 +265,9 @@ def test_image_reused_in_stamp_keeps_appearance_resolution(tmp_path, outpdf):
         appearance = pdf.make_stream(b'q ' + name.unparse() + b' Do Q')
         appearance.Subtype = pikepdf.Name.Form
         appearance.BBox = [0, 0, 1, 1]
-        appearance.Resources = page.Resources
+        appearance.Resources = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary({str(name): page.Resources.XObject[name]})
+        )
         page.Annots = [
             pdf.make_indirect(
                 pikepdf.Dictionary(
@@ -276,7 +279,26 @@ def test_image_reused_in_stamp_keeps_appearance_resolution(tmp_path, outpdf):
                 )
             )
         ]
-        pdf.save(source)
+        yield pdf
+
+
+@pytest.mark.parametrize('layout', ['direct', 'nested', 'inherited'])
+def test_image_reused_in_stamp_keeps_appearance_resolution(
+    stamped_pdf, layout, tmp_path, outpdf
+):
+    page = stamped_pdf.pages[0]
+    if layout != 'direct':
+        logo = page.Annots[0].AP.N
+        if layout == 'inherited':
+            del logo.Resources
+        page.Annots[0].AP.N = stamped_pdf.make_stream(
+            b'/Logo Do /Logo Do',
+            Subtype=pikepdf.Name.Form,
+            BBox=[0, 0, 1, 1],
+            Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(Logo=logo)),
+        )
+    source = tmp_path / 'stamp.pdf'
+    stamped_pdf.save(source)
 
     check_ocrmypdf(
         source, outpdf, *PDF_OPTIONS, '--mode', 'skip', '--output-dpi', '300'
@@ -289,3 +311,50 @@ def test_image_reused_in_stamp_keeps_appearance_resolution(tmp_path, outpdf):
         page_only = page.Resources.XObject[second.operands[0]]
         assert pikepdf.PdfImage(reused).size == (1200, 600)
         assert pikepdf.PdfImage(page_only).size == (150, 75)
+
+
+@pytest.mark.parametrize('problem', ['unreadable', 'missing_resource'])
+def test_incomplete_stamp_preserves_its_images_only(stamped_pdf, problem):
+    page = stamped_pdf.pages[0]
+    appearance = page.Annots[0].AP.N
+    if problem == 'unreadable':
+        appearance.write(b'truncated flate stream', filter=pikepdf.Name.FlateDecode)
+    else:
+        appearance.write(b'/Missing Do ' + appearance.read_bytes())
+
+    assert downsample_output_images(stamped_pdf, 300)
+
+    first, second = pikepdf.parse_content_stream(page, operators='Do')
+    reused = page.Resources.XObject[first.operands[0]]
+    page_only = page.Resources.XObject[second.operands[0]]
+    assert pikepdf.PdfImage(reused).size == (1200, 600)
+    assert pikepdf.PdfImage(page_only).size == (150, 75)
+
+
+@pytest.mark.parametrize('problem', ['color_transform', 'dimensions', 'unreadable'])
+def test_unusable_jpeg_does_not_prevent_downsampling_other_pages(problem, caplog):
+    jpeg = BytesIO()
+    Image.new('RGB', (144, 144), 'blue').save(jpeg, format='JPEG', dpi=(144, 144))
+    gray = BytesIO()
+    Image.new('L', (144, 144), 200).save(gray, format='PNG', dpi=(144, 144))
+    source = img2pdf.convert(jpeg.getvalue(), gray.getvalue(), **IMG2PDF_KWARGS)
+
+    with pikepdf.open(BytesIO(source)) as pdf:
+        (image,) = pdf.pages[0].get_images().values()
+        if problem == 'color_transform':
+            image.DecodeParms = pikepdf.Dictionary(ColorTransform=0)
+        elif problem == 'dimensions':
+            image.Width = 143
+        else:
+            image.write(b'truncated JPEG', filter=pikepdf.Name.DCTDecode)
+        original_size = pikepdf.PdfImage(image).size
+        original_bytes = image.read_raw_bytes()
+
+        assert downsample_output_images(pdf, 72)
+
+        assert pikepdf.PdfImage(image).size == original_size
+        assert image.read_raw_bytes() == original_bytes
+        (other_image,) = pdf.pages[1].get_images().values()
+        assert pikepdf.PdfImage(other_image).size == (72, 72)
+        if problem == 'unreadable':
+            assert 'Could not downsample image' in caplog.text
