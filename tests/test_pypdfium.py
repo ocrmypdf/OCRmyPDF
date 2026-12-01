@@ -10,7 +10,7 @@ from contextlib import closing
 
 import pikepdf
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from ocrmypdf.builtin_plugins import pypdfium
 from ocrmypdf.builtin_plugins.pypdfium import (
@@ -295,6 +295,23 @@ def test_rasterize_rotation(resources, outdir, rotation, swapped):
     with Image.open(upright) as im1, Image.open(rotated) as im2:
         expected = (im1.size[1], im1.size[0]) if swapped else im1.size
         assert im2.size == expected
+
+
+def test_rasterize_rotation_adds_to_page_rotate(resources, outdir):
+    upright = outdir / 'upright.png'
+    rotated_src = outdir / 'rotated.pdf'
+    corrected = outdir / 'corrected.png'
+    with pikepdf.open(resources / 'francais.pdf') as pdf:
+        pdf.pages[0].Rotate = 90
+        pdf.save(rotated_src)
+    options = _options('--rasterizer', 'pypdfium')
+    _rasterize(options, resources / 'francais.pdf', upright)
+    _rasterize(options, rotated_src, corrected, rotation=90)
+
+    with Image.open(upright) as im1, Image.open(corrected) as im2:
+        assert im2.size == im1.size
+        diff = ImageChops.difference(im1.convert('L'), im2.convert('L'))
+        assert ImageStat.Stat(diff).mean[0] < 1
 
 
 def test_rasterize_uses_mediabox_by_default(resources, outdir):
