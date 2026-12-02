@@ -27,6 +27,7 @@ from ocrmypdf._pipeline import (
     ocr_engine_direct,
     ocr_engine_hocr,
     ocr_engine_textonly_pdf,
+    prepare_raster_source,
     triage,
     validate_pdfinfo_options,
 )
@@ -193,6 +194,7 @@ def _run_pipeline(
 
         # Validate options are okay for this pdf
         validate_pdfinfo_options(context)
+        prepare_raster_source(context)
 
         # Execute the pipeline
         optimize_messages = exec_concurrent(context, executor)

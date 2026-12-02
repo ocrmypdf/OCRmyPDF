@@ -160,6 +160,7 @@ def test_process_image_falls_back_to_raster_dpi():
         ((13, 13), False),  # off by more than 2 px: leave it alone
         ((9, 9), True),  # off by 1 px: nudge to the expected size
         ((8, 6), True),  # one axis off by 2 px
+        ((9, 30), False),  # one axis close, the other far off: not rounding
     ],
 )
 def test_process_image_corrects_small_dimension_errors(expected_size, resized):
@@ -319,6 +320,44 @@ def test_rasterize_uses_mediabox_by_default(resources, outdir):
     with Image.open(full) as im1, Image.open(cropped) as im2:
         assert im1.size == (round(mediabox[2]), round(mediabox[3]))
         assert im2.size[0] < im1.size[0] and im2.size[1] < im1.size[1]
+
+
+def _page_with_corner_marks(path, cropbox):
+    """Write a 300 x 200 pt page with a filled square in each corner."""
+    with pikepdf.Pdf.new() as pdf:
+        pdf.add_blank_page(page_size=(300, 200))
+        page = pdf.pages[0]
+        page.obj.Contents = pdf.make_stream(
+            b'0 0 20 20 re 280 0 20 20 re 0 180 20 20 re 280 180 20 20 re f'
+        )
+        page.cropbox = pikepdf.Array(cropbox)
+        pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    'cropbox',
+    [
+        (0, 0, 300, 70),  # bottom strip: crops height only
+        (0, 130, 300, 200),  # top strip
+        (0, 0, 100, 200),  # left strip: crops width only
+        (200, 0, 300, 200),  # right strip
+        (10, 10, 290, 190),  # both axes
+    ],
+)
+@pytest.mark.parametrize('rotation', [None, 90])
+def test_rasterize_cropbox_keeps_whole_mediabox(outdir, cropbox, rotation):
+    """Content outside the CropBox, in any direction, must be rasterized."""
+    src = _page_with_corner_marks(outdir / 'cropped.pdf', cropbox)
+    out = outdir / 'out.png'
+    _rasterize(_options('--rasterizer', 'pypdfium'), src, out, rotation=rotation)
+    with Image.open(out) as im:
+        image = im.convert('L')
+    if rotation:
+        image = image.rotate(-rotation, expand=True)
+    assert image.size == (300, 200)
+    for x, y in [(10, 10), (290, 10), (10, 190), (290, 190)]:
+        assert image.getpixel((x, y)) < 128, (x, y)
 
 
 @pytest.mark.parametrize('grayscale', [True, False])
