@@ -443,7 +443,7 @@ def make_intermediate_images(
 
     ocr_image = preprocess_out = None
     rasterize_out = rasterize(
-        page_context.origin,
+        page_context.raster_source,
         page_context,
         correction=orientation_correction,
         remove_vectors=False,
@@ -468,7 +468,7 @@ def make_intermediate_images(
             )
         if options.remove_vectors:
             rasterize_ocr_out = rasterize(
-                page_context.origin,
+                page_context.raster_source,
                 page_context,
                 correction=orientation_correction,
                 remove_vectors=True,
@@ -501,7 +501,9 @@ def process_page(page_context: PageContext) -> PageImages:
     orientation_correction = 0
     if options.rotate_pages:
         # Rasterize
-        rasterize_preview_out = rasterize_preview(page_context.origin, page_context)
+        rasterize_preview_out = rasterize_preview(
+            page_context.raster_source, page_context
+        )
         orientation_correction = get_orientation_correction(
             rasterize_preview_out, page_context
         )

@@ -11,7 +11,7 @@
   PDF/A conversion removes form fields, so for an input with an interactive
   form (`/AcroForm`), `auto` now outputs a regular PDF instead of PDF/A,
   unless a force mode is flattening the form on purpose. An explicit
-  `--output-type pdfa` still produces PDF/A, with the fields' current values
+  `--output-type pdfa` still produces PDF/A, with what the fields display
   drawn on the page, and now warns that the form was removed. {issue}`1790`
   Thanks @mvanhorn.
 - `--pages` now warns when it names pages beyond the end of the input file,
@@ -21,6 +21,13 @@
 
 **Fixes**
 
+- Fixed form fields missing from pages rasterized with pypdfium2, the default
+  rasterizer. In particular, `--force-ocr` erased the contents of filled
+  forms instead of flattening them.
+- Fixed PDF/A conversion and `--rasterizer ghostscript` showing missing or
+  outdated values for text and choice fields, in forms that ask viewers to
+  redraw their fields (`NeedAppearances`). A warning is issued if a field
+  cannot be redrawn.
 - Fixed internal links being disabled when their destination is an explicit
   page reference rather than a named destination. Such links were wrongly
   treated as pointing to a missing named destination. Thanks @bbmedia.

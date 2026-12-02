@@ -49,6 +49,32 @@ def _open_pdf_document(input_file: Path):
     return pdfium.PdfDocument(input_file)
 
 
+def _init_forms(pdf) -> None:
+    """Enable drawing of form fields, which PDFium otherwise omits.
+
+    This must be called before any page is loaded.
+    """
+    # pypdfium2 warns that an XFA form needs a special build of PDFium, but we
+    # only want the form's ordinary fields, which any build can draw.
+    pdfium_log = logging.getLogger('pypdfium2')
+    loggers = [pdfium_log] + [
+        logger
+        for name, logger in logging.root.manager.loggerDict.items()
+        if name.startswith('pypdfium2.') and isinstance(logger, logging.Logger)
+    ]
+    for logger in loggers:
+        logger.addFilter(_not_xfa_message)
+    try:
+        pdf.init_forms()
+    finally:
+        for logger in loggers:
+            logger.removeFilter(_not_xfa_message)
+
+
+def _not_xfa_message(record: logging.LogRecord) -> bool:
+    return 'XFA' not in record.getMessage()
+
+
 def _expand_cropbox_to_mediabox(page) -> None:
     """Set the page's CropBox to its MediaBox so PDFium renders the full page.
 
@@ -364,18 +390,22 @@ def rasterize_pdf_page(
     with (
         _pdfium_lock,
         closing(_open_pdf_document(input_file)) as pdf,
-        closing(pdf[pageno - 1]) as page,
     ):
-        # Render the page to a bitmap
-        rendered = _render_page_to_bitmap(
-            page, raster_device, raster_dpi, rotation, use_cropbox
-        )
-        with closing(rendered.bitmap):
-            # Convert to PIL Image, which must own its pixels because closing the
-            # bitmap frees the buffer PIL would otherwise alias.
-            pil_image = _bitmap_to_pil(
-                rendered.bitmap, rendered.expected_width, rendered.expected_height
+        try:
+            _init_forms(pdf)
+        except pdfium.PdfiumError as e:
+            log.warning("Form fields on page %d cannot be drawn: %s", pageno, e)
+        with closing(pdf[pageno - 1]) as page:
+            # Render the page to a bitmap
+            rendered = _render_page_to_bitmap(
+                page, raster_device, raster_dpi, rotation, use_cropbox
             )
+            with closing(rendered.bitmap):
+                # Convert to PIL Image, which must own its pixels because closing the
+                # bitmap frees the buffer PIL would otherwise alias.
+                pil_image = _bitmap_to_pil(
+                    rendered.bitmap, rendered.expected_width, rendered.expected_height
+                )
 
     # Process and save image outside the lock (PIL operations are thread-safe)
     output = _process_image_for_output(

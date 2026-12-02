@@ -20,6 +20,7 @@ from ocrmypdf._options import OcrOptions
 from ocrmypdf._pipeline import (
     is_ocr_required,
     ocr_engine_hocr,
+    prepare_raster_source,
     validate_pdfinfo_options,
 )
 from ocrmypdf._pipelines._common import (
@@ -109,4 +110,5 @@ def run_hocr_pipeline(
         context = PdfContext(options, work_folder, origin_pdf, pdfinfo, plugin_manager)
         # Validate options are okay for this pdf
         validate_pdfinfo_options(context)
+        prepare_raster_source(context)
         exec_pdf_to_hocr(context, executor)

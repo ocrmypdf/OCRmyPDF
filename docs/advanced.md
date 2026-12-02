@@ -593,7 +593,15 @@ Rather than lose the form silently, OCRmyPDF detects this situation and:
   PDF/A, preserving the fields;
 - with an explicit `--output-type pdfa` (or `pdfa-1`/`pdfa-2`/`pdfa-3`),
   produces PDF/A as requested and warns that the form fields were removed.
-  The fields' current values remain drawn on the page.
+  What the fields display remains drawn on the page.
+
+A form can set `NeedAppearances` to say that its fields must be redrawn from
+their values, because the drawings stored in the file may be missing or out of
+date. In that case, OCRmyPDF uses pypdfium2 to redraw text and choice fields
+before converting to PDF/A or rasterizing. If a field cannot be redrawn, for
+example because pypdfium2 is not installed or the value needs a CJK font that
+is not embedded in the file, OCRmyPDF warns that its value may be missing or
+out of date when it converts to PDF/A or rasterizes with Ghostscript.
 
 To keep the fields, use `--output-type pdf`. To flatten the form on purpose
 and produce PDF/A, use `--force-ocr` (or `--mode force` / `--mode
