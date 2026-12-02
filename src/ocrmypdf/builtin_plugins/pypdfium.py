@@ -117,6 +117,11 @@ def _render_page_to_bitmap(
     # Round DPI to match Ghostscript's precision
     raster_dpi = raster_dpi.round(6)
 
+    # Default (use_cropbox=False) renders MediaBox for consistency with
+    # Ghostscript, so the expected size must be measured after widening the box
+    if not use_cropbox:
+        _expand_cropbox_to_mediabox(page)
+
     # Get page dimensions BEFORE applying rotation
     page_width_pts, page_height_pts = page.get_size()
 
@@ -146,10 +151,6 @@ def _render_page_to_bitmap(
         'pnggray',
         'jpeggray',
     )
-
-    # Default (use_cropbox=False) renders MediaBox for consistency with Ghostscript
-    if not use_cropbox:
-        _expand_cropbox_to_mediabox(page)
 
     bitmap = page.render(
         scale=scale,
@@ -266,7 +267,7 @@ def _process_image_for_output(
         height_diff = abs(actual_height - expected_height)
 
         # Only adjust if off by small amount (1-2 pixels)
-        if (width_diff <= 2 or height_diff <= 2) and (
+        if (width_diff <= 2 and height_diff <= 2) and (
             width_diff > 0 or height_diff > 0
         ):
             log.debug(

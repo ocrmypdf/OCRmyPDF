@@ -24,6 +24,10 @@
 - Fixed form fields missing from pages rasterized with pypdfium2, the default
   rasterizer. In particular, `--force-ocr` erased the contents of filled
   forms instead of flattening them.
+- Fixed pypdfium2 rasterizing the wrong part of a page whose CropBox is
+  smaller than its MediaBox in only one dimension. With `--force-ocr`, the
+  visible part of such a page could be replaced by content from outside it,
+  or left blank.
 - Fixed PDF/A conversion and `--rasterizer ghostscript` showing missing or
   outdated values for text and choice fields, in forms that ask viewers to
   redraw their fields (`NeedAppearances`). A warning is issued if a field
