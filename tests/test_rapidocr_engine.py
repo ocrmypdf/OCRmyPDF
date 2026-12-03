@@ -1079,6 +1079,31 @@ def pdftotext():
     return extract
 
 
+@needs_rapidocr
+def test_dense_table_keeps_all_its_text_boxes():
+    # RapidOCR keeps only the first max_candidates text regions it finds,
+    # which it finds from the bottom of the page up. A dense table of
+    # results has more, and lost its header rows.
+    import numpy as np
+    import rapidocr
+    from rapidocr.ch_ppocr_det.utils import DBPostProcess
+
+    params = rapidocr_ocr._EngineConfig(
+        2000, rec_model_for_languages(['eng'])
+    ).rapidocr_params(rapidocr)
+    pred = np.zeros((1, 1, 1300, 1000), dtype=np.float32)
+    for row in range(50):
+        for col in range(30):
+            pred[0, 0, 10 + 25 * row : 22 + 25 * row, 5 + 33 * col : 30 + 33 * col] = 1
+    postprocess = DBPostProcess(
+        box_thresh=0.5,
+        max_candidates=params['Det.max_candidates'],
+        unclip_ratio=1.6,
+    )
+    boxes, _ = postprocess(pred, (1300, 1000))
+    assert len(boxes) == 1500
+
+
 class TestRendering:
     """The converted tree places text where the fpdf2 renderer expects it."""
 

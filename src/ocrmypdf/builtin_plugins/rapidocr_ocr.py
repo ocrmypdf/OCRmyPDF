@@ -68,6 +68,11 @@ log = logging.getLogger(__name__)
 
 DEFAULT_MAX_SIDE_LEN = 2000
 
+#: Most text regions RapidOCR keeps on a page. Its default of 1000 drops the
+#: rest, and since it finds them from the bottom of the page up, a dense
+#: table of results lost its header rows.
+MAX_TEXT_REGIONS = 100_000
+
 #: Environment variable naming the directory to keep models in, used when
 #: --rapidocr-model-dir is not given.
 MODEL_DIR_ENV = 'OCRMYPDF_RAPIDOCR_MODEL_DIR'
@@ -1987,6 +1992,7 @@ class _EngineConfig:
             'Global.max_side_len': self.max_side_len,
             'Global.return_word_box': True,
             'Global.use_cls': False,
+            'Det.max_candidates': MAX_TEXT_REGIONS,
             # OCRmyPDF runs one worker per core already
             'EngineConfig.onnxruntime.intra_op_num_threads': 1,
             'EngineConfig.onnxruntime.inter_op_num_threads': 1,
