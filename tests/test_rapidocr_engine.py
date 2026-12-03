@@ -10,11 +10,12 @@ model. Tests that run the models are skipped when rapidocr is not installed.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import re
 import subprocess
 import sys
 import threading
-from math import atan2, cos, degrees, radians, sin
+from math import atan2, cos, degrees, radians, sin, tan
 from pathlib import Path
 
 import pytest
@@ -311,6 +312,38 @@ class TestConversion:
             assert y_edge - 0.3 * 50 < y < y_edge
         assert line.bbox.height > 50 + 1800 * sin(radians(2.0)) - 1
 
+    def test_short_line_takes_page_slope(self):
+        # Three letters' box tilts by a pixel error at its corners; the page's
+        # long lines show it is level.
+        boxes = [
+            rect(100, 500, 2000, 550),
+            rect(100, 560, 2000, 610),
+            [[100, 100], [180, 93], [180, 143], [100, 150]],
+        ]
+        page = convert(boxes, ("a long line of prose", "and another", "ppm"))
+        short = page.lines[-1] if page.lines[-1].text == 'ppm' else page.lines[0]
+        assert short.text == 'ppm'
+        assert short.baseline.slope == 0.0
+        # Anchored at the middle of the quad's bottom edge
+        baseline = short.bbox.bottom + short.baseline.intercept
+        assert baseline == pytest.approx(146.5 - 0.25 * 50, abs=1)
+
+    def test_short_lines_alone_take_their_median_slope(self):
+        boxes = [
+            rotated_quad(200 + 300 * i, 300, 120, 40, angle)
+            for i, angle in enumerate((1.0, 1.2, 0.8, 5.0))
+        ]
+        page = convert(boxes, ("aa", "bb", "cc", "dd"))
+        for line in page.lines:
+            assert line.baseline.slope == pytest.approx(tan(radians(1.0)), abs=2e-3)
+
+    def test_short_line_keeps_a_steep_slope(self):
+        # A stamp or slanted label well off the page's slope keeps its own
+        boxes = [rect(100, 500, 2000, 550), rotated_quad(400, 200, 200, 40, 20.0)]
+        page = convert(boxes, ("a long line of prose", "stamp"))
+        (stamp,) = [line for line in page.lines if line.text == 'stamp']
+        assert stamp.baseline.slope == pytest.approx(tan(radians(20.0)), abs=1e-2)
+
     def test_rising_line_baseline(self):
         quad = rotated_quad(1200, 1000, 1800, 50, -2.0)
         page = convert([quad], ("rising text line",))
@@ -469,6 +502,86 @@ class TestInkMetrics:
         assert line.bbox.top == pytest.approx(112, abs=1)
         assert line.bbox.bottom == pytest.approx(148, abs=1)
 
+    def test_ignores_dense_ink_of_next_row(self):
+        # In a tight table the padded box reaches the tops of the next row's
+        # digits, past a gap of blank rows; they are as dense as this line.
+        image = ink_page([(110, 1090, 112, 140), (110, 1090, 160, 188)])
+        page = convert([rect(100, 100, 1100, 164)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom == pytest.approx(148, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+
+    @pytest.mark.parametrize('rule_top', [100, 152])
+    def test_ignores_table_rule(self, rule_top):
+        # A ruled line between table rows crosses the padded box
+        image = ink_page([(110, 1090, 112, 140)])
+        image[rule_top : rule_top + 2, 100:1100] = 0
+        page = convert([rect(100, 98, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom == pytest.approx(148, abs=1)
+
+    def test_ignores_partial_table_rule(self):
+        image = ink_page([(110, 1090, 112, 140)])
+        image[100:102, 100:700] = 0
+        page = convert([rect(100, 98, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom == pytest.approx(148, abs=1)
+
+    def test_ignores_vertical_rule(self):
+        image = ink_page([(110, 1090, 112, 140)])
+        image[90:170, 600:603] = 0
+        page = convert([rect(100, 98, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom == pytest.approx(148, abs=1)
+
+    @pytest.mark.parametrize('gap, top', [(2, 106), (12, 112)])
+    def test_accents_just_above_the_line(self, gap, top):
+        # Accents and dots, detached from the letters by a few blank rows,
+        # belong to the line; marks further up belong to another.
+        image = ink_page([(110, 1090, 112, 140)])
+        image[108 - gap : 112 - gap, 200:1000:15] = 0
+        page = convert([rect(100, 90, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(top, abs=1)
+
+    @pytest.mark.parametrize('text, top', [('ppm', 112), ('ABC', 120)])
+    def test_text_without_ascenders(self, text, top):
+        # The renderer sizes text from its top to the baseline. Ink without
+        # ascenders reaches only the x-height, so it is scaled up to the
+        # height of capitals, unless the text says the ink is complete.
+        image = ink_page([(110, 1090, 120, 140)])
+        page = convert([rect(100, 100, 1100, 158)], (text,), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(top, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+
+    def test_table_row_shares_one_geometry(self):
+        # Cells of one printed row: capitals, an x-height cell, one whose
+        # descender is as dense as its letters, and one too faint to measure.
+        cells = ['Au', 'ppm', 'kg', '0.01', 'LDI', '0.5']
+        boxes = [rect(100 + 300 * c, 100, 220 + 300 * c, 158) for c in range(6)]
+        ink = [(110 + 300 * c, 210 + 300 * c, 112, 140) for c in (0, 2, 3, 5)]
+        image = ink_page(ink)
+        image[120:140, 410:510:3] = 0  # 'ppm': x-height only
+        image[140:148, 710:810] = 0  # 'kg': dense descender
+        # A heading twice the size on the same row keeps its own fit
+        boxes.append(rect(1900, 70, 2400, 158))
+        cells.append('Title')
+        image[84:140, 1910:2390:2] = 0
+        page = convert(boxes, tuple(cells), image=image)
+        lines = {line.text: line for line in page.lines}
+        for text in ('Au', 'ppm', 'kg', '0.01', 'LDI', '0.5'):
+            line = lines[text]
+            assert line.bbox.bottom + line.baseline.intercept == pytest.approx(
+                140, abs=1
+            ), text
+            assert line.bbox.top == pytest.approx(112, abs=1.5), text
+        assert lines['Title'].bbox.top == pytest.approx(84, abs=1)
+
     def test_blank_box_keeps_estimate(self):
         import numpy as np
 
@@ -491,6 +604,61 @@ class TestInkMetrics:
         text = pdftotext(TestRendering.render(page, tmp_path))
         words = text.split()
         assert words.index('r0c5') < words.index('r1c0')
+
+    def test_tight_header_rows_stay_apart(self, tmp_path, pdftotext):
+        # A table header modelled on a lab certificate: rows of element
+        # names, units and detection limits 37 pixels apart, with 20 pixel
+        # capitals. Each cell is sized from its own ink, and the units
+        # row's padded boxes reach the tops of the digits below.
+        import numpy as np
+
+        image = np.full((3300, 2550), 255, dtype=np.uint8)
+        boxes, txts = [], []
+        rows = [
+            (100, ['Au', 'Pt', 'Pd', 'Ag', 'Al', 'As']),
+            (137, ['kg', 'ppm', 'ppm', 'ppm', '%', 'ppm']),
+            (174, ['0.02', '0.01', '0.01', '0.01', '0.5', '0.01']),
+        ]
+        for top, cells in rows:
+            baseline = top + 20
+            for c, text in enumerate(cells):
+                left, right = 100 + 300 * c, 180 + 300 * c
+                ink_top = baseline - 15 if text == 'ppm' else top
+                image[ink_top:baseline, left:right:3] = 0
+                image[ink_top:baseline, left + 1 : right : 3] = 0
+                if text == 'ppm':
+                    image[baseline : baseline + 6, left:right:12] = 0
+                if text == 'kg':  # the bowl of the g, as dense as the letters
+                    image[baseline + 2 : baseline + 6, left + 40 : right] = 0
+                box_top = ink_top - 12
+                if text == 'ppm' and c == 3:  # three letters' tilted box
+                    boxes.append(
+                        [
+                            [left - 8, box_top + 4],
+                            [right + 8, box_top - 4],
+                            [right + 8, baseline + 16],
+                            [left - 8, baseline + 24],
+                        ]
+                    )
+                else:
+                    boxes.append(rect(left - 8, box_top, right + 8, baseline + 20))
+                txts.append(text)
+        page = convert(boxes, tuple(txts), image=image)
+        pdf = TestRendering.render(page, tmp_path)
+
+        words = TestRendering.word_boxes(pdftotext(pdf, '-bbox'))
+        extents = []
+        for _top, cells in rows:
+            row = [w for w in words if w[4] in cells]
+            assert len(row) == len(cells)
+            extents.append((min(w[1] for w in row), max(w[3] for w in row)))
+            heights = [w[3] - w[1] for w in row]
+            assert max(heights) < 1.1 * min(heights)
+        for (_, bottom), (top, _) in itertools.pairwise(extents):
+            assert bottom <= top
+
+        # Read row by row, not with the rows' words interleaved
+        assert pdftotext(pdf).split() == [t for _top, cells in rows for t in cells]
 
 
 class TestHocr:

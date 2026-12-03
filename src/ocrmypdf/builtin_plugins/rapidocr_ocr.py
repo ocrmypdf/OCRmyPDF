@@ -48,7 +48,7 @@ import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from math import atan2, degrees, hypot
+from math import atan, atan2, degrees, hypot, radians, tan
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 
@@ -93,6 +93,38 @@ WIDE_LINE_ASPECT = 8.0
 #: and the width of the column strips its profile is gathered in.
 INK_MIN_CONTRAST = 40
 INK_STRIP_WIDTH = 50
+#: A row of a line's box is a table rule when its longest dark run spans
+#: this much of the box width, or is this many times the box height; boxes
+#: with more than INK_RULE_THICKNESS of their height ruled are filled. A
+#: column dark over INK_VERTICAL_RULE of the box height is a vertical rule.
+INK_RULE_WIDTH = 0.9
+INK_RULE_LENGTH = 3.0
+INK_RULE_THICKNESS = 0.2
+INK_VERTICAL_RULE = 0.85
+#: Marks just above a line, such as accents, belong to it if they are at
+#: most ACCENT_HEIGHT of its height above the baseline, separated from it by
+#: at most ACCENT_GAP of that height.
+ACCENT_GAP = 0.15
+ACCENT_HEIGHT = 0.35
+#: Descenders reach at most this far below the baseline, as a fraction of
+#: the height above it, so that the line does not join the next one.
+DESCENDER_LIMIT = 0.45
+#: Lowercase letters that reach neither above the x-height nor much past
+#: the baseline, and marks that stay within those letters' height. A line of
+#: only these is sized from its x-height, taken as this fraction of the
+#: height of capitals.
+SHORT_LETTERS = frozenset('acemnorsuvwxzgpqy')
+SHORT_MARKS = frozenset('.,-:;')
+X_HEIGHT_FRACTION = 0.72
+#: A cell of a table row takes the row's geometry when its top lies within
+#: ROW_SNAP of the row's text height of the row's, and its baseline does too
+#: or lies lower by at most DESCENDER_LIMIT of it, as a dense descender
+#: such as that of 'g' puts it. Rows need ROW_MIN_CELLS measured cells.
+ROW_SNAP = 0.25
+ROW_MIN_CELLS = 3
+#: A line too short to show its own slope takes the page's, unless its own
+#: differs by more than this many degrees, as a stamp's would.
+OWN_SLOPE_MIN_ANGLE = 10.0
 
 #: RapidOCR turns a crop to read it when it is this much taller than wide.
 VERTICAL_ASPECT = 1.5
@@ -456,19 +488,14 @@ class _InkMetrics:
     bottom: float
 
 
-def _ink_metrics(
+def _ink_mask(
     image: Any, quad: list[Point], left: float, slope: float
-) -> _InkMetrics | None:
-    """Measure where a line's ink lies inside its padded detection box.
-
-    Dark pixels are counted along the line's slope, one strip of columns at
-    a time, to give a profile across the line. The run of inked rows around
-    its densely inked core spans the tallest glyphs and the descenders; the
-    last densely inked row is the baseline, since descenders are sparse.
+) -> tuple[Any, int] | None:
+    """Threshold a line's padded box, sheared so that the line runs level.
 
     Returns:
-        The ink's top, baseline and bottom where the line crosses x = left,
-        or None if the box holds no clear line of ink.
+        The dark pixels, one row per offset across the line, and the offset
+        of the first row; or None if the box is too small or has no contrast.
     """
     import numpy as np
 
@@ -488,50 +515,149 @@ def _ink_metrics(
         return None
     threshold = (lo + hi) / 2
 
-    profile = np.zeros(rows, dtype=np.int64)
+    mask = np.zeros((rows, x_end - x_start), dtype=bool)
     for x0 in range(x_start, x_end, INK_STRIP_WIDTH):
         x1 = min(x_end, x0 + INK_STRIP_WIDTH)
         shift = round(p_min + slope * ((x0 + x1) / 2 - left))
         top, bottom = max(0, shift), min(img_h, shift + rows)
         if bottom <= top:
             continue
-        strip = image[top:bottom, x0:x1] < threshold
-        profile[top - shift : bottom - shift] += strip.sum(axis=1)
+        mask[top - shift : bottom - shift, x0 - x_start : x1 - x_start] = (
+            image[top:bottom, x0:x1] < threshold
+        )
+    return mask, p_min
 
-    peak = int(profile.max())
-    if peak == 0 or peak > 0.9 * (x_end - x_start):
-        return None  # blank, or a ruled line
-    # The ink of this line is the run of inked rows around its densely inked
-    # core. Padded boxes reach into the neighbouring lines, whose descenders
-    # or ascenders are separated from this line's ink by blank rows.
-    dense = np.nonzero(profile >= 0.3 * peak)[0]
-    inked = profile > 0.02 * peak
-    first, last = int(dense[0]), int(dense[-1])
-    while first > 0 and inked[first - 1]:
-        first -= 1
-    while last < rows - 1 and inked[last + 1]:
-        last += 1
-    ink_top, ink_bottom = p_min + first, p_min + last + 1
-    baseline = p_min + dense[-1] + 1
-    if ink_bottom - ink_top < 0.25 * rows:
+
+def _longest_runs(mask: Any) -> Any:
+    """Length of the longest run of dark pixels in each row of a mask."""
+    import numpy as np
+
+    longest = np.zeros(mask.shape[0], dtype=np.int64)
+    for i, row in enumerate(mask):
+        if not row.any():
+            continue
+        edges = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+        longest[i] = (np.nonzero(edges == -1)[0] - np.nonzero(edges == 1)[0]).max()
+    return longest
+
+
+def _erase_rules(mask: Any) -> bool:
+    """Erase the ruled lines of a table that cross a line's box.
+
+    A glyph is at most about an em wide and never spans the padded box from
+    top to bottom, so a longer dark run across the box is a horizontal rule,
+    and a column dark nearly all the way down it is a vertical one.
+
+    Returns:
+        False if the box is filled rather than ruled.
+    """
+    rows, width = mask.shape
+    longest = _longest_runs(mask)
+    rules = (longest >= INK_RULE_WIDTH * width) | (longest >= INK_RULE_LENGTH * rows)
+    if rules.sum() > INK_RULE_THICKNESS * rows:
+        return False
+    mask[rules] = False
+    if not rules.all():
+        mask[:, mask[~rules].mean(axis=0) >= INK_VERTICAL_RULE] = False
+    return True
+
+
+def _inked_runs(inked: Any) -> list[tuple[int, int]]:
+    """The runs of consecutive inked rows, as (start, end) row ranges."""
+    import numpy as np
+
+    edges = np.diff(np.concatenate(([0], inked.astype(np.int8), [0])))
+    starts = np.nonzero(edges == 1)[0]
+    ends = np.nonzero(edges == -1)[0]
+    return [(int(s), int(e)) for s, e in zip(starts, ends, strict=True)]
+
+
+def _ink_metrics(
+    image: Any, quad: list[Point], left: float, slope: float
+) -> _InkMetrics | None:
+    """Measure where a line's ink lies inside its padded detection box.
+
+    Dark pixels are counted along the line's slope, after erasing any table
+    rules, to give a profile across the line. The profile falls into runs of
+    inked rows separated by blank ones. Padded boxes reach into neighbouring
+    lines, but are centred on their own, so the line is the run with the
+    most ink across the middle of the box, together with small marks just
+    above it, such as accents. Its last densely inked row is the baseline,
+    since descenders are sparse.
+
+    Returns:
+        The ink's top, baseline and bottom where the line crosses x = left,
+        or None if the box holds no clear line of ink.
+    """
+    measured = _ink_mask(image, quad, left, slope)
+    if measured is None:
         return None
-    return _InkMetrics(float(ink_top), float(baseline), float(ink_bottom))
+    mask, p_min = measured
+    if not _erase_rules(mask):
+        return None
+    rows = mask.shape[0]
+    profile = mask.sum(axis=1)
+    peak = int(profile.max())
+    if peak == 0:
+        return None
+
+    runs = _inked_runs(profile > 0.02 * peak)
+    middle = [r for r in runs if r[0] < 0.75 * rows and r[1] > 0.25 * rows]
+    if not middle:
+        return None
+    line = max(middle, key=lambda r: int(profile[r[0] : r[1]].sum()))
+    start, end = line
+    core = profile[start:end]
+    dense = [i for i, v in enumerate(core) if v >= 0.3 * core.max()]
+    baseline = start + dense[-1] + 1
+    height = baseline - start
+    above = [r for r in runs if r[1] <= start]
+    if above:
+        a_start, a_end = above[-1]
+        if (
+            start - a_end <= ACCENT_GAP * height
+            and a_end - a_start <= ACCENT_HEIGHT * height
+        ):
+            start = a_start
+    end = min(end, baseline + int(DESCENDER_LIMIT * height))
+    if end - start < 0.25 * rows:
+        return None
+    return _InkMetrics(
+        float(p_min + start), float(p_min + baseline), float(p_min + end)
+    )
 
 
-def _fit_to_ink(line: OcrElement, image: Any, height: float) -> None:
-    """Fit a horizontal line's box and baseline to its ink.
+def _lacks_ascenders(text: str) -> bool:
+    """Whether a line's text is lowercase letters that stay within x-height."""
+    chars = [c for c in text if not c.isspace()]
+    return any(c in SHORT_LETTERS for c in chars) and all(
+        c in SHORT_LETTERS or c in SHORT_MARKS for c in chars
+    )
 
-    The renderer sizes text from the line box. Padded detection boxes size it
-    so large that text extractors merge the lines of neighbouring table rows
-    into one block, and read tables column by column.
+
+def _measure_ink(line: OcrElement, image: Any) -> _InkMetrics | None:
+    """Measure a horizontal line's ink, as the renderer should size it.
+
+    The renderer sizes text from its top to its baseline, so the top of a
+    line whose letters have no ascenders, such as "ppm", is raised to where
+    capitals would reach.
     """
     if line.textangle is not None or line.baseline is None or not line.poly:
-        return
+        return None
     assert line.bbox is not None
+    ink = _ink_metrics(image, line.poly, line.bbox.left, line.baseline.slope)
+    if ink is not None and _lacks_ascenders(line.text or ''):
+        x_height = ink.baseline - ink.top
+        ink = _InkMetrics(
+            ink.baseline - x_height / X_HEIGHT_FRACTION, ink.baseline, ink.bottom
+        )
+    return ink
+
+
+def _apply_ink(line: OcrElement, ink: _InkMetrics, height: float) -> None:
+    """Set a horizontal line's box and baseline from where its ink lies."""
+    assert line.bbox is not None and line.baseline is not None
     bbox, slope = line.bbox, line.baseline.slope
-    ink = _ink_metrics(image, line.poly, bbox.left, slope)
-    if ink is None:
-        return
     rise = slope * bbox.width
     line.bbox = BoundingBox(
         left=bbox.left,
@@ -544,6 +670,75 @@ def _fit_to_ink(line: OcrElement, image: Any, height: float) -> None:
     line.x_descenders = ink.bottom - ink.baseline
 
 
+def _fit_to_ink(line: OcrElement, image: Any, height: float) -> _InkMetrics | None:
+    """Fit a horizontal line's box and baseline to its ink.
+
+    The renderer sizes text from the line box. Padded detection boxes size it
+    so large that text extractors merge the lines of neighbouring table rows
+    into one block, and read tables column by column.
+
+    Returns:
+        The ink's metrics, or None if the line was left as it was.
+    """
+    ink = _measure_ink(line, image)
+    if ink is not None:
+        _apply_ink(line, ink, height)
+    return ink
+
+
+def _fit_row(
+    cells: list[OcrElement], fits: list[_InkMetrics | None], height: float
+) -> None:
+    """Give the cells of a table row one baseline and text height.
+
+    Each cell's ink is measured on its own, and so is its text height: a
+    cell of digits reaches cap height, one of "ppm" only the x-height, and
+    the dense descender of "kg" passes for its baseline. Cells that agree
+    with the row's median take it, as do cells whose ink could not be
+    measured; a cell of much larger or smaller text keeps its own fit.
+    """
+    from statistics import median
+
+    measured = [
+        (cell, ink) for cell, ink in zip(cells, fits, strict=True) if ink is not None
+    ]
+    if len(measured) < ROW_MIN_CELLS:
+        return
+    assert cells[0].bbox is not None
+    x0 = cells[0].bbox.left
+
+    def shift(cell: OcrElement) -> float:
+        # Rise of the cell's baseline from x0 to its left edge, where its
+        # metrics are measured
+        assert cell.bbox is not None and cell.baseline is not None
+        return cell.baseline.slope * (cell.bbox.left - x0)
+
+    top = median(ink.top - shift(cell) for cell, ink in measured)
+    baseline = median(ink.baseline - shift(cell) for cell, ink in measured)
+    descent = median(ink.bottom - ink.baseline for _, ink in measured)
+    size = baseline - top
+    thickness = median(_thickness(cell) for cell in cells)
+    for cell, ink in zip(cells, fits, strict=True):
+        if cell.textangle is not None or cell.baseline is None:
+            continue
+        if ink is None:
+            if not 0.7 <= _thickness(cell) / thickness <= 1.4:
+                continue
+        else:
+            off_top = ink.top - shift(cell) - top
+            off_base = ink.baseline - shift(cell) - baseline
+            if abs(off_top) > ROW_SNAP * size or not (
+                -ROW_SNAP * size <= off_base <= DESCENDER_LIMIT * size
+            ):
+                continue
+        rise = shift(cell)
+        _apply_ink(
+            cell,
+            _InkMetrics(top + rise, baseline + rise, baseline + descent + rise),
+            height,
+        )
+
+
 def _make_line(
     quad: list[Point],
     text: str,
@@ -552,6 +747,7 @@ def _make_line(
     width: float,
     height: float,
     language: str | None,
+    page_slope: float | None = None,
 ) -> OcrElement:
     bbox = _hull(quad, width, height)
     textangle = _line_textangle(quad)
@@ -563,9 +759,18 @@ def _make_line(
     if textangle is None:
         dx = br[0] - bl[0]
         slope = (br[1] - bl[1]) / dx if dx > 0 else 0.0
+        anchor = bl
+        # A short box's slope is mostly the error in its corners
+        if (
+            page_slope is not None
+            and _quad_dims(quad)[0] < WIDE_LINE_ASPECT * thickness
+            and abs(degrees(atan(slope) - atan(page_slope))) <= OWN_SLOPE_MIN_ANGLE
+        ):
+            slope = page_slope
+            anchor = _lerp(bl, br, 0.5)
         # hOCR: y = slope * (x - bbox.left) + bbox.bottom + intercept
-        y_at_left = bl[1] - BASELINE_FRACTION * thickness
-        y_at_left += slope * (bbox.left - bl[0])
+        y_at_left = anchor[1] - BASELINE_FRACTION * thickness
+        y_at_left += slope * (bbox.left - anchor[0])
         baseline = Baseline(slope=slope, intercept=y_at_left - bbox.bottom)
         # The box height overstates the text size of a sloped line by its
         # rise; these metrics, across the line, let the renderer cap it.
@@ -890,6 +1095,7 @@ def rapidocr_to_ocr_tree(
     if scores is None:
         scores = [1.0] * len(txts)
     aligned_words = _align_word_results(txts, word_results)
+    page_slope = _page_slope(boxes)
 
     lines = [
         _make_line(
@@ -900,6 +1106,7 @@ def rapidocr_to_ocr_tree(
             width,
             height,
             language,
+            page_slope,
         )
         for quad, text, score, words in zip(
             boxes, txts, scores, aligned_words, strict=True
@@ -909,8 +1116,10 @@ def rapidocr_to_ocr_tree(
     blocks = _layout_blocks(lines)
     if image is not None:
         # After layout, which relies on the detection boxes' consistent size
-        for line in lines:
-            _fit_to_ink(line, image, height)
+        rows = [block for block in blocks if _on_one_row(block)]
+        fits = {id(line): _fit_to_ink(line, image, height) for line in lines}
+        for row in rows:
+            _fit_row(row, [fits[id(cell)] for cell in row], height)
     for group in blocks:
         corners = [
             corner
@@ -931,7 +1140,11 @@ def rapidocr_to_ocr_tree(
 
 def _is_row(paragraph: OcrElement) -> bool:
     """Whether a paragraph's lines are cells side by side on one row."""
-    lines = paragraph.children
+    return _on_one_row(paragraph.children)
+
+
+def _on_one_row(lines: list[OcrElement]) -> bool:
+    """Whether lines are cells side by side on one row, from left to right."""
     return len(lines) > 1 and all(
         _same_row(a, b)
         and a.bbox is not None
@@ -1046,12 +1259,12 @@ class _LineShape:
     vertical: bool
 
 
-def _line_shape(raw: Quad) -> _LineShape | None:
+def _line_shape(raw: Quad, min_aspect: float = LINE_ASPECT) -> _LineShape | None:
     """Describe a box, if it is long enough to be a line."""
     quad = _as_quad(raw)
     width, height = _quad_dims(quad)
     long, short = max(width, height), min(width, height)
-    if short <= 0 or long < LINE_ASPECT * short:
+    if short <= 0 or long < min_aspect * short:
         return None
     return _LineShape(quad, long, height > width)
 
@@ -1067,6 +1280,24 @@ def _weighted_median(values: list[tuple[float, float]]) -> float:
     return values[-1][0]
 
 
+def _line_angles(
+    quads: Sequence[Quad] | None, min_aspect: float = LINE_ASPECT
+) -> list[tuple[float, float]]:
+    """Angles of horizontal lines, in degrees downhill, with their lengths."""
+    angles = []
+    for raw in quads if quads is not None else ():
+        shape = _line_shape(raw, min_aspect)
+        if shape is None or shape.vertical:
+            continue
+        tl, tr, br, bl = shape.quad
+        dx = (tr[0] - tl[0]) + (br[0] - bl[0])
+        dy = (tr[1] - tl[1]) + (br[1] - bl[1])
+        angle = degrees(atan2(dy, dx))
+        if abs(angle) < 30:
+            angles.append((angle, shape.length))
+    return angles
+
+
 def estimate_skew_angle(quads: Sequence[Quad] | None) -> float:
     """Estimate page skew from detected line quads.
 
@@ -1077,20 +1308,22 @@ def estimate_skew_angle(quads: Sequence[Quad] | None) -> float:
         as PIL's ``Image.rotate()`` expects: positive when lines run downhill
         to the right. 0.0 if there are no usable lines.
     """
-    angles = []
-    for raw in quads if quads is not None else ():
-        shape = _line_shape(raw)
-        if shape is None or shape.vertical:
-            continue
-        tl, tr, br, bl = shape.quad
-        dx = (tr[0] - tl[0]) + (br[0] - bl[0])
-        dy = (tr[1] - tl[1]) + (br[1] - bl[1])
-        angle = degrees(atan2(dy, dx))
-        if abs(angle) < 30:
-            angles.append((angle, shape.length))
+    angles = _line_angles(quads)
+    return _weighted_median(angles) if angles else 0.0
+
+
+def _page_slope(quads: Sequence[Quad] | None) -> float:
+    """Slope of the page's lines of text, in image pixels (y down).
+
+    From the long lines if there are any, or else from at least three short
+    ones; otherwise the page is taken to be level.
+    """
+    angles = _line_angles(quads)
     if not angles:
-        return 0.0
-    return _weighted_median(angles)
+        angles = _line_angles(quads, min_aspect=1.0)
+        if len(angles) < 3:
+            return 0.0
+    return tan(radians(_weighted_median(angles)))
 
 
 @dataclass(frozen=True, slots=True)
