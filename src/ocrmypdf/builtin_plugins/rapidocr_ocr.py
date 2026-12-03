@@ -541,7 +541,7 @@ def _longest_runs(mask: Any) -> Any:
     return longest
 
 
-def _erase_rules(mask: Any) -> bool:
+def _erase_rules(mask: Any) -> Any | None:
     """Erase the ruled lines of a table that cross a line's box.
 
     A glyph is at most about an em wide and never spans the padded box from
@@ -549,17 +549,18 @@ def _erase_rules(mask: Any) -> bool:
     and a column dark nearly all the way down it is a vertical one.
 
     Returns:
-        False if the box is filled rather than ruled.
+        Which rows held horizontal rules, or None if the box is filled
+        rather than ruled.
     """
     rows, width = mask.shape
     longest = _longest_runs(mask)
     rules = (longest >= INK_RULE_WIDTH * width) | (longest >= INK_RULE_LENGTH * rows)
     if rules.sum() > INK_RULE_THICKNESS * rows:
-        return False
+        return None
     mask[rules] = False
     if not rules.all():
         mask[:, mask[~rules].mean(axis=0) >= INK_VERTICAL_RULE] = False
-    return True
+    return rules
 
 
 def _inked_runs(inked: Any) -> list[tuple[int, int]]:
@@ -593,7 +594,8 @@ def _ink_metrics(
     if measured is None:
         return None
     mask, p_min = measured
-    if not _erase_rules(mask):
+    rules = _erase_rules(mask)
+    if rules is None:
         return None
     rows = mask.shape[0]
     profile = mask.sum(axis=1)
@@ -601,7 +603,12 @@ def _ink_metrics(
     if peak == 0:
         return None
 
-    runs = _inked_runs(profile > 0.02 * peak)
+    inked = profile > 0.02 * peak
+    # A rule with ink on both sides strikes through the line
+    for r_start, r_end in _inked_runs(rules):
+        if r_start > 0 and r_end < rows and inked[r_start - 1] and inked[r_end]:
+            inked[r_start:r_end] = True
+    runs = _inked_runs(inked)
     middle = [r for r in runs if r[0] < 0.75 * rows and r[1] > 0.25 * rows]
     if not middle:
         return None
@@ -614,8 +621,11 @@ def _ink_metrics(
     above = [r for r in runs if r[1] <= start]
     if above:
         a_start, a_end = above[-1]
+        # Marks that run on past the top of the box are the descenders of
+        # the line above
         if (
-            start - a_end <= ACCENT_GAP * height
+            a_start > 0
+            and start - a_end <= ACCENT_GAP * height
             and a_end - a_start <= ACCENT_HEIGHT * height
         ):
             start = a_start
@@ -636,22 +646,26 @@ def _lacks_ascenders(text: str) -> bool:
 
 
 def _measure_ink(line: OcrElement, image: Any) -> _InkMetrics | None:
-    """Measure a horizontal line's ink, as the renderer should size it.
+    """Measure where a horizontal line's ink lies, at its box's left edge."""
+    if line.textangle is not None or line.baseline is None or not line.poly:
+        return None
+    assert line.bbox is not None
+    return _ink_metrics(image, line.poly, line.bbox.left, line.baseline.slope)
+
+
+def _sized(line: OcrElement, ink: _InkMetrics) -> _InkMetrics:
+    """A line's ink metrics, as the renderer should size its text.
 
     The renderer sizes text from its top to its baseline, so the top of a
     line whose letters have no ascenders, such as "ppm", is raised to where
     capitals would reach.
     """
-    if line.textangle is not None or line.baseline is None or not line.poly:
-        return None
-    assert line.bbox is not None
-    ink = _ink_metrics(image, line.poly, line.bbox.left, line.baseline.slope)
-    if ink is not None and _lacks_ascenders(line.text or ''):
-        x_height = ink.baseline - ink.top
-        ink = _InkMetrics(
-            ink.baseline - x_height / X_HEIGHT_FRACTION, ink.baseline, ink.bottom
-        )
-    return ink
+    if not _lacks_ascenders(line.text or ''):
+        return ink
+    x_height = ink.baseline - ink.top
+    return _InkMetrics(
+        ink.baseline - x_height / X_HEIGHT_FRACTION, ink.baseline, ink.bottom
+    )
 
 
 def _apply_ink(line: OcrElement, ink: _InkMetrics, height: float) -> None:
@@ -678,11 +692,11 @@ def _fit_to_ink(line: OcrElement, image: Any, height: float) -> _InkMetrics | No
     into one block, and read tables column by column.
 
     Returns:
-        The ink's metrics, or None if the line was left as it was.
+        The ink's metrics as measured, or None if the line was left as it was.
     """
     ink = _measure_ink(line, image)
     if ink is not None:
-        _apply_ink(line, ink, height)
+        _apply_ink(line, _sized(line, ink), height)
     return ink
 
 
@@ -696,45 +710,71 @@ def _fit_row(
     the dense descender of "kg" passes for its baseline. Cells that agree
     with the row's median take it, as do cells whose ink could not be
     measured; a cell of much larger or smaller text keeps its own fit.
+
+    The row runs at the median of its cells' slopes. Each cell keeps its own
+    slope, about the point where it crosses the row at its centre.
     """
     from statistics import median
 
+    level = [
+        cell
+        for cell in cells
+        if cell.textangle is None and cell.baseline is not None and cell.bbox
+    ]
+    level_ids = {id(cell) for cell in level}
     measured = [
-        (cell, ink) for cell, ink in zip(cells, fits, strict=True) if ink is not None
+        (cell, ink, _sized(cell, ink))
+        for cell, ink in zip(cells, fits, strict=True)
+        if ink is not None and id(cell) in level_ids
     ]
     if len(measured) < ROW_MIN_CELLS:
         return
-    assert cells[0].bbox is not None
-    x0 = cells[0].bbox.left
+    x0 = min(cell.bbox.left for cell in level if cell.bbox)
+    row_slope = median(cell.baseline.slope for cell in level if cell.baseline)
 
-    def shift(cell: OcrElement) -> float:
-        # Rise of the cell's baseline from x0 to its left edge, where its
-        # metrics are measured
+    def centre(cell: OcrElement) -> tuple[float, float]:
+        # The cell's centre, and the rise of its own baseline to it from its
+        # left edge, where its metrics are measured
         assert cell.bbox is not None and cell.baseline is not None
-        return cell.baseline.slope * (cell.bbox.left - x0)
+        x = (cell.bbox.left + cell.bbox.right) / 2
+        return x, cell.baseline.slope * (x - cell.bbox.left)
 
-    top = median(ink.top - shift(cell) for cell, ink in measured)
-    baseline = median(ink.baseline - shift(cell) for cell, ink in measured)
-    descent = median(ink.bottom - ink.baseline for _, ink in measured)
+    def to_row(cell: OcrElement, y: float) -> float:
+        x, rise = centre(cell)
+        return y + rise - row_slope * (x - x0)
+
+    def from_row(cell: OcrElement, y: float) -> float:
+        x, rise = centre(cell)
+        return y + row_slope * (x - x0) - rise
+
+    top = median(to_row(cell, sized.top) for cell, _, sized in measured)
+    baseline = median(to_row(cell, ink.baseline) for cell, ink, _ in measured)
+    descent = median(ink.bottom - ink.baseline for _, ink, _ in measured)
     size = baseline - top
-    thickness = median(_thickness(cell) for cell in cells)
-    for cell, ink in zip(cells, fits, strict=True):
-        if cell.textangle is not None or cell.baseline is None:
-            continue
-        if ink is None:
+    thickness = median(_thickness(cell) for cell in level)
+    by_cell = {id(cell): (ink, sized) for cell, ink, sized in measured}
+    for cell in level:
+        if id(cell) not in by_cell:
             if not 0.7 <= _thickness(cell) / thickness <= 1.4:
                 continue
         else:
-            off_top = ink.top - shift(cell) - top
-            off_base = ink.baseline - shift(cell) - baseline
-            if abs(off_top) > ROW_SNAP * size or not (
+            ink, sized = by_cell[id(cell)]
+            # A capital read as lowercase keeps the height of its ink
+            off_top = min(
+                abs(to_row(cell, sized.top) - top), abs(to_row(cell, ink.top) - top)
+            )
+            off_base = to_row(cell, ink.baseline) - baseline
+            if off_top > ROW_SNAP * size or not (
                 -ROW_SNAP * size <= off_base <= DESCENDER_LIMIT * size
             ):
                 continue
-        rise = shift(cell)
         _apply_ink(
             cell,
-            _InkMetrics(top + rise, baseline + rise, baseline + descent + rise),
+            _InkMetrics(
+                from_row(cell, top),
+                from_row(cell, baseline),
+                from_row(cell, baseline + descent),
+            ),
             height,
         )
 

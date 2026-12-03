@@ -582,6 +582,50 @@ class TestInkMetrics:
             assert line.bbox.top == pytest.approx(112, abs=1.5), text
         assert lines['Title'].bbox.top == pytest.approx(84, abs=1)
 
+    def test_struck_through_line(self):
+        # A rule through the middle of the letters is the line's own
+        image = ink_page([(110, 1090, 112, 140)])
+        image[124:126, 100:1100] = 0
+        page = convert([rect(100, 98, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+
+    def test_descenders_above_set_solid_line(self):
+        # With no leading, the descenders of the line above reach into the
+        # top of the box, just above this line's ink, like accents would;
+        # but they run on past the box's edge.
+        image = ink_page([(110, 1090, 112, 140)])
+        image[96:110, 200:1000:15] = 0
+        page = convert([rect(100, 104, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+
+    def test_capital_read_as_lowercase_in_row(self):
+        # 'V' read as 'v' has the ink of a capital, as its row shows
+        cells = ['Au', 'v', 'Pd', 'Ag', 'Al']
+        boxes = [rect(100 + 300 * c, 100, 220 + 300 * c, 158) for c in range(5)]
+        image = ink_page([(110 + 300 * c, 210 + 300 * c, 112, 140) for c in range(5)])
+        page = convert(boxes, tuple(cells), image=image)
+        for line in page.lines:
+            assert line.bbox.top == pytest.approx(112, abs=1), line.text
+
+    def test_wide_cell_follows_row(self):
+        # A wide cell keeps its own slightly sloped box's slope, but sits on
+        # the row's baseline, which is level like the page's prose.
+        boxes = [rect(100 + 300 * c, 100, 220 + 300 * c, 158) for c in range(5)]
+        boxes.append([[1700, 100], [2400, 103.5], [2400, 161.5], [1700, 158]])
+        boxes += [rect(100, 1000 + 60 * i, 2000, 1050 + 60 * i) for i in range(3)]
+        txts = ('Au', 'Pt', 'Pd', 'Ag', 'Al', 'a wide cell', 'p', 'q', 'r')
+        image = ink_page([(110 + 300 * c, 210 + 300 * c, 112, 140) for c in range(5)])
+        page = convert(boxes, txts, image=image)
+        (wide,) = [line for line in page.lines if line.text == 'a wide cell']
+        assert wide.baseline.slope == pytest.approx(0.005, abs=1e-3)
+        centre = 2050
+        y = wide.baseline.slope * (centre - wide.bbox.left)
+        y += wide.bbox.bottom + wide.baseline.intercept
+        assert y == pytest.approx(140, abs=1)
+
     def test_blank_box_keeps_estimate(self):
         import numpy as np
 
