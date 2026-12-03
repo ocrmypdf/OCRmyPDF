@@ -626,6 +626,47 @@ class TestInkMetrics:
         y += wide.bbox.bottom + wide.baseline.intercept
         assert y == pytest.approx(140, abs=1)
 
+    def test_wide_row_follows_its_ink_not_the_page_slope(self):
+        # The page's one long line has a coarse quad, steeper than the
+        # print. Across a table this wide, that error would carry the row's
+        # last cells onto the next row; the cells' own ink shows the slope.
+        slope = 0.005
+        lefts = [100 + 350 * c for c in range(7)]
+        ink = [
+            (left + 10, left + 110, round(112 + slope * (left - 100)), 0)
+            for left in lefts
+        ]
+        ink = [(a, b, top, top + 28) for a, b, top, _ in ink]
+        image = ink_page(ink, slope=slope)
+        boxes = [rect(left, 100, left + 120, 158) for left in lefts]
+        boxes.append([[100, 3000], [2300, 3022], [2300, 3060], [100, 3038]])
+        txts = ('Ni', 'Cu', 'Zn', 'As', 'Sr', 'Mo', 'Ag', 'a footer')
+        page = convert(boxes, txts, image=image)
+        for line in page.lines:
+            if line.text == 'a footer':
+                continue
+            centre = (line.bbox.left + line.bbox.right) / 2
+            y = line.baseline.slope * (centre - line.bbox.left)
+            y += line.bbox.bottom + line.baseline.intercept
+            assert y == pytest.approx(140 + slope * (centre - 100), abs=1.5), line.text
+
+    @pytest.mark.parametrize('ncells', [3, 4])
+    def test_short_row_ignores_one_low_baseline(self, ncells):
+        # The dense descender of an end cell reads as a low baseline; in a
+        # short row it must not tilt the others, which are level.
+        lefts = [100 + 700 * c for c in range(ncells)]
+        ink = [(left + 10, left + 110, 112, 140) for left in lefts]
+        ink[-1] = (lefts[-1] + 10, lefts[-1] + 110, 112, 147)
+        image = ink_page(ink, descenders=False)
+        boxes = [rect(left, 100, left + 120, 158) for left in lefts]
+        txts = ('Au', 'Pt', 'Pd', 'kg')[-ncells:]
+        page = convert(boxes, txts, image=image)
+        for line in page.lines:
+            centre = (line.bbox.left + line.bbox.right) / 2
+            y = line.baseline.slope * (centre - line.bbox.left)
+            y += line.bbox.bottom + line.baseline.intercept
+            assert y == pytest.approx(140, abs=1), line.text
+
     def test_blank_box_keeps_estimate(self):
         import numpy as np
 

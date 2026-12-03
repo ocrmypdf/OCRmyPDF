@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import itertools
 import logging
 import os
 import sys
@@ -127,6 +128,14 @@ X_HEIGHT_FRACTION = 0.72
 #: such as that of 'g' puts it. Rows need ROW_MIN_CELLS measured cells.
 ROW_SNAP = 0.25
 ROW_MIN_CELLS = 3
+#: A row's slope is fitted through the baselines of at least
+#: ROW_SLOPE_MIN_CELLS cells, from pairs at least ROW_SLOPE_SPAN line
+#: thicknesses apart; fewer cells cannot outvote one mismeasured baseline. A fit
+#: more than ROW_SLOPE_MAX_ANGLE degrees from the cells' own slope is not
+#: believed.
+ROW_SLOPE_MIN_CELLS = 5
+ROW_SLOPE_SPAN = 4.0
+ROW_SLOPE_MAX_ANGLE = 1.0
 #: A line too short to show its own slope takes the page's, unless its own
 #: differs by more than this many degrees, as a stamp's would.
 OWN_SLOPE_MIN_ANGLE = 10.0
@@ -705,6 +714,32 @@ def _fit_to_ink(line: OcrElement, image: Any, height: float) -> _InkMetrics | No
     return ink
 
 
+def _row_slope(
+    points: list[tuple[float, float]], fallback: float, min_span: float
+) -> float:
+    """The slope through a row's cell baselines, as (x, y) at the cells' centres.
+
+    Detection boxes of short cells are too coarse to show a slope, but a row's
+    cells span the table: the median slope between pairs of cells far enough
+    apart is robust to the odd cell whose baseline was mismeasured.
+    """
+    from statistics import median
+
+    if len(points) < ROW_SLOPE_MIN_CELLS:
+        return fallback
+    slopes = [
+        (y2 - y1) / (x2 - x1)
+        for (x1, y1), (x2, y2) in itertools.combinations(sorted(points), 2)
+        if x2 - x1 >= min_span
+    ]
+    if len(slopes) < ROW_SLOPE_MIN_CELLS:
+        return fallback
+    slope = median(slopes)
+    if abs(degrees(atan(slope) - atan(fallback))) > ROW_SLOPE_MAX_ANGLE:
+        return fallback
+    return slope
+
+
 def _fit_row(
     cells: list[OcrElement], fits: list[_InkMetrics | None], height: float
 ) -> None:
@@ -716,7 +751,8 @@ def _fit_row(
     with the row's median take it, as do cells whose ink could not be
     measured; a cell of much larger or smaller text keeps its own fit.
 
-    The row runs at the median of its cells' slopes. Each cell keeps its own
+    The row runs at the slope of its cells' baselines, or if they cannot
+    show it, at the median of the cells' own slopes. Each cell keeps its own
     slope, about the point where it crosses the row at its centre.
     """
     from statistics import median
@@ -735,7 +771,6 @@ def _fit_row(
     if len(measured) < ROW_MIN_CELLS:
         return
     x0 = min(cell.bbox.left for cell in level if cell.bbox)
-    row_slope = median(cell.baseline.slope for cell in level if cell.baseline)
 
     def centre(cell: OcrElement) -> tuple[float, float]:
         # The cell's centre, and the rise of its own baseline to it from its
@@ -743,6 +778,15 @@ def _fit_row(
         assert cell.bbox is not None and cell.baseline is not None
         x = (cell.bbox.left + cell.bbox.right) / 2
         return x, cell.baseline.slope * (x - cell.bbox.left)
+
+    row_slope = _row_slope(
+        [
+            (centre(cell)[0], ink.baseline + centre(cell)[1])
+            for cell, ink, _ in measured
+        ],
+        median(cell.baseline.slope for cell in level if cell.baseline),
+        ROW_SLOPE_SPAN * median(_thickness(cell) for cell in level),
+    )
 
     def to_row(cell: OcrElement, y: float) -> float:
         x, rise = centre(cell)
