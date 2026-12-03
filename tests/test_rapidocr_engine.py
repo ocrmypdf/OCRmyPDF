@@ -337,6 +337,17 @@ class TestConversion:
         for line in page.lines:
             assert line.baseline.slope == pytest.approx(tan(radians(1.0)), abs=2e-3)
 
+    def test_single_narrow_character_is_horizontal(self):
+        # A lone '1' in a table cell is taller than wide, but one character
+        # does not show which way its line runs
+        page = convert(
+            [rect(100, 100, 126, 140), rect(100, 300, 126, 500)], ('1', 'ab')
+        )
+        one, vertical = page.lines
+        assert one.textangle is None
+        assert one.baseline is not None
+        assert vertical.textangle == 270
+
     def test_short_line_keeps_a_steep_slope(self):
         # A stamp or slanted label well off the page's slope keeps its own
         boxes = [rect(100, 500, 2000, 550), rotated_quad(400, 200, 200, 40, 20.0)]

@@ -890,7 +890,9 @@ def _make_line(
     page_slope: float | None = None,
 ) -> OcrElement:
     bbox = _hull(quad, width, height)
-    textangle = _line_textangle(quad)
+    # A single character, such as a narrow digit, does not show which way
+    # its line runs, however tall its box
+    textangle = _line_textangle(quad) if len(text.strip()) > 1 else None
     tl, tr, br, bl = quad
     thickness = (_dist(tl, bl) + _dist(tr, br)) / 2
 
