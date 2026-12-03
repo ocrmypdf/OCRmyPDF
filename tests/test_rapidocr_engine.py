@@ -530,6 +530,61 @@ class TestInkMetrics:
         assert line.bbox.top == pytest.approx(112, abs=1)
         assert line.bbox.bottom == pytest.approx(148, abs=1)
 
+    def test_cell_between_soft_edged_rules(self):
+        # A scanned table cell: rules above and below, each with a grey edge
+        # row too short to count as a rule, and a vertical rule against the
+        # digits whose blurred edge column survives erasing as a speck of ink
+        # on every row. None of that is the cell's text.
+        import numpy as np
+
+        image = ink_page([(110, 160, 112, 140)], descenders=False)
+        image[101:105, 60:240] = 0
+        image[100, 60:240:5] = 0
+        image[100, 61:240:5] = 0
+        image[100, 62:240:5] = 0
+        image[149:153, 60:240] = 0
+        image[148, 60:240:5] = 0
+        image[148, 61:240:5] = 0
+        image[148, 62:240:5] = 0
+        image[153, 60:240:2] = 0
+        image[90:170, 170:172] = 0
+        image[np.arange(90, 170)[np.arange(80) % 10 < 7], 172] = 0
+        page = convert([rect(100, 99, 176, 154)], ("43",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+
+    def test_soft_rule_edges_are_not_text(self):
+        # A rule above a cell, blurred into a grey row on either side: the
+        # row facing the text is not an accent, and the rule does not strike
+        # through anything to join it to the row facing away.
+        image = ink_page([(110, 160, 108, 140)], descenders=False)
+        image[102:106, 60:240] = 0
+        for x in range(60, 240, 5):
+            image[101, x : x + 3] = 0
+            image[106, x : x + 3] = 0
+        page = convert([rect(100, 99, 176, 154)], ("43",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(108, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+
+    def test_rule_near_the_top_of_the_letters_strikes_through(self):
+        image = ink_page([(110, 1090, 112, 140)], descenders=False)
+        image[116:118, 100:1100] = 0
+        page = convert([rect(100, 100, 1100, 148)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+
+    def test_underline_keeps_descenders(self):
+        image = ink_page([(110, 1090, 112, 140)])
+        image[142:144, 100:1100] = 0
+        page = convert([rect(100, 98, 1100, 158)], ("ink",), image=image)
+        (line,) = page.lines
+        assert line.bbox.top == pytest.approx(112, abs=1)
+        assert line.bbox.bottom + line.baseline.intercept == pytest.approx(140, abs=1)
+        assert line.bbox.bottom == pytest.approx(148, abs=1)
+
     def test_ignores_vertical_rule(self):
         image = ink_page([(110, 1090, 112, 140)])
         image[90:170, 600:603] = 0

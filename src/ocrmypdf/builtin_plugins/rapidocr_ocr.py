@@ -107,6 +107,13 @@ INK_RULE_WIDTH = 0.9
 INK_RULE_LENGTH = 3.0
 INK_RULE_THICKNESS = 0.2
 INK_VERTICAL_RULE = 0.85
+#: A scanned rule's blurred edge: up to RULE_EDGE_ROWS rows or columns beside
+#: a rule that are at least RULE_EDGE_DARK dark along the rule belong to it.
+RULE_EDGE_ROWS = 2
+RULE_EDGE_DARK = 0.4
+#: A rule strikes through a line only with at least STRIKE_ROWS inked rows on
+#: either side of it, not a stray row of another rule's edge.
+STRIKE_ROWS = 3
 #: Marks just above a line, such as accents, belong to it if they are at
 #: most ACCENT_HEIGHT of its height above the baseline, separated from it by
 #: at most ACCENT_GAP of that height.
@@ -555,7 +562,7 @@ def _longest_runs(mask: Any) -> Any:
     return longest
 
 
-def _erase_rules(mask: Any) -> Any | None:
+def _erase_rules(mask: Any) -> tuple[Any, Any, Any] | None:
     """Erase the ruled lines of a table that cross a line's box.
 
     A glyph is at most about an em wide and never spans the padded box from
@@ -563,18 +570,47 @@ def _erase_rules(mask: Any) -> Any | None:
     and a column dark nearly all the way down it is a vertical one.
 
     Returns:
-        Which rows held horizontal rules, or None if the box is filled
-        rather than ruled.
+        Which rows held horizontal rules, without and with their blurred
+        edges, and which columns held vertical ones; or None if the box is
+        filled rather than ruled.
     """
+    import numpy as np
+
     rows, width = mask.shape
     longest = _longest_runs(mask)
-    rules = (longest >= INK_RULE_WIDTH * width) | (longest >= INK_RULE_LENGTH * rows)
-    if rules.sum() > INK_RULE_THICKNESS * rows:
+    core = (longest >= INK_RULE_WIDTH * width) | (longest >= INK_RULE_LENGTH * rows)
+    if core.sum() > INK_RULE_THICKNESS * rows:
         return None
+    rules = core.copy()
+    _grow_rules(rules, mask)
     mask[rules] = False
+    vertical = np.zeros(width, dtype=bool)
     if not rules.all():
-        mask[:, mask[~rules].mean(axis=0) >= INK_VERTICAL_RULE] = False
-    return rules
+        kept = mask[~rules]
+        vertical = kept.mean(axis=0) >= INK_VERTICAL_RULE
+        _grow_rules(vertical, kept.T)
+        mask[:, vertical] = False
+    return core, rules, vertical
+
+
+def _grow_rules(rules: Any, lines: Any) -> None:
+    """Add the blurred edges of rules: the dark rows beside them.
+
+    Args:
+        rules: Which rows of ``lines`` are rules; updated in place.
+        lines: The dark pixels, one row per row (or column) of the box.
+    """
+    core = rules.nonzero()[0]
+    for step in range(1, RULE_EDGE_ROWS + 1):
+        for i in core:
+            for j in (i - step, i + step):
+                # Only a run that reaches back to the rule, dark along it
+                if not 0 <= j < len(rules) or rules[j]:
+                    continue
+                if not all(rules[k] for k in range(min(i, j) + 1, max(i, j))):
+                    continue
+                if lines[j][lines[i]].mean() >= RULE_EDGE_DARK:
+                    rules[j] = True
 
 
 def _inked_runs(inked: Any) -> list[tuple[int, int]]:
@@ -608,9 +644,11 @@ def _ink_metrics(
     if measured is None:
         return None
     mask, p_min = measured
-    rules = _erase_rules(mask)
-    if rules is None:
+    unerased = mask.copy()
+    erased = _erase_rules(mask)
+    if erased is None:
         return None
+    core, rules, vertical = erased
     rows = mask.shape[0]
     profile = mask.sum(axis=1)
     peak = int(profile.max())
@@ -618,9 +656,22 @@ def _ink_metrics(
         return None
 
     inked = profile > 0.02 * peak
-    # A rule with ink on both sides strikes through the line
-    for r_start, r_end in _inked_runs(rules):
-        if r_start > 0 and r_end < rows and inked[r_start - 1] and inked[r_end]:
+    # A rule with ink on both sides strikes through the line: letters, not
+    # the rule's own blurred edge running into the edge of the box
+    beside = unerased[:, ~vertical].sum(axis=1) > 0.02 * peak
+    side = STRIKE_ROWS
+    for c_start, c_end in _inked_runs(core):
+        if (
+            c_start >= side
+            and c_end + side <= rows
+            and beside[c_start - side : c_start].all()
+            and beside[c_end : c_end + side].all()
+        ):
+            r_start, r_end = c_start, c_end
+            while r_start > 0 and rules[r_start - 1]:
+                r_start -= 1
+            while r_end < rows and rules[r_end]:
+                r_end += 1
             inked[r_start:r_end] = True
     runs = _inked_runs(inked)
     middle = [r for r in runs if r[0] < 0.75 * rows and r[1] > 0.25 * rows]
