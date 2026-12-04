@@ -18,9 +18,26 @@
   and stops with an error if none of the pages it names exist. Previously
   such pages were ignored silently, and a run that processed no pages at all
   still succeeded. Thanks @RavSinghChandan.
+- Plugins can now change the image the RapidOCR engine reads, by subclassing
+  its engine and overriding `detection_image`. RapidOCR then detects and
+  recognizes text in the prepared copy of each page, while text lines are
+  still fitted to the original. The new `ocrmypdf.rapidocr` package offers a
+  small public interface for reading page images with RapidOCR. See
+  {ref}`rapidocr-plugins`.
 
 **Fixes**
 
+- Fixed RapidOCR losing text on dense pages. RapidOCR kept at most 1,000
+  text regions per page and found them from the bottom of the page up, so
+  the top of a dense table, often its header rows, was silently dropped.
+- Fixed the RapidOCR text layer on tables. Each cell was sized and sloped
+  from its own detection box, so cells on one row came out at different
+  sizes and slants, short cells were tilted by several degrees, and tall
+  cells reached into the next row; text extraction tools then merged rows or
+  read them out of order. The cells of a row now share one size, baseline
+  and slope, fitted to the row's ink, and no cell reaches into the row below.
+  The blurred edges of scanned table rules no longer count as a cell's ink,
+  and a single character is no longer mistaken for vertical text.
 - Fixed form fields missing from pages rasterized with pypdfium2, the default
   rasterizer. In particular, `--force-ocr` erased the contents of filled
   forms instead of flattening them.

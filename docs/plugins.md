@@ -305,6 +305,58 @@ def some_function(options):
 .. autoclass:: ocrmypdf.pluginspec.OrientationConfidence
 ```
 
+(rapidocr-plugins)=
+
+### Changing how RapidOCR reads a page
+
+:::{versionadded} 17.15.0
+:::
+
+A plugin can show the built-in {ref}`RapidOCR engine <rapidocr-engine>` a
+prepared copy of each page, for example with marks removed that hide text
+from its text detector, by subclassing the engine and overriding
+`detection_image`. RapidOCR then detects and recognizes text in the copy,
+while text lines are still fitted to the ink of the original page image. The
+copy must be the same size as the page image. Orientation (`--rotate-pages`)
+and skew (`--deskew`) are still measured on the original.
+
+```python
+from ocrmypdf import hookimpl
+from ocrmypdf.builtin_plugins.rapidocr_ocr import RapidOcrEngine
+
+
+class PreparedRapidOcrEngine(RapidOcrEngine):
+    @staticmethod
+    def detection_image(page, options):
+        # page is an ocrmypdf.rapidocr.PageImage, with .image (a PIL image)
+        # and .dpi; return a prepared copy, or None to read page.image itself
+        return prepare(page.image, page.dpi)
+
+
+@hookimpl
+def get_ocr_engine(options):
+    if options.ocr_engine != 'rapidocr':
+        return None
+    return PreparedRapidOcrEngine()
+```
+
+Plugins given with `--plugin`, or installed with an entry point, are asked
+for an OCR engine before the built-in plugins, so this engine replaces the
+built-in one whenever `--ocr-engine rapidocr` is given. The built-in plugin
+still parses and checks the RapidOCR options. Since preparing the image costs
+time and may harm other documents, a plugin made for one kind of document is
+best loaded only for that kind.
+
+```{eval-rst}
+.. automethod:: ocrmypdf.builtin_plugins.rapidocr_ocr.RapidOcrEngine.detection_image
+```
+
+A plugin that needs more control can read page images itself with
+{func}`ocrmypdf.rapidocr.read_page`. The names exported by the
+{mod}`ocrmypdf.rapidocr` package are listed in the
+{ref}`API reference <api-rapidocr>`; its submodules are internal and may
+change in any release.
+
 ### PDF/A production
 
 ```{eval-rst}

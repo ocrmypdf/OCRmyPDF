@@ -407,6 +407,9 @@ Things to know:
   four times the CPU time per page, and about 1.2 GB of memory per worker
   at the default `--rapidocr-max-side-len` (about 2 GB at 4000). On a
   machine with many cores and limited memory, reduce `--jobs`.
+- **Plugins.** A plugin can prepare the image RapidOCR reads, for example to
+  remove marks that hide text from it on a particular kind of document. See
+  {ref}`rapidocr-plugins`.
 
 ### PDF/A without Ghostscript
 
