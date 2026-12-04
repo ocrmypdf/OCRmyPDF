@@ -328,6 +328,15 @@ class TestConversion:
         baseline = short.bbox.bottom + short.baseline.intercept
         assert baseline == pytest.approx(146.5 - 0.25 * 50, abs=1)
 
+    def test_heading_keeps_its_own_slope(self):
+        # A heading in large type is short for its height, but long enough
+        # for its box to show its slope, which can differ from the body's
+        boxes = [rotated_quad(1200, 1000 + 60 * i, 1800, 50, 2.6) for i in range(3)]
+        boxes.append(rotated_quad(1200, 300, 600, 100, 2.1))
+        page = convert(boxes, ("prose", "more prose", "and more", "A Heading"))
+        (heading,) = [line for line in page.lines if line.text == 'A Heading']
+        assert heading.baseline.slope == pytest.approx(tan(radians(2.1)), abs=1e-3)
+
     def test_short_lines_alone_take_their_median_slope(self):
         boxes = [
             rotated_quad(200 + 300 * i, 300, 120, 40, angle)

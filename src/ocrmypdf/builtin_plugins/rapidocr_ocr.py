@@ -144,8 +144,11 @@ ROW_SLOPE_MIN_CELLS = 5
 ROW_SLOPE_SPAN = 4.0
 ROW_SLOPE_MAX_ANGLE = 1.0
 #: A line too short to show its own slope takes the page's, unless its own
-#: differs by more than this many degrees, as a stamp's would.
+#: differs by more than this many degrees, as a stamp's would. A box at least
+#: OWN_SLOPE_MIN_ASPECT times longer than high shows its own: corner errors
+#: tilt a cell of a few letters, not a heading.
 OWN_SLOPE_MIN_ANGLE = 10.0
+OWN_SLOPE_MIN_ASPECT = 5.0
 
 #: RapidOCR turns a crop to read it when it is this much taller than wide.
 VERTICAL_ASPECT = 1.5
@@ -905,7 +908,7 @@ def _make_line(
         # A short box's slope is mostly the error in its corners
         if (
             page_slope is not None
-            and _quad_dims(quad)[0] < WIDE_LINE_ASPECT * thickness
+            and _quad_dims(quad)[0] < OWN_SLOPE_MIN_ASPECT * thickness
             and abs(degrees(atan(slope) - atan(page_slope))) <= OWN_SLOPE_MIN_ANGLE
         ):
             slope = page_slope
