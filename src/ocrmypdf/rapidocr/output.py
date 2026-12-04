@@ -40,7 +40,7 @@ def _bbox_title(bbox: BoundingBox | None) -> str:
 
 
 def ocr_tree_to_hocr(page: OcrElement) -> str:
-    """Serialize a page from :func:`rapidocr_to_ocr_tree` as hOCR."""
+    """Serialize a page read by :func:`read_page` as hOCR."""
     out = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"',
