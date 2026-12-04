@@ -21,24 +21,31 @@ from pathlib import Path
 import pytest
 
 from ocrmypdf.builtin_plugins import rapidocr_ocr
-from ocrmypdf.builtin_plugins.rapidocr_ocr import (
-    RecModel,
-    estimate_skew_angle,
-    ocr_tree_to_hocr,
-    ocr_tree_to_text,
-    orientation_crops,
-    orientation_from_scores,
-    rapidocr_to_ocr_tree,
-    rec_model_for_languages,
-    select_orientation_lines,
-)
 from ocrmypdf.exceptions import BadArgsError, MissingDependencyError
 from ocrmypdf.hocrtransform import BoundingBox, HocrParser, OcrClass
+from ocrmypdf.rapidocr import engine as rapidocr_engine
+from ocrmypdf.rapidocr import models as rapidocr_models
+from ocrmypdf.rapidocr import orientation as rapidocr_orientation
+from ocrmypdf.rapidocr.geometry import estimate_skew_angle
+from ocrmypdf.rapidocr.languages import RecModel, rec_model_for_languages
+from ocrmypdf.rapidocr.layout import rapidocr_to_ocr_tree
+from ocrmypdf.rapidocr.orientation import (
+    orientation_crops,
+    orientation_from_scores,
+    select_orientation_lines,
+)
+from ocrmypdf.rapidocr.output import ocr_tree_to_hocr, ocr_tree_to_text
 
 from .conftest import have_poppler_pdftotext
 
 have_rapidocr = importlib.util.find_spec('rapidocr') is not None
 needs_rapidocr = pytest.mark.skipif(not have_rapidocr, reason="rapidocr not installed")
+
+
+def _use_engine(monkeypatch, engine):
+    """Have the plugin use a stand-in for its RapidOCR instance."""
+    monkeypatch.setattr(rapidocr_ocr, '_engine_for', lambda options: engine)
+    monkeypatch.setattr(rapidocr_engine, '_get_engine', lambda config: engine)
 
 
 def rect(left, top, right, bottom):
@@ -1036,7 +1043,7 @@ class TestMissingDependency:
 
         monkeypatch.setattr(builtins, '__import__', no_rapidocr)
         with pytest.raises(MissingDependencyError) as excinfo:
-            rapidocr_ocr._import_rapidocr()
+            rapidocr_engine._import_rapidocr()
         message = str(excinfo.value)
         # uv first, with the extra quoted so that shells do not glob it
         assert "uv tool install 'ocrmypdf[rapidocr]'" in message
@@ -1054,7 +1061,7 @@ class TestMissingDependency:
 
         monkeypatch.setattr(builtins, '__import__', no_onnxruntime)
         with pytest.raises(MissingDependencyError, match="onnxruntime"):
-            rapidocr_ocr._import_rapidocr()
+            rapidocr_engine._import_rapidocr()
 
 
 class _FailingModelLoad:
@@ -1091,9 +1098,9 @@ class TestModelDownloadFailure:
     @pytest.fixture
     def failing(self, monkeypatch):
         monkeypatch.setattr(
-            rapidocr_ocr, '_import_rapidocr', lambda: _fake_module(_FailingModelLoad)
+            rapidocr_engine, '_import_rapidocr', lambda: _fake_module(_FailingModelLoad)
         )
-        monkeypatch.setattr(rapidocr_ocr, '_thread_engines', threading.local())
+        monkeypatch.setattr(rapidocr_engine, '_thread_engines', threading.local())
         return _FailingModelLoad
 
     @pytest.mark.parametrize(
@@ -1106,8 +1113,8 @@ class TestModelDownloadFailure:
     def test_os_errors(self, failing, monkeypatch, error):
         monkeypatch.setattr(failing, 'error', error)
         with pytest.raises(MissingDependencyError, match="korean") as excinfo:
-            rapidocr_ocr._get_engine(
-                rapidocr_ocr._EngineConfig(2000, rec_model_for_languages(['kor']))
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['kor']))
             )
         assert 'download' in str(excinfo.value)
 
@@ -1119,8 +1126,8 @@ class TestModelDownloadFailure:
             failing, 'error', DownloadFileException('Failed to download x')
         )
         with pytest.raises(MissingDependencyError, match="korean"):
-            rapidocr_ocr._get_engine(
-                rapidocr_ocr._EngineConfig(2000, rec_model_for_languages(['kor']))
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['kor']))
             )
 
     @needs_rapidocr
@@ -1134,15 +1141,15 @@ class TestModelDownloadFailure:
         except Exception as e:  # noqa: BLE001 - whatever onnxruntime raises
             monkeypatch.setattr(failing, 'error', e)
         with pytest.raises(MissingDependencyError, match="korean"):
-            rapidocr_ocr._get_engine(
-                rapidocr_ocr._EngineConfig(2000, rec_model_for_languages(['kor']))
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['kor']))
             )
 
     def test_programming_errors_not_hidden(self, failing, monkeypatch):
         monkeypatch.setattr(failing, 'error', KeyError('bug'))
         with pytest.raises(KeyError):
-            rapidocr_ocr._get_engine(
-                rapidocr_ocr._EngineConfig(2000, rec_model_for_languages(['kor']))
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['kor']))
             )
 
 
@@ -1204,7 +1211,7 @@ def test_dense_table_keeps_all_its_text_boxes():
     import rapidocr
     from rapidocr.ch_ppocr_det.utils import DBPostProcess
 
-    params = rapidocr_ocr._EngineConfig(
+    params = rapidocr_engine.EngineConfig(
         2000, rec_model_for_languages(['eng'])
     ).rapidocr_params(rapidocr)
     pred = np.zeros((1, 1, 1300, 1000), dtype=np.float32)
@@ -1403,7 +1410,7 @@ class _RecordingOcr:
         return type('Empty', (), {'boxes': None})()
 
 
-_ENGINE_CONFIG = rapidocr_ocr._EngineConfig(2000, rec_model_for_languages(['rus']))
+_ENGINE_CONFIG = rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['rus']))
 
 
 class _FakeRapidOCR:
@@ -1444,8 +1451,8 @@ def fake_rapidocr(monkeypatch):
             'LangRec': str,
         },
     )
-    monkeypatch.setattr(rapidocr_ocr, '_import_rapidocr', lambda: fake_module)
-    monkeypatch.setattr(rapidocr_ocr, '_thread_engines', threading.local())
+    monkeypatch.setattr(rapidocr_engine, '_import_rapidocr', lambda: fake_module)
+    monkeypatch.setattr(rapidocr_engine, '_thread_engines', threading.local())
     return _FakeRapidOCR
 
 
@@ -1456,8 +1463,8 @@ class TestEnginePerThread:
     """
 
     def test_reused_within_a_thread(self, fake_rapidocr):
-        first = rapidocr_ocr._get_engine(_ENGINE_CONFIG)
-        assert rapidocr_ocr._get_engine(_ENGINE_CONFIG) is first
+        first = rapidocr_engine._get_engine(_ENGINE_CONFIG)
+        assert rapidocr_engine._get_engine(_ENGINE_CONFIG) is first
         assert len(fake_rapidocr.created) == 1
 
     def test_distinct_between_threads(self, fake_rapidocr):
@@ -1466,7 +1473,7 @@ class TestEnginePerThread:
         barrier = threading.Barrier(2)
 
         def engine_id():
-            engine = rapidocr_ocr._get_engine(_ENGINE_CONFIG)
+            engine = rapidocr_engine._get_engine(_ENGINE_CONFIG)
             barrier.wait(timeout=5)  # keep both threads alive together
             return id(engine)
 
@@ -1502,7 +1509,7 @@ class TestAngleClassifierDisabled:
     """
 
     def test_engine_constructed_without_classifier(self, fake_rapidocr):
-        rapidocr_ocr._get_engine(_ENGINE_CONFIG)
+        rapidocr_engine._get_engine(_ENGINE_CONFIG)
         assert fake_rapidocr.created[0]['Global.use_cls'] is False
 
     @pytest.mark.parametrize(
@@ -1514,7 +1521,7 @@ class TestAngleClassifierDisabled:
         image = tmp_path / 'page.png'
         Image.new('L', (200, 100), 255).save(image, dpi=(300, 300))
         ocr = _RecordingOcr()
-        monkeypatch.setattr(rapidocr_ocr, '_engine_for', lambda options: ocr)
+        _use_engine(monkeypatch, ocr)
         getattr(rapidocr_ocr.RapidOcrEngine, method)(image, _options())
         assert ocr.calls
         assert all(call.get('use_cls') is False for call in ocr.calls)
@@ -1551,6 +1558,106 @@ class _SizeRecordingOcr:
         )()
 
 
+class _ImageRecordingOcr(_SizeRecordingOcr):
+    """Stands in for a RapidOCR instance; also keeps the images it was given."""
+
+    def __init__(self):
+        super().__init__()
+        self.images = []
+
+    def __call__(self, image, **kwargs):
+        self.images.append(image)
+        return super().__call__(image, **kwargs)
+
+
+class TestDetectionImage:
+    """A plugin may show RapidOCR a prepared copy of the page.
+
+    RapidOCR detects and recognizes text in the copy; text lines are still
+    fitted to the ink of the page image itself.
+    """
+
+    @staticmethod
+    def _images():
+        from PIL import Image, ImageDraw
+
+        page = Image.new('L', (800, 400), 255)
+        # Letter-like strokes in the upper part of the stand-in's line box,
+        # which spans y = 180 to 220
+        draw = ImageDraw.Draw(page)
+        for x in range(200, 600, 24):
+            draw.rectangle((x, 184, x + 8, 202), fill=0)
+        return page, Image.new('L', page.size, 255)
+
+    @staticmethod
+    def _line_box(tree):
+        return tree.children[0].children[0].bbox
+
+    def test_read_page_detects_in_detect_image(self, monkeypatch):
+        from ocrmypdf.rapidocr import EngineConfig, PageImage, read_page
+
+        page, prepared = self._images()
+        ocr = _ImageRecordingOcr()
+        monkeypatch.setattr(rapidocr_engine, '_get_engine', lambda config: ocr)
+        config = EngineConfig(2000, rec_model_for_languages(['eng']))
+        fitted = read_page(PageImage(page, 300.0), config)
+        on_paper = read_page(PageImage(prepared, 300.0), config)
+        assert self._line_box(fitted) != self._line_box(on_paper)
+        ocr.images.clear()
+        tree = read_page(PageImage(page, 300.0), config, detect_image=prepared)
+        assert ocr.images == [prepared]
+        assert self._line_box(tree) == self._line_box(fitted)
+
+    def test_read_page_detect_image_must_match_page(self, monkeypatch):
+        from PIL import Image
+
+        from ocrmypdf.rapidocr import EngineConfig, PageImage, read_page
+
+        page, _ = self._images()
+        monkeypatch.setattr(
+            rapidocr_engine, '_get_engine', lambda config: _ImageRecordingOcr()
+        )
+        config = EngineConfig(2000, rec_model_for_languages(['eng']))
+        with pytest.raises(ValueError, match='detect_image'):
+            read_page(
+                PageImage(page, 300.0),
+                config,
+                detect_image=Image.new('L', (400, 200), 255),
+            )
+
+    def test_subclass_supplies_detection_image(self, monkeypatch, tmp_path):
+        page, prepared = self._images()
+        path = tmp_path / 'page.png'
+        page.save(path, dpi=(300, 300))
+        seen = []
+
+        class Prepared(rapidocr_ocr.RapidOcrEngine):
+            @staticmethod
+            def detection_image(page_image, options):
+                seen.append(page_image.image.size)
+                return prepared
+
+        ocr = _ImageRecordingOcr()
+        _use_engine(monkeypatch, ocr)
+        Prepared().generate_ocr(path, _options())
+        assert seen == [page.size]
+        assert ocr.images == [prepared]
+        ocr.images.clear()
+        Prepared().generate_hocr(
+            path, tmp_path / 'out.hocr', tmp_path / 'out.txt', _options()
+        )
+        assert ocr.images == [prepared]
+
+    def test_base_engine_detects_in_page_image(self, monkeypatch, tmp_path):
+        page, _ = self._images()
+        path = tmp_path / 'page.png'
+        page.save(path, dpi=(300, 300))
+        ocr = _ImageRecordingOcr()
+        _use_engine(monkeypatch, ocr)
+        rapidocr_ocr.RapidOcrEngine().generate_ocr(path, _options())
+        assert [im.tobytes() for im in ocr.images] == [page.tobytes()]
+
+
 class TestDownscale:
     """Large page images are shrunk for RapidOCR with an antialiasing filter.
 
@@ -1574,7 +1681,7 @@ class TestDownscale:
         self, monkeypatch, tmp_path, method
     ):
         ocr = _SizeRecordingOcr()
-        monkeypatch.setattr(rapidocr_ocr, '_engine_for', lambda options: ocr)
+        _use_engine(monkeypatch, ocr)
         monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda d: None)
         image = self._page(tmp_path, 4400, 3400)
         getattr(rapidocr_ocr.RapidOcrEngine, method)(image, _options())
@@ -1583,7 +1690,7 @@ class TestDownscale:
 
     def test_follows_max_side_len_option(self, monkeypatch, tmp_path):
         ocr = _SizeRecordingOcr()
-        monkeypatch.setattr(rapidocr_ocr, '_engine_for', lambda options: ocr)
+        _use_engine(monkeypatch, ocr)
         image = self._page(tmp_path, 4400, 3400)
         options = _options('--rapidocr-max-side-len', '3000')
         rapidocr_ocr.RapidOcrEngine.generate_ocr(image, options)
@@ -1591,14 +1698,14 @@ class TestDownscale:
 
     def test_small_image_unchanged(self, monkeypatch, tmp_path):
         ocr = _SizeRecordingOcr()
-        monkeypatch.setattr(rapidocr_ocr, '_engine_for', lambda options: ocr)
+        _use_engine(monkeypatch, ocr)
         image = self._page(tmp_path, 1600, 1200)
         rapidocr_ocr.RapidOcrEngine.generate_ocr(image, _options())
         assert ocr.sizes == [(1600, 1200)]
 
     def test_text_placed_in_page_image_pixels(self, monkeypatch, tmp_path):
         ocr = _SizeRecordingOcr()
-        monkeypatch.setattr(rapidocr_ocr, '_engine_for', lambda options: ocr)
+        _use_engine(monkeypatch, ocr)
         image = self._page(tmp_path, 4400, 3400)
         page, text = rapidocr_ocr.RapidOcrEngine.generate_ocr(image, _options())
         assert text.strip() == 'word'
@@ -1620,7 +1727,7 @@ class TestDownscale:
         # without one gives stripes.
         stripes = np.zeros((300, 4401), dtype=np.uint8)
         stripes[:, ::2] = 255
-        shrunk = rapidocr_ocr._shrink(Image.fromarray(stripes), 2000)
+        shrunk = rapidocr_engine._shrink(Image.fromarray(stripes), 2000)
         assert shrunk.image.size == (2000, 136)
         middle = np.asarray(shrunk.image)[20:-20, 20:-20].astype(float)
         assert middle.std() < 16
@@ -1691,32 +1798,34 @@ class TestCyrillic:
 
 
 def _direction(angle, probability):
-    return rapidocr_ocr.ModelOrientation(angle=angle, probability=probability)
+    return rapidocr_orientation.ModelOrientation(angle=angle, probability=probability)
 
 
 def _votes(along, sideways):
-    return rapidocr_ocr.AxisVotes(along=along, sideways=sideways)
+    return rapidocr_orientation.AxisVotes(along=along, sideways=sideways)
 
 
 class TestAxisVotes:
     def test_length_weighted_and_normalised(self):
         # 20 horizontal lines 1700 px long on a page 2200 px high
         quads = TestOrientation.page(False, 20)
-        votes = rapidocr_ocr.axis_votes(quads, (2550, 3300))
+        votes = rapidocr_orientation.axis_votes(quads, (2550, 3300))
         assert votes.along == pytest.approx(20 * 1700 / 3300)
         assert votes.sideways == 0
 
     def test_vertical(self):
-        votes = rapidocr_ocr.axis_votes(TestOrientation.page(True, 5), (3300, 2550))
+        votes = rapidocr_orientation.axis_votes(
+            TestOrientation.page(True, 5), (3300, 2550)
+        )
         assert votes.along == 0
         assert votes.sideways == pytest.approx(5 * 1700 / 3300)
 
     def test_square_boxes_do_not_vote(self):
-        votes = rapidocr_ocr.axis_votes([rect(0, 0, 100, 90)], (1000, 1000))
+        votes = rapidocr_orientation.axis_votes([rect(0, 0, 100, 90)], (1000, 1000))
         assert votes == _votes(0, 0)
 
     def test_no_boxes(self):
-        assert rapidocr_ocr.axis_votes(None, (100, 100)) == _votes(0, 0)
+        assert rapidocr_orientation.axis_votes(None, (100, 100)) == _votes(0, 0)
 
     @pytest.mark.parametrize(
         'along, sideways, axis',
@@ -1731,13 +1840,13 @@ class TestAxisVotes:
         ],
     )
     def test_page_axis(self, along, sideways, axis):
-        assert rapidocr_ocr.page_axis(_votes(along, sideways)).value == axis
+        assert rapidocr_orientation.page_axis(_votes(along, sideways)).value == axis
 
 
 class TestCombineOrientation:
     """The model never decides alone; the line boxes must agree."""
 
-    combine = staticmethod(rapidocr_ocr.combine_orientation)
+    combine = staticmethod(rapidocr_orientation.combine_orientation)
 
     @pytest.mark.parametrize('angle', [90, 270])
     def test_sideways_page_turned_as_the_model_says(self, angle):
@@ -1769,10 +1878,18 @@ class TestCombineOrientation:
         assert self.combine(_votes(12, 0.4), _direction(angle, 0.95)) == (0, 0.0)
 
     def test_upside_down_needs_recognition(self):
-        assert rapidocr_ocr.needs_recognition(_votes(12, 0), _direction(180, 0.9))
-        assert not rapidocr_ocr.needs_recognition(_votes(12, 0), _direction(0, 0.9))
-        assert not rapidocr_ocr.needs_recognition(_votes(0, 12), _direction(90, 0.9))
-        assert not rapidocr_ocr.needs_recognition(_votes(12, 0), _direction(180, 0.4))
+        assert rapidocr_orientation.needs_recognition(
+            _votes(12, 0), _direction(180, 0.9)
+        )
+        assert not rapidocr_orientation.needs_recognition(
+            _votes(12, 0), _direction(0, 0.9)
+        )
+        assert not rapidocr_orientation.needs_recognition(
+            _votes(0, 12), _direction(90, 0.9)
+        )
+        assert not rapidocr_orientation.needs_recognition(
+            _votes(12, 0), _direction(180, 0.4)
+        )
         # Without recognition, an upside down reading is not acted on
         assert self.combine(_votes(12, 0), _direction(180, 0.9)) == (0, 0.0)
 
@@ -1789,11 +1906,19 @@ class TestCombineOrientation:
 
     def test_weak_sideways_reading_needs_recognition(self):
         # Dense tables of small figures leave the model less sure
-        assert rapidocr_ocr.needs_recognition(_votes(0, 12), _direction(270, 0.55))
-        assert not rapidocr_ocr.needs_recognition(_votes(0, 12), _direction(270, 0.9))
-        assert not rapidocr_ocr.needs_recognition(_votes(0, 12), _direction(0, 0.55))
+        assert rapidocr_orientation.needs_recognition(
+            _votes(0, 12), _direction(270, 0.55)
+        )
+        assert not rapidocr_orientation.needs_recognition(
+            _votes(0, 12), _direction(270, 0.9)
+        )
+        assert not rapidocr_orientation.needs_recognition(
+            _votes(0, 12), _direction(0, 0.55)
+        )
         # A weak upright reading changes nothing, so needs no confirmation
-        assert not rapidocr_ocr.needs_recognition(_votes(12, 0), _direction(0, 0.55))
+        assert not rapidocr_orientation.needs_recognition(
+            _votes(12, 0), _direction(0, 0.55)
+        )
 
     def test_weak_sideways_reading_confirmed(self):
         weak = _direction(270, 0.55)
@@ -1827,7 +1952,7 @@ class TestOrientationPreprocessing:
         import numpy as np
         from PIL import Image
 
-        batch = rapidocr_ocr.orientation_model_input(Image.new(mode, size, 255))
+        batch = rapidocr_orientation.orientation_model_input(Image.new(mode, size, 255))
         assert batch.shape == (1, 3, 224, 224)
         assert batch.dtype == np.float32
         # White, normalised with ImageNet's mean and deviation
@@ -1840,7 +1965,7 @@ class TestOrientationPreprocessing:
         image = Image.new('L', (1000, 2000), 255)
         ImageDraw.Draw(image).rectangle((0, 0, 999, 299), fill=0)
         ImageDraw.Draw(image).rectangle((400, 900, 600, 1100), fill=0)
-        batch = rapidocr_ocr.orientation_model_input(image)
+        batch = rapidocr_orientation.orientation_model_input(image)
         channel = batch[0, 0]
         assert channel[0].min() > 2  # top margin cropped away: white
         assert channel[112, 112] < -2  # black centre
@@ -1875,7 +2000,7 @@ class TestDocOrientationModel:
         from PIL import Image
 
         session = _FakeSession(output)
-        model = rapidocr_ocr.DocOrientationModel(session=session)
+        model = rapidocr_orientation.DocOrientationModel(session=session)
         result = model(Image.new('L', (400, 600), 255))
         assert result.angle == angle
         assert result.probability == pytest.approx(0.9)
@@ -1893,9 +2018,9 @@ def model_file(monkeypatch, tmp_path):
 
     content = _model_bytes()
     monkeypatch.setattr(
-        rapidocr_ocr,
+        rapidocr_models,
         'ORIENTATION_MODEL',
-        rapidocr_ocr.ModelFile(
+        rapidocr_models.ModelFile(
             filename='doc_ori.onnx',
             url='https://example.invalid/inference.onnx',
             size=len(content),
@@ -1904,7 +2029,9 @@ def model_file(monkeypatch, tmp_path):
     )
     first, second = tmp_path / 'rapidocr', tmp_path / 'cache'
     monkeypatch.setattr(
-        rapidocr_ocr, 'orientation_model_dirs', lambda model_dir=None: [first, second]
+        rapidocr_models,
+        'orientation_model_dirs',
+        lambda model_dir=None: [first, second],
     )
     return first, second
 
@@ -1933,13 +2060,13 @@ class TestOrientationModelDownload:
             calls.append((url, timeout))
             return _Response(_model_bytes())
 
-        monkeypatch.setattr(rapidocr_ocr, '_urlopen', urlopen)
-        path = rapidocr_ocr.download_orientation_model()
+        monkeypatch.setattr(rapidocr_models, '_urlopen', urlopen)
+        path = rapidocr_models.download_orientation_model()
         assert path == model_file[0] / 'doc_ori.onnx'
         assert path.read_bytes() == _model_bytes()
         assert calls[0][1] > 0  # a timeout is set
         # Found without downloading again
-        assert rapidocr_ocr.download_orientation_model() == path
+        assert rapidocr_models.download_orientation_model() == path
         assert len(calls) == 1
         assert list(model_file[0].iterdir()) == [path]  # no temporary files
 
@@ -1948,27 +2075,27 @@ class TestOrientationModelDownload:
         # For example, a model fetched by root while building a container
         # image, and used by an unprivileged user
         monkeypatch.setattr(
-            rapidocr_ocr, '_urlopen', lambda url, timeout: _Response(_model_bytes())
+            rapidocr_models, '_urlopen', lambda url, timeout: _Response(_model_bytes())
         )
-        path = rapidocr_ocr.download_orientation_model()
+        path = rapidocr_models.download_orientation_model()
         assert path.stat().st_mode & 0o044 == 0o044
 
     def test_unwritable_directory_uses_cache(self, model_file, monkeypatch):
         first, second = model_file
         first.write_text('a file where a directory should be')
         monkeypatch.setattr(
-            rapidocr_ocr, '_urlopen', lambda url, timeout: _Response(_model_bytes())
+            rapidocr_models, '_urlopen', lambda url, timeout: _Response(_model_bytes())
         )
-        assert rapidocr_ocr.download_orientation_model() == second / 'doc_ori.onnx'
+        assert rapidocr_models.download_orientation_model() == second / 'doc_ori.onnx'
 
     def test_checksum_mismatch(self, model_file, monkeypatch):
         monkeypatch.setattr(
-            rapidocr_ocr,
+            rapidocr_models,
             '_urlopen',
             lambda url, timeout: _Response(b'X' * len(_model_bytes())),
         )
         with pytest.raises(MissingDependencyError, match="checksum"):
-            rapidocr_ocr.download_orientation_model()
+            rapidocr_models.download_orientation_model()
         assert not any(model_file[0].iterdir())
 
     @pytest.mark.parametrize(
@@ -1984,25 +2111,25 @@ class TestOrientationModelDownload:
         def urlopen(url, timeout):
             raise error
 
-        monkeypatch.setattr(rapidocr_ocr, '_urlopen', urlopen)
+        monkeypatch.setattr(rapidocr_models, '_urlopen', urlopen)
         with pytest.raises(MissingDependencyError, match="orientation model"):
-            rapidocr_ocr.download_orientation_model()
+            rapidocr_models.download_orientation_model()
 
         def http_error(url, timeout):
             raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(rapidocr_ocr, '_urlopen', http_error)
+        monkeypatch.setattr(rapidocr_models, '_urlopen', http_error)
         with pytest.raises(MissingDependencyError, match="404"):
-            rapidocr_ocr.download_orientation_model()
+            rapidocr_models.download_orientation_model()
 
     def test_damaged_file_replaced(self, model_file, monkeypatch):
         first, _ = model_file
         first.mkdir()
         (first / 'doc_ori.onnx').write_bytes(b'truncated')
         monkeypatch.setattr(
-            rapidocr_ocr, '_urlopen', lambda url, timeout: _Response(_model_bytes())
+            rapidocr_models, '_urlopen', lambda url, timeout: _Response(_model_bytes())
         )
-        path = rapidocr_ocr.download_orientation_model()
+        path = rapidocr_models.download_orientation_model()
         assert path.read_bytes() == _model_bytes()
 
 
@@ -2013,12 +2140,12 @@ class TestOrientationModelFallback:
         def offline(url, timeout):
             raise OSError('Network is unreachable')
 
-        monkeypatch.setattr(rapidocr_ocr, '_urlopen', offline)
-        monkeypatch.setattr(rapidocr_ocr, '_orientation_model_paths', {})
-        monkeypatch.setattr(rapidocr_ocr, '_thread_engines', threading.local())
+        monkeypatch.setattr(rapidocr_models, '_urlopen', offline)
+        monkeypatch.setattr(rapidocr_models, '_orientation_model_paths', {})
+        monkeypatch.setattr(rapidocr_engine, '_thread_engines', threading.local())
         with caplog.at_level('WARNING'):
-            assert rapidocr_ocr._orientation_model() is None
-            assert rapidocr_ocr._orientation_model() is None
+            assert rapidocr_engine._orientation_model() is None
+            assert rapidocr_engine._orientation_model() is None
         warnings = [r for r in caplog.records if 'orientation model' in r.message]
         assert len(warnings) == 1
 
@@ -2035,7 +2162,7 @@ class TestOrientationModelFallback:
         monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda model_dir: None)
         scores = iter([0.55, 0.9])  # upright, then turned over
         monkeypatch.setattr(
-            rapidocr_ocr, '_mean_rec_score', lambda engine, crops: next(scores)
+            rapidocr_engine, '_mean_rec_score', lambda engine, crops: next(scores)
         )
         found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
         assert found.angle == 180
@@ -2059,20 +2186,20 @@ class TestOrientationModelFallback:
         def no_recognition(engine, crops):
             raise AssertionError("recognition should not run")
 
-        monkeypatch.setattr(rapidocr_ocr, '_mean_rec_score', no_recognition)
+        monkeypatch.setattr(rapidocr_engine, '_mean_rec_score', no_recognition)
         found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
         assert found.angle == 270
         assert found.confidence >= 14
 
 
 def _orientation_model_or_skip():
-    path = rapidocr_ocr.find_orientation_model()
+    path = rapidocr_models.find_orientation_model()
     if path is None:
         try:
-            path = rapidocr_ocr.download_orientation_model(timeout=20)
+            path = rapidocr_models.download_orientation_model(timeout=20)
         except MissingDependencyError as e:
             pytest.skip(f"orientation model unavailable: {e}")
-    return rapidocr_ocr.DocOrientationModel(path)
+    return rapidocr_orientation.DocOrientationModel(path)
 
 
 @needs_rapidocr
@@ -2198,8 +2325,8 @@ class TestModelDir:
         assert 'Global.model_root_dir' not in fake_rapidocr.created[0]
 
     def test_orientation_model_dirs(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(rapidocr_ocr, '_user_cache_dir', lambda: tmp_path / 'c')
-        assert rapidocr_ocr.orientation_model_dirs(tmp_path / 'm') == [
+        monkeypatch.setattr(rapidocr_models, '_user_cache_dir', lambda: tmp_path / 'c')
+        assert rapidocr_models.orientation_model_dirs(tmp_path / 'm') == [
             tmp_path / 'm',
             tmp_path / 'c',
         ]
@@ -2209,31 +2336,31 @@ class TestModelDir:
 
         content = _model_bytes()
         monkeypatch.setattr(
-            rapidocr_ocr,
+            rapidocr_models,
             'ORIENTATION_MODEL',
-            rapidocr_ocr.ModelFile(
+            rapidocr_models.ModelFile(
                 filename='doc_ori.onnx',
                 url='https://example.invalid/inference.onnx',
                 size=len(content),
                 sha256=hashlib.sha256(content).hexdigest(),
             ),
         )
-        monkeypatch.setattr(rapidocr_ocr, '_user_cache_dir', lambda: tmp_path / 'c')
+        monkeypatch.setattr(rapidocr_models, '_user_cache_dir', lambda: tmp_path / 'c')
         monkeypatch.setattr(
-            rapidocr_ocr, '_urlopen', lambda url, timeout: _Response(content)
+            rapidocr_models, '_urlopen', lambda url, timeout: _Response(content)
         )
-        path = rapidocr_ocr.download_orientation_model(tmp_path / 'm')
+        path = rapidocr_models.download_orientation_model(tmp_path / 'm')
         assert path == tmp_path / 'm' / 'doc_ori.onnx'
 
     def test_orientation_model_found_per_directory(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(rapidocr_ocr, '_orientation_model_paths', {})
+        monkeypatch.setattr(rapidocr_models, '_orientation_model_paths', {})
         monkeypatch.setattr(
-            rapidocr_ocr,
+            rapidocr_models,
             'download_orientation_model',
             lambda model_dir=None: (model_dir or tmp_path) / 'doc_ori.onnx',
         )
-        a = rapidocr_ocr._orientation_model_path(tmp_path / 'a')
-        b = rapidocr_ocr._orientation_model_path(tmp_path / 'b')
+        a = rapidocr_models._orientation_model_path(tmp_path / 'a')
+        b = rapidocr_models._orientation_model_path(tmp_path / 'b')
         assert (a, b) == (
             tmp_path / 'a' / 'doc_ori.onnx',
             tmp_path / 'b' / 'doc_ori.onnx',
