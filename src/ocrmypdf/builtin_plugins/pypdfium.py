@@ -37,8 +37,11 @@ _MONO_DEVICES = ('pngmono', 'pngmonod')
 
 #: How far, as a fraction of each dimension, the pixel grid of a page-filling
 #: scan may differ from the requested raster size for the page to be rendered on
-#: the scan's own grid instead.
-_SCAN_GRID_TOLERANCE = 0.01
+#: the scan's own grid instead. Scans whose two resolutions differ by rounding,
+#: such as 149.96 by 150.02 dpi, are within it; a scan with pixels that are
+#: really not square is not, since steps after this one take one resolution
+#: for both directions.
+_SCAN_GRID_TOLERANCE = 0.002
 
 
 @hookimpl
