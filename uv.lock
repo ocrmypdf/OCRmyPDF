@@ -1850,7 +1850,7 @@ wheels = [
 
 [[package]]
 name = "ocrmypdf"
-version = "17.14.2"
+version = "17.15.0"
 source = { editable = "." }
 dependencies = [
     { name = "fpdf2" },
