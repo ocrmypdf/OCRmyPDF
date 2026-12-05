@@ -3,6 +3,18 @@
 
 # v17
 
+## v17.15.1
+
+**Fixes**
+
+- Fixed RapidOCR reading a narrow table column of short cells, such as
+  "1", "2" and "<5", as vertical text. Its detector merged several rows of
+  such a column into one tall box, which RapidOCR read as one rotated line,
+  one character per row and often the wrong one: a column of "<5" came out
+  as "00000", and cells of two digits lost one. Such a box is now split into
+  its rows, and each cell is read again as upright text on its row. Text
+  that is really vertical or rotated is read as before.
+
 ## v17.15.0
 
 **Changes**
