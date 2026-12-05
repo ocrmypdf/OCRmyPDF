@@ -22,6 +22,18 @@
   and splits those that lie over table rows like any other. Of such a box,
   only the cells that read credibly upright are kept. A dropped box that
   does not lie over table rows stays dropped.
+- Fixed the pypdfium rasterizer breaking thin strokes on 1-bit scanned pages,
+  which cost OCR many characters on typewritten and faxed tables. It smoothed
+  the page's 1-bit image while resampling it, then dithered the gray back to
+  1-bit, scattering one-pixel strokes into dots. OCRmyPDF chooses a 1-bit
+  raster only for pages whose images are all 1-bit, so there is no real gray
+  to keep: the rasterizer now samples such images without smoothing and
+  thresholds instead of dithering. A page that one scanned image fills, and
+  whose resolution differs slightly between x and y, is now rendered on the
+  scan's own pixel grid, so the OCR engine reads the scan's own pixels; when
+  the page image is rebuilt, as with `--force-ocr` or `--deskew`, it starts
+  from those pixels too. Grayscale and color pages, and the Ghostscript
+  rasterizer, are unchanged.
 
 ## v17.15.0
 
