@@ -10,7 +10,7 @@ from contextlib import closing
 
 import pikepdf
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
 from ocrmypdf.builtin_plugins import pypdfium
 from ocrmypdf.builtin_plugins.pypdfium import (
@@ -458,3 +458,218 @@ def test_bitmap_to_pil_falls_back_for_an_unknown_format():
     out = _bitmap_to_pil(UnknownBitmap(), None, None)
     assert out.size == (4, 4)
     assert out is not source, "must copy: pypdfium2 may return a view on the buffer"
+
+
+def _scan_bitmap(size: tuple[int, int]) -> Image.Image:
+    """Draw a 1-bit page of small text and one-pixel rules, like a fax scan."""
+    from importlib.resources import as_file, files
+
+    from PIL import ImageDraw, ImageFont
+
+    width, height = size
+    im = Image.new('1', size, 1)
+    draw = ImageDraw.Draw(im)
+    with as_file(files('ocrmypdf.data') / 'NotoSans-Regular.ttf') as font_path:
+        font = ImageFont.truetype(str(font_path), 12)
+        for row, y in enumerate(range(30, height - 30, 22)):
+            draw.text((30, y), f"Sample {row:02d}  <1  0.012  1.234", fill=0, font=font)
+    for x in range(20, width - 20, 97):
+        draw.line([(x, 20), (x, height - 20)], fill=0, width=1)
+    for y in range(20, height - 20, 140):
+        draw.line([(20, y), (width - 20, y)], fill=0, width=1)
+    draw.line([(20, height - 20), (width - 20, 20)], fill=0, width=1)
+    return im
+
+
+def _scan_pdf(path, bitmap: Image.Image, page_size: tuple[float, float]):
+    """Write a page that shows ``bitmap`` as a 1-bit image filling the page."""
+    with pikepdf.Pdf.new() as pdf:
+        pdf.add_blank_page(page_size=page_size)
+        image = pikepdf.Stream(pdf, bitmap.tobytes())
+        image.Type = pikepdf.Name.XObject
+        image.Subtype = pikepdf.Name.Image
+        image.Width, image.Height = bitmap.size
+        image.ColorSpace = pikepdf.Name.DeviceGray
+        image.BitsPerComponent = 1
+        name = pdf.pages[0].add_resource(image, pikepdf.Name.XObject)
+        pdf.pages[0].Contents = pdf.make_stream(
+            b'q %g 0 0 %g 0 0 cm %s Do Q' % (*page_size, bytes(name))
+        )
+        pdf.save(path)
+    return path
+
+
+def _differing_pixels(a: Image.Image, b: Image.Image) -> int:
+    assert a.size == b.size
+    diff = ImageChops.difference(a.convert('L'), b.convert('L'))
+    return diff.size[0] * diff.size[1] - diff.histogram()[0]
+
+
+# A full-page 1-bit scan whose resolution is slightly different in x and y, as
+# when the page size is rounded to whole points: 149.963 x 150.019 dpi. The
+# pipeline asks for the larger of the two in both directions.
+SCAN_SIZE = (1685, 1296)
+SCAN_PAGE = (809.0, 622.0)
+SCAN_DPI = Resolution(
+    SCAN_SIZE[0] / SCAN_PAGE[0] * 72.0, SCAN_SIZE[1] / SCAN_PAGE[1] * 72.0
+)
+SQUARE_SCAN_DPI = Resolution(max(SCAN_DPI.x, SCAN_DPI.y), max(SCAN_DPI.x, SCAN_DPI.y))
+
+
+@pytest.mark.parametrize('raster_device', ['pngmono', 'pngmonod'])
+def test_rasterize_mono_scan_keeps_its_own_pixels(outdir, raster_device):
+    """A 1-bit page scan renders pixel for pixel, not resampled and dithered."""
+    bitmap = _scan_bitmap(SCAN_SIZE)
+    src = _scan_pdf(outdir / 'scan.pdf', bitmap, SCAN_PAGE)
+    out = outdir / 'out.png'
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device=raster_device,
+        raster_dpi=SQUARE_SCAN_DPI,
+    )
+    with Image.open(out) as im:
+        assert im.mode == '1'
+        assert im.size == SCAN_SIZE
+        assert _differing_pixels(im, bitmap) == 0
+        # The resolution recorded is the scan's own, so text found in the image
+        # maps back onto the page exactly.
+        assert im.info['dpi'] == pytest.approx((SCAN_DPI.x, SCAN_DPI.y), abs=0.01)
+
+
+@pytest.mark.parametrize('rotation', [90, 180, 270])
+def test_rasterize_mono_scan_keeps_its_own_pixels_when_rotated(outdir, rotation):
+    bitmap = _scan_bitmap(SCAN_SIZE)
+    src = _scan_pdf(outdir / 'scan.pdf', bitmap, SCAN_PAGE)
+    out = outdir / 'out.png'
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device='pngmonod',
+        raster_dpi=SQUARE_SCAN_DPI,
+        rotation=rotation,
+    )
+    with Image.open(out) as im:
+        assert _differing_pixels(im, bitmap.rotate(rotation, expand=True)) == 0
+
+
+def test_rasterize_mono_scan_keeps_its_own_pixels_on_rotated_page(outdir):
+    """A page that is turned by /Rotate shows the scan turned, pixel for pixel."""
+    bitmap = _scan_bitmap(SCAN_SIZE)
+    src = _scan_pdf(outdir / 'scan.pdf', bitmap, SCAN_PAGE)
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].Rotate = 90
+        pdf.save(src)
+    out = outdir / 'out.png'
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device='pngmonod',
+        raster_dpi=SQUARE_SCAN_DPI,
+    )
+    with Image.open(out) as im:
+        # /Rotate turns the page clockwise; PIL turns counterclockwise.
+        assert _differing_pixels(im, bitmap.rotate(-90, expand=True)) == 0
+
+
+def test_rasterize_mono_oversampled_scan_is_not_dithered(outdir):
+    """When the raster must be larger than the scan, its pixels grow, unblurred.
+
+    Smoothing the enlarged image and then dithering it back to 1-bit would break
+    one-pixel strokes into dots.
+    """
+    bitmap = _scan_bitmap((600, 400))
+    src = _scan_pdf(outdir / 'scan.pdf', bitmap, (288.0, 192.0))  # 150 dpi
+    out = outdir / 'out.png'
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device='pngmonod',
+        raster_dpi=Resolution(300.0, 300.0),
+    )
+    enlarged = bitmap.resize((1200, 800), Image.Resampling.NEAREST)
+    with Image.open(out) as im:
+        assert im.size == enlarged.size
+        assert _differing_pixels(im, enlarged) == 0
+
+
+def test_rasterize_mono_partial_page_image_keeps_requested_size(outdir):
+    """An image that does not fill the page is drawn at the requested size."""
+    bitmap = _scan_bitmap(SCAN_SIZE)
+    src = _scan_pdf(outdir / 'scan.pdf', bitmap, SCAN_PAGE)
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].MediaBox = [0, 0, 900, 700]
+        pdf.save(src)
+    out = outdir / 'out.png'
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device='pngmonod',
+        raster_dpi=SQUARE_SCAN_DPI,
+    )
+    with Image.open(out) as im:
+        assert im.size == (
+            round(900 * SQUARE_SCAN_DPI.x / 72),
+            round(700 * SQUARE_SCAN_DPI.y / 72),
+        )
+        colors = im.convert('L').getcolors()
+        assert colors is not None
+        assert {color for _count, color in colors} <= {0, 255}
+
+
+def test_rasterize_gray_device_keeps_requested_size(outdir):
+    """Only the 1-bit devices take the scan's own pixel grid."""
+    src = _scan_pdf(outdir / 'scan.pdf', _scan_bitmap(SCAN_SIZE), SCAN_PAGE)
+    out = outdir / 'out.png'
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device='pnggray',
+        raster_dpi=SQUARE_SCAN_DPI,
+    )
+    with Image.open(out) as im:
+        assert im.mode == 'L'
+        assert im.size == (
+            round(SCAN_PAGE[0] * SQUARE_SCAN_DPI.x / 72),
+            round(SCAN_PAGE[1] * SQUARE_SCAN_DPI.y / 72),
+        )
+
+
+def test_rasterize_gray_device_still_smooths(resources, outdir):
+    """Gray rendering is unchanged: it matches PDFium's own smoothed render."""
+    src = resources / 'francais.pdf'
+    out = outdir / 'out.png'
+    pdfium = pytest.importorskip('pypdfium2')
+    dpi = Resolution(100.0, 100.0)
+    _rasterize(
+        _options('--rasterizer', 'pypdfium'),
+        src,
+        out,
+        raster_device='pnggray',
+        raster_dpi=dpi,
+    )
+    with closing(pdfium.PdfDocument(src)) as pdf, closing(pdf[0]) as page:
+        bitmap = page.render(scale=dpi.x / 72, grayscale=True)
+        expected = bitmap.to_pil().copy()
+    with Image.open(out) as im:
+        expected = expected.crop((0, 0, *im.size))
+        assert _differing_pixels(im, expected) == 0
+
+
+@pytest.mark.parametrize('raster_device', ['pngmono', 'pngmonod'])
+def test_process_image_mono_thresholds_without_dithering(raster_device):
+    """1-bit pages have no real gray, so gray from rendering is thresholded."""
+    im = Image.new('L', (16, 16), 100)
+    im.paste(200, (8, 0, 16, 16))
+    out, _format_name = _process_image_for_output(
+        im, raster_device, Resolution(72, 72), None, True
+    )
+    assert out.mode == '1'
+    assert out.crop((0, 0, 8, 16)).getextrema() == (0, 0)
+    assert out.crop((8, 0, 16, 16)).getextrema() == (255, 255)
