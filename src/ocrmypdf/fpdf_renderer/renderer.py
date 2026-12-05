@@ -335,6 +335,15 @@ class Fpdf2PdfRenderer:
             for line in self.page.lines:
                 self._render_line(pdf, line)
 
+        # Words that belong to no line, as when the OCR engine reported words
+        # only, are each rendered as a line of their own
+        for word in self.page.children:
+            if word.ocr_class == OcrClass.WORD:
+                line = OcrElement(
+                    ocr_class=OcrClass.LINE, bbox=word.bbox, children=[word]
+                )
+                self._render_line(pdf, line)
+
         # Place image on top of text layer (sandwich mode)
         if self.image is not None:
             pdf.image(

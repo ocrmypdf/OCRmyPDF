@@ -566,6 +566,36 @@ class TestHocrParserEdgeCases:
         assert page.children[0].text == "Direct"
         assert page.children[1].text == "Word"
 
+    def test_lines_directly_under_page(self, tmp_path):
+        """Test fallback for lines directly under page (no paragraph structure)."""
+        content = dedent("""\
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html>
+            <body>
+                <div class='ocr_page' title='bbox 0 0 1000 500'>
+                    <span class='ocr_line' title='bbox 100 100 300 150; baseline 0 -5'>
+                        <span class='ocrx_word' title='bbox 100 100 200 150'>Direct</span>
+                        <span class='ocrx_word' title='bbox 210 100 300 150'>Line</span>
+                    </span>
+                    <span class='ocr_header' title='bbox 100 200 300 250'>
+                        <span class='ocrx_word' title='bbox 100 200 300 250'>Header</span>
+                    </span>
+                </div>
+            </body>
+            </html>
+        """)
+        hocr_file = tmp_path / "direct_lines.hocr"
+        hocr_file.write_text(content, encoding='utf-8')
+
+        page = HocrParser(hocr_file).parse()
+
+        assert [child.ocr_class for child in page.children] == [
+            OcrClass.LINE,
+            OcrClass.HEADER,
+        ]
+        assert page.children[0].baseline is not None
+        assert [word.text for word in page.words] == ["Direct", "Line", "Header"]
+
     def test_no_namespace(self, tmp_path):
         """Test parsing hOCR without XHTML namespace."""
         content = dedent("""\
