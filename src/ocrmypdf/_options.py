@@ -230,6 +230,7 @@ class OcrOptions(BaseModel):
 
     # Image processing
     image_dpi: int | None = None
+    output_dpi: Annotated[int, Field(gt=0)] | None = None
     deskew: bool = False
     clean: bool = False
     clean_final: bool = False
