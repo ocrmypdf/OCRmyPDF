@@ -30,6 +30,7 @@ from ocrmypdf.rapidocr.orientation import (
     orientation_from_scores,
     select_orientation_lines,
 )
+from ocrmypdf.rapidocr.stacks import _Lines, _Reading, split_stacked_cells
 
 #: Most text regions RapidOCR keeps on a page. Its default of 1000 drops the
 #: rest, and since it finds them from the bottom of the page up, a dense
@@ -299,6 +300,19 @@ def _mean_rec_score(engine: Any, crops: list[Any]) -> float:
     return float(np.mean(scores)) if len(scores) else 0.0
 
 
+def _recognize(engine: Any, crops: list[Any]) -> list[_Reading]:
+    """Recognize line crops (BGR image arrays), one reading per crop."""
+    import numpy as np
+    from rapidocr.ch_ppocr_rec.typings import TextRecInput
+
+    recognizer = engine._load_rec_model()
+    result = recognizer(TextRecInput(img=[np.ascontiguousarray(c) for c in crops]))
+    return [
+        _Reading(str(text), float(score))
+        for text, score in zip(result.txts or (), result.scores or (), strict=False)
+    ]
+
+
 def _orientation_by_recognition(
     engine: Any, image: Image.Image, quads: Any
 ) -> OrientationConfidence:
@@ -337,6 +351,10 @@ def read_page(
     detector, for example with marks removed that it mistakes for text or
     that hide text from it. Text lines are fitted to the ink of the page image
     as given.
+
+    A tall box over a narrow column of short table cells, which RapidOCR
+    reads as a line of vertical text, is split into one line per cell, each
+    read again upright.
     """
     import numpy as np
 
@@ -345,22 +363,40 @@ def read_page(
         raise ValueError(
             f"detect_image is {detect_image.size}, the page image {image.size}"
         )
+    engine = _get_engine(config)
     result = _ocr(
-        _get_engine(config),
+        engine,
         image if detect_image is None else detect_image,
         config.max_side_len,
         rec=True,
     )
-    boxes = result.boxes
+    if result.boxes is None:
+        return rapidocr_to_ocr_tree(
+            None,
+            None,
+            None,
+            None,
+            width=image.width,
+            height=image.height,
+            dpi=page.dpi,
+            language=language,
+            page_number=page_number,
+        )
+    grey = np.asarray(image.convert('L'))
+    lines = split_stacked_cells(
+        _Lines(result.boxes, result.txts, result.scores, result.word_results),
+        grey if detect_image is None else np.asarray(detect_image.convert('L')),
+        lambda crops: _recognize(engine, crops),
+    )
     return rapidocr_to_ocr_tree(
-        boxes,
-        result.txts if boxes is not None else None,
-        result.scores if boxes is not None else None,
-        result.word_results if boxes is not None else None,
+        lines.boxes,
+        lines.txts,
+        lines.scores,
+        lines.word_results,
         width=image.width,
         height=image.height,
         dpi=page.dpi,
         language=language,
         page_number=page_number,
-        image=np.asarray(image.convert('L')) if boxes is not None else None,
+        image=grey,
     )
