@@ -14,6 +14,14 @@
   as "00000", and cells of two digits lost one. Such a box is now split into
   its rows, and each cell is read again as upright text on its row. Text
   that is really vertical or rotated is read as before.
+- Fixed RapidOCR losing most cells of a narrow table column whose tall box
+  it could not read at all. RapidOCR drops a box that reads as nothing, or
+  scores under its text score, before OCRmyPDF sees it; on a scanned table
+  of "<1" values, it dropped most of the column. OCRmyPDF now also examines
+  the tall boxes RapidOCR drops, and those it reads as a single character,
+  and splits those that lie over table rows like any other. Of such a box,
+  only the cells that read credibly upright are kept. A dropped box that
+  does not lie over table rows stays dropped.
 
 ## v17.15.0
 

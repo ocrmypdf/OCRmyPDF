@@ -36,6 +36,9 @@ from ocrmypdf.rapidocr.stacks import _Lines, _Reading, split_stacked_cells
 #: rest, and since it finds them from the bottom of the page up, a dense
 #: table of results lost its header rows.
 MAX_TEXT_REGIONS = 100_000
+#: RapidOCR's default least score of a line it keeps (Global.text_score),
+#: for an engine that does not say.
+DEFAULT_TEXT_SCORE = 0.5
 
 
 INSTALL_HINT = (
@@ -227,6 +230,11 @@ class _OcrResult:
     scores: tuple[float, ...]
     #: Each line's (text, score, quad) word results, when recognized
     word_results: Sequence[Any] | None
+    #: Quads of the boxes RapidOCR detected but discarded, for reading
+    #: nothing or for scoring under text_score, when recognized
+    discarded: Any = ()
+    #: Least score of a line RapidOCR keeps
+    text_score: float = DEFAULT_TEXT_SCORE
 
 
 def _scale_quad(quad: Any, scale_x: float, scale_y: float) -> Any:
@@ -246,14 +254,23 @@ def _ocr(
     import numpy as np
 
     shrunk = _shrink(image, max_side_len)
-    result = _run(engine, shrunk.image, rec=rec)
+    text_score = _text_score(engine)
+    discarded: Any = ()
+    if rec:
+        result, found = _run_keeping_discarded(engine, shrunk.image, text_score)
+        if found is not None:
+            discarded = found
+    else:
+        result = _run(engine, shrunk.image, rec=False)
     boxes = _boxes(result)
     if boxes is None:
-        return _OcrResult(None, (), (), None)
+        return _OcrResult(None, (), (), None, text_score=text_score)
     sx, sy = shrunk.scale_x, shrunk.scale_y
     word_results = getattr(result, 'word_results', None) if rec else None
     if sx != 1.0 or sy != 1.0:
         boxes = np.asarray(boxes, dtype=np.float64) * (sx, sy)
+        if len(discarded):
+            discarded = discarded * (sx, sy)
         if word_results:
             word_results = tuple(
                 tuple(
@@ -269,7 +286,93 @@ def _ocr(
         tuple(str(t) for t in result.txts),
         tuple(float(s) for s in result.scores),
         word_results,
+        discarded,
+        text_score,
     )
+
+
+def _text_score(engine: Any) -> float:
+    """Least score of a line the engine keeps."""
+    score = getattr(engine, 'text_score', None)
+    return float(score) if isinstance(score, int | float) else DEFAULT_TEXT_SCORE
+
+
+def _run_keeping_discarded(
+    engine: Any, image: Image.Image, text_score: float
+) -> tuple[Any, Any | None]:
+    """Detect and recognize text; also find the boxes RapidOCR discarded.
+
+    RapidOCR drops boxes that read nothing, or score under its text score,
+    in build_final_output, the last of its steps. For this one call, that
+    method is wrapped on the engine, which belongs to this thread, to copy
+    its inputs: the boxes, in the pixels of RapidOCR's resized image, and
+    their readings, still aligned. RapidOCR's own steps and result are
+    unchanged. An engine without that step, such as a stand-in, is called as
+    it is.
+
+    Returns:
+        RapidOCR's result, and the quads of the boxes it discarded, in the
+        pixels of image; or None for the quads if they could not be found.
+    """
+    build = getattr(engine, 'build_final_output', None)
+    if not callable(build):
+        return _run(engine, image, rec=True), None
+    found: list[Any] = []
+
+    def build_keeping_discarded(*args: Any, **kwargs: Any) -> Any:
+        discarded = _discarded(args, text_score)
+        if discarded is not None:
+            found.append(discarded)
+        return build(*args, **kwargs)
+
+    try:
+        engine.build_final_output = build_keeping_discarded
+    except AttributeError:
+        return _run(engine, image, rec=True), None
+    try:
+        result = _run(engine, image, rec=True)
+    finally:
+        del engine.build_final_output
+    return result, found[0] if found else None
+
+
+def _discarded(args: tuple[Any, ...], text_score: float) -> Any | None:
+    """The quads of the boxes build_final_output is about to discard.
+
+    Args:
+        args: The arguments of RapidOCR's build_final_output: the image as
+            given, the detection, classification and recognition results,
+            the crops, and the record of how the image was resized.
+        text_score: Least score of a line RapidOCR keeps.
+
+    Returns:
+        The quads, in the pixels of the image as given, or None if RapidOCR's
+        results are not as expected.
+    """
+    import numpy as np
+
+    try:
+        from rapidocr.utils.process_img import map_boxes_to_original
+
+        ori_img, det_res, _cls_res, rec_res, _crops, op_record = args
+        boxes, txts, scores = det_res.boxes, rec_res.txts, rec_res.scores
+        if boxes is None or txts is None or scores is None:
+            return None
+        if not len(boxes) == len(txts) == len(scores):
+            return None
+        lost = [
+            n
+            for n, (text, score) in enumerate(zip(txts, scores, strict=True))
+            if not str(text).strip() or float(score) < text_score
+        ]
+        # A copy, since RapidOCR maps its own boxes in place
+        quads = np.array(boxes, dtype=np.float64)[lost].reshape(-1, 4, 2)
+        if not lost:
+            return quads
+        ori_h, ori_w = ori_img.shape[:2]
+        return np.asarray(map_boxes_to_original(quads, op_record, ori_h, ori_w))
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError, IndexError):
+        return None
 
 
 def _run(engine: Any, image: Image.Image, *, rec: bool) -> Any:
@@ -353,8 +456,8 @@ def read_page(
     as given.
 
     A tall box over a narrow column of short table cells, which RapidOCR
-    reads as a line of vertical text, is split into one line per cell, each
-    read again upright.
+    reads as a line of vertical text, or reads so poorly that it discards
+    it, is split into one line per cell, each read again upright.
     """
     import numpy as np
 
@@ -384,9 +487,16 @@ def read_page(
         )
     grey = np.asarray(image.convert('L'))
     lines = split_stacked_cells(
-        _Lines(result.boxes, result.txts, result.scores, result.word_results),
+        _Lines(
+            result.boxes,
+            result.txts,
+            result.scores,
+            result.word_results,
+            discarded=result.discarded,
+        ),
         grey if detect_image is None else np.asarray(detect_image.convert('L')),
         lambda crops: _recognize(engine, crops),
+        text_score=result.text_score,
     )
     return rapidocr_to_ocr_tree(
         lines.boxes,

@@ -6,14 +6,18 @@
 RapidOCR's detector merges a narrow table column of short cells, such as
 "1", "2" and "<5", one per row, into one tall box. The box is taller than
 wide, so RapidOCR turns it a quarter turn and reads it as one line of
-vertical text: one character per row, often the wrong one. Such a box is
-split into its rows here, and each row is read again, upright.
+vertical text: one character per row, often the wrong one. Often it reads
+nothing at all, or reads so poorly that it drops the box, and the column's
+cells are lost. Such a box is split into its rows here, and each row is read
+again, upright.
 
 Glossary:
 
 - A *segment* is a run of inked pixel rows inside a box, between blank rows.
 - A *row line* is a horizontal detection box: a cell of some table row, or
   a line of text.
+- An *unread* box is a tall box that RapidOCR read as one character, or
+  discarded for reading nothing or scoring under its text score.
 """
 
 from __future__ import annotations
@@ -70,6 +74,9 @@ STACK_CROP_PAD = 4
 #: Least mean recognition score of a stack's cells, read upright, for the
 #: split to be believed: RapidOCR drops lines that score less.
 STACK_MIN_SCORE = 0.5
+#: Least fraction of an unread box's segments that must read credibly, as
+#: text scoring at least RapidOCR's text score, for the box to be split.
+STACK_MIN_CREDIBLE = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +101,21 @@ class _Lines:
     scores: Sequence[float]
     #: Each line's (text, score, quad) word results, when recognized
     word_results: Sequence[Any] | None
+    #: Quads of the boxes RapidOCR detected but discarded, for reading
+    #: nothing or for scoring under its text score
+    discarded: Sequence[Any] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Suspect:
+    """A tall box that may be a stack of cells."""
+
+    quad: list[Point]
+    #: Index of its line, or None if RapidOCR discarded it
+    line: int | None
+    #: Whether RapidOCR found no credible vertical reading of it: it read
+    #: one character, or it discarded the box
+    unread: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,55 +359,137 @@ def _believable(readings: Sequence[_Reading]) -> bool:
     )
 
 
-def split_stacked_cells(lines: _Lines, image: Any, recognize: Recognizer) -> _Lines:
+def _credible(
+    cells: Sequence[_Cell], readings: Sequence[_Reading], text_score: float
+) -> list[tuple[_Cell, _Reading]] | None:
+    """The cells of an unread box that read credibly, if enough of them do."""
+    credible = [
+        (cell, reading)
+        for cell, reading in zip(cells, readings, strict=True)
+        if reading.text.strip() and reading.score >= text_score
+    ]
+    if len(credible) < STACK_MIN_CELLS:
+        return None
+    if len(credible) < STACK_MIN_CREDIBLE * len(cells):
+        return None
+    return credible
+
+
+def _covers(quad: list[Point], cell: list[Point]) -> bool:
+    """Whether a quad's bounds hold the centre of a cell's quad."""
+    x = sum(p[0] for p in cell) / 4
+    y = sum(p[1] for p in cell) / 4
+    xs = [p[0] for p in quad]
+    ys = [p[1] for p in quad]
+    return min(xs) <= x <= max(xs) and min(ys) <= y <= max(ys)
+
+
+def _suspects(lines: _Lines, quads: list[list[Point]]) -> list[_Suspect]:
+    """The tall boxes that may be stacks of cells."""
+    suspects = []
+    for n, (quad, text) in enumerate(zip(quads, lines.txts, strict=True)):
+        if not _is_vertical(quad):
+            continue
+        length = len(text.strip())
+        if length > 1:
+            suspects.append(_Suspect(quad, n, unread=False))
+        elif length == 1:
+            suspects.append(_Suspect(quad, n, unread=True))
+    for box in lines.discarded:
+        quad = _as_quad(box)
+        if _is_vertical(quad):
+            suspects.append(_Suspect(quad, None, unread=True))
+    return suspects
+
+
+def split_stacked_cells(
+    lines: _Lines,
+    image: Any,
+    recognize: Recognizer,
+    *,
+    text_score: float = STACK_MIN_SCORE,
+) -> _Lines:
     """Split tall boxes over columns of short table cells into their rows.
 
-    A box that RapidOCR read as vertical text is a stack of cells when its
-    ink falls into segments separated by gaps as wide as those between table
-    rows, and each segment sits on a row beside the box, no taller than that
-    row's text, and most as tall. Only then are the segments read again,
-    upright, all in one batch; if each reads as text, and credibly, the box
-    is replaced by one horizontal line per segment, without word results.
+    A tall box is a stack of cells when its ink falls into segments separated
+    by gaps as wide as those between table rows, and each segment sits on a
+    row beside the box, no taller than that row's text, and most as tall.
+    Only then are the segments read again, upright, all in one batch.
+
+    The tall boxes considered are those RapidOCR read as vertical text, and
+    those it could not read: read as one character, or discarded for reading
+    nothing or scoring under its text score. A box read as vertical text is
+    replaced by one horizontal line per segment if each reads as text, and
+    credibly. Of an unread box, the segments that read as text scoring at
+    least text_score become lines, if enough of them do; an unread box that is
+    not split stays as RapidOCR left it, kept or discarded.
 
     Args:
-        lines: RapidOCR's text lines, in the pixels of image.
+        lines: RapidOCR's text lines, and the boxes it discarded, in the
+            pixels of image.
         image: The image RapidOCR read, as a greyscale array.
         recognize: Reads crops of lines (BGR image arrays).
+        text_score: Least score of a line RapidOCR keeps.
 
     Returns:
-        The lines with stacks split, or lines itself if there were none.
+        The lines with stacks split, without word results for the new lines,
+        and the cells of discarded boxes added at the end; or lines itself
+        if there were no stacks.
     """
     boxes = lines.boxes
     if boxes is None or len(boxes) == 0:
         return lines
     quads = [_as_quad(box) for box in boxes]
-    suspects = [
-        n
-        for n, (quad, text) in enumerate(zip(quads, lines.txts, strict=True))
-        if _is_vertical(quad) and len(text.strip()) > 1
-    ]
+    suspects = _suspects(lines, quads)
     if not suspects:
         return lines
     rows = _row_lines(quads, lines.txts)
     slope = _page_slope(boxes)
     text_height = _TextHeights(image, slope)
-    stacks: dict[int, list[_Cell]] = {}
-    for n in suspects:
-        cells = _stack_cells(image, quads[n], rows, slope, text_height)
+    stacks: list[tuple[_Suspect, list[_Cell]]] = []
+    for suspect in suspects:
+        cells = _stack_cells(image, suspect.quad, rows, slope, text_height)
         if cells:
-            stacks[n] = cells
+            stacks.append((suspect, cells))
     if not stacks:
         return lines
 
-    readings = list(recognize([c.crop for cells in stacks.values() for c in cells]))
-    if len(readings) != sum(len(cells) for cells in stacks.values()):
+    readings = list(recognize([c.crop for _, cells in stacks for c in cells]))
+    if len(readings) != sum(len(cells) for _, cells in stacks):
         return lines
-    split: dict[int, list[tuple[_Cell, _Reading]]] = {}
-    for n, cells in stacks.items():
+    accepted: list[tuple[_Suspect, list[tuple[_Cell, _Reading]]]] = []
+    for suspect, cells in stacks:
         read, readings = readings[: len(cells)], readings[len(cells) :]
-        if _believable(read):
-            split[n] = list(zip(cells, read, strict=True))
-    if not split:
+        if suspect.unread:
+            found = _credible(cells, read, text_score)
+        elif _believable(read):
+            found = list(zip(cells, read, strict=True))
+        else:
+            found = None
+        if found is not None:
+            accepted.append((suspect, found))
+    if not accepted:
+        return lines
+
+    # Tall boxes may overlap each other, or a cell's own box: a cell of an
+    # unread box is left out where a line is read already
+    covered = [row.quad for row in rows]
+    covered += [c.quad for st, found in accepted if not st.unread for c, _ in found]
+    split: dict[int, list[tuple[_Cell, _Reading]]] = {}
+    added: list[tuple[_Cell, _Reading]] = []
+    for suspect, found in accepted:
+        if suspect.unread:
+            found = [
+                (cell, reading)
+                for cell, reading in found
+                if not any(_covers(quad, cell.quad) for quad in covered)
+            ]
+            covered += [cell.quad for cell, _ in found]
+        if suspect.line is None:
+            added += found
+        else:
+            split[suspect.line] = found
+    if not split and not added:
         return lines
 
     words = _align_word_results(lines.txts, lines.word_results)
@@ -405,6 +509,11 @@ def split_stacked_cells(lines: _Lines, image: Any, recognize: Recognizer) -> _Li
             out_txts.append(reading.text)
             out_scores.append(reading.score)
             out_words.append(None)
+    for cell, reading in added:
+        out_boxes.append(cell.quad)
+        out_txts.append(reading.text)
+        out_scores.append(reading.score)
+        out_words.append(None)
     return _Lines(
         out_boxes,
         tuple(out_txts),
