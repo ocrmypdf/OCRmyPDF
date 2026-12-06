@@ -151,6 +151,58 @@ def test_image_dpi_small_high_res_patch(outdir, caplog):
     assert 'Weighted average image DPI' in caplog.text
 
 
+def test_image_dpi_only_small_high_res_images(outdir, caplog):
+    # Issue #1807: when every image on a page is small and very high DPI (with
+    # no lower-DPI background image to average against), the uncovered page
+    # area should still prevent rasterizing the entire page at that extreme DPI.
+    pdf_path = outdir / 'small_high_dpi.pdf'
+    c = Canvas(str(pdf_path), pagesize=(8.5 * inch, 11 * inch))
+    im = ImageReader(Image.new('L', (5784, 1448), 128))
+    c.drawImage(im, 1 * inch, 9 * inch, width=1.1 * inch, height=0.275 * inch)
+    c.drawImage(im, 1 * inch, 4 * inch, width=1.1 * inch, height=0.275 * inch)
+    c.rect(0.5 * inch, 0.5 * inch, 7.5 * inch, 10 * inch)
+    c.drawString(1 * inch, 8 * inch, "Form W-2")
+    c.showPage()
+    c.save()
+
+    ctx = Mock()
+    ctx.options.oversample = 0
+    ctx.pageinfo = pdfinfo.PdfInfo(pdf_path)[0]
+
+    image_dpi = _pipeline.calculate_image_dpi(ctx)
+    assert image_dpi.x < 450
+    with caplog.at_level(logging.WARNING):
+        raster_dpi = _pipeline.calculate_raster_dpi(ctx)
+    assert raster_dpi.canvas.x < 450
+    assert 'Weighted average image DPI' in caplog.text
+
+
+def test_force_ocr_small_extreme_dpi_images_succeeds(outdir):
+    # End-to-end reproduction of #1807 with pypdfium2 rasterization.
+    import ocrmypdf
+
+    pdf_path = outdir / 'fw2_like.pdf'
+    out_path = outdir / 'out.pdf'
+    c = Canvas(str(pdf_path), pagesize=(8.5 * inch, 11 * inch))
+    im = ImageReader(Image.new('RGB', (5784, 1448), (200, 200, 200)))
+    c.drawImage(im, 1 * inch, 9 * inch, width=1.1 * inch, height=0.275 * inch)
+    c.drawImage(im, 1 * inch, 4 * inch, width=1.1 * inch, height=0.275 * inch)
+    c.drawString(1 * inch, 8 * inch, "Form W-2")
+    c.showPage()
+    c.save()
+
+    exit_code = ocrmypdf.ocr(
+        pdf_path,
+        out_path,
+        force_ocr=True,
+        ocr_engine='none',
+        optimize=0,
+        progress_bar=False,
+    )
+    assert exit_code == ocrmypdf.ExitCode.ok
+    assert out_path.exists()
+
+
 @pytest.mark.parametrize(
     # Name for nicer -v output
     'name,input,output',

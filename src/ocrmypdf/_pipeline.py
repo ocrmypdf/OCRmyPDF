@@ -679,10 +679,53 @@ def _use_weighted_dpi(dpi_profile: PageResolutionProfile) -> bool:
     )
 
 
+def _effective_dpi_profile(page_context: PageContext) -> PageResolutionProfile | None:
+    """Return the page DPI profile, accounting for uncovered page area when needed.
+
+    ``PageInfo.page_dpi_profile()`` weights only over drawn images, so when every
+    image on a page is small and very high DPI (with no lower-resolution image to
+    average against), ``average_to_max_dpi_ratio`` stays near 1.0 even when the
+    images cover less than 1% of the page. When the image-only weighted DPI
+    exceeds the baseline page resolution and images leave part of the page
+    uncovered, weight the uncovered area at ``max(VECTOR_PAGE_DPI, oversample)``
+    so small logos or stamps do not force multi-gigapixel full-page renders.
+    """
+    pageinfo = page_context.pageinfo
+    dpi_profile = pageinfo.page_dpi_profile()
+    if dpi_profile is None:
+        return None
+
+    baseline_dpi = max(
+        float(VECTOR_PAGE_DPI),
+        float(page_context.options.oversample or 0.0),
+    )
+    if dpi_profile.weighted_dpi <= baseline_dpi:
+        return dpi_profile
+
+    page_area = float(pageinfo.width_inches * pageinfo.height_inches)
+    drawn_area = sum(
+        float(image.printed_area) for image in pageinfo.images if image.renderable
+    )
+    if page_area <= 0 or drawn_area <= 0 or drawn_area >= page_area:
+        return dpi_profile
+
+    uncovered_area = page_area - drawn_area
+    weighted_dpi = page_area / (
+        (drawn_area / dpi_profile.weighted_dpi) + (uncovered_area / baseline_dpi)
+    )
+    return PageResolutionProfile(
+        weighted_dpi=weighted_dpi,
+        max_dpi=dpi_profile.max_dpi,
+        average_to_max_dpi_ratio=weighted_dpi / dpi_profile.max_dpi,
+        area_ratio=dpi_profile.area_ratio,
+        max_dpi_page_coverage=dpi_profile.max_dpi_page_coverage,
+    )
+
+
 def calculate_image_dpi(page_context: PageContext) -> Resolution:
     """Calculate the DPI for the page image."""
     pageinfo = page_context.pageinfo
-    dpi_profile = pageinfo.page_dpi_profile()
+    dpi_profile = _effective_dpi_profile(page_context)
     if dpi_profile and _use_weighted_dpi(dpi_profile):
         image_dpi = Resolution(dpi_profile.weighted_dpi, dpi_profile.weighted_dpi)
     else:
@@ -694,8 +737,11 @@ def calculate_raster_dpi(page_context: PageContext) -> RasterDpi:
     """Calculate the DPI for rasterization."""
     # Produce the page image with square resolution or else deskew and OCR
     # will not work properly.
-    image_dpi = calculate_image_dpi(page_context)
-    dpi_profile = page_context.pageinfo.page_dpi_profile()
+    dpi_profile = _effective_dpi_profile(page_context)
+    if dpi_profile and _use_weighted_dpi(dpi_profile):
+        image_dpi = Resolution(dpi_profile.weighted_dpi, dpi_profile.weighted_dpi)
+    else:
+        image_dpi = page_context.pageinfo.dpi
     canvas_dpi = get_canvas_square_dpi(page_context, image_dpi)
     page_dpi = get_page_square_dpi(page_context, image_dpi)
     if dpi_profile and _use_weighted_dpi(dpi_profile):
