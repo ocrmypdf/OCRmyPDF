@@ -237,6 +237,12 @@ def rasterize_pdf_page(
     raster_dpi even if those numbers are noninteger. The image's DPI will
     be overridden with the values in page_dpi.
 
+    An implementation may instead render a 1-bit page that one scanned image
+    fills on that image's own pixel grid, when it is within a hair of the size
+    implied by raster_dpi; the image's DPI then records the grid's resolution,
+    page_dpi scaled to match. The pypdfium rasterizer does this for the mono
+    devices.
+
     Args:
         input_file: The PDF to rasterize.
         output_file: The desired name of the rasterized image.

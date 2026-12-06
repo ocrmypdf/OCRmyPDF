@@ -1658,6 +1658,846 @@ class TestDetectionImage:
         assert [im.tobytes() for im in ocr.images] == [page.tobytes()]
 
 
+class _StubRecognizer:
+    """Stands in for RapidOCR's recognizer; reads each crop as the next text."""
+
+    def __init__(self, texts, scores=None):
+        self.texts = list(texts)
+        self.scores = scores
+        self.calls = []
+
+    def __call__(self, crops):
+        from ocrmypdf.rapidocr.stacks import _Reading
+
+        self.calls.append(crops)
+        scores = self.scores or [0.95] * len(crops)
+        return [
+            _Reading(text, score)
+            for text, score in zip(self.texts, scores, strict=False)
+        ]
+
+
+class TestStackedCells:
+    """A tall box over a column of short table cells is split into its rows.
+
+    RapidOCR's detector merges a narrow column of short cells, such as "1",
+    "2" and "<5", into one tall box, which it then reads as a line of
+    vertical text. Such a box is split into one upright line per row, read
+    again; genuinely vertical text is left alone.
+    """
+
+    #: Table geometry, as on a 300 dpi scan: digits 32 pixels tall, rows 41
+    #: pixels apart, and detection boxes 43 pixels thick around them
+    TOP = 500
+    PITCH = 41
+    INK = 32
+    THICKNESS = 43
+    COLUMN = (990, 1060)
+
+    @classmethod
+    def row_top(cls, row):
+        return cls.TOP + cls.PITCH * row
+
+    @classmethod
+    def row_centre(cls, row):
+        return cls.row_top(row) + cls.INK / 2
+
+    @staticmethod
+    def blank_page():
+        import numpy as np
+
+        return np.full((3300, 2550), 255, dtype=np.uint8)
+
+    @staticmethod
+    def draw_glyph(image, left, top, height, width=18, stroke=4):
+        """Ink a digit-like ring, as of '0', into a page array."""
+        image[top : top + height, left : left + width] = 0
+        image[
+            top + stroke : top + height - stroke, left + stroke : left + width - stroke
+        ] = 255
+
+    @classmethod
+    def draw_cell(cls, image, row, glyphs=2, left=None):
+        left = cls.COLUMN[0] + 14 if left is None else left
+        for n in range(glyphs):
+            cls.draw_glyph(image, left + 22 * n, cls.row_top(row), cls.INK)
+
+    @classmethod
+    def neighbours(cls, rows):
+        """Horizontal detection boxes of the row's other cells, either side."""
+        boxes, txts = [], []
+        for row in rows:
+            centre = cls.row_centre(row)
+            top, bottom = centre - cls.THICKNESS / 2, centre + cls.THICKNESS / 2
+            boxes += [rect(300, top, 520, bottom), rect(1300, top, 1460, bottom)]
+            txts += [f'A{4471 + row}', f'{0.25 + row:.2f}']
+        return boxes, txts
+
+    @classmethod
+    def ink_neighbours(cls, image, rows):
+        for row in rows:
+            for left in (310, 1310):
+                for n in range(5):
+                    cls.draw_glyph(image, left + 24 * n, cls.row_top(row), cls.INK)
+
+    @classmethod
+    def stack_box(cls, first, last, top_pad=6, bottom_pad=6):
+        return rect(
+            cls.COLUMN[0],
+            cls.row_top(first) - top_pad,
+            cls.COLUMN[1],
+            cls.row_top(last) + cls.INK + bottom_pad,
+        )
+
+    @classmethod
+    def table(cls, rows=range(4), text='1243'):
+        """A page with a stack of cells, one per row, and the box over them."""
+        image = cls.blank_page()
+        cls.ink_neighbours(image, rows)
+        for row in rows:
+            cls.draw_cell(image, row)
+        boxes, txts = cls.neighbours(rows)
+        boxes.append(cls.stack_box(rows[0], rows[-1]))
+        txts.append(text)
+        return image, boxes, txts
+
+    @staticmethod
+    def lines(boxes, txts, word_results=None):
+        from ocrmypdf.rapidocr.stacks import _Lines
+
+        return _Lines(boxes, tuple(txts), tuple(0.9 for _ in txts), word_results)
+
+    @staticmethod
+    def split(lines, image, recognize):
+        from ocrmypdf.rapidocr.stacks import split_stacked_cells
+
+        return split_stacked_cells(lines, image, recognize)
+
+    def assert_untouched(self, image, boxes, txts, recognizer=None):
+        recognizer = recognizer or _StubRecognizer(['x'] * 50)
+        lines = self.lines(boxes, txts)
+        assert self.split(lines, image, recognizer) is lines
+        return recognizer
+
+    def test_stack_split_into_rows(self):
+        from ocrmypdf.rapidocr.geometry import _as_quad, _is_vertical
+
+        image, boxes, txts = self.table()
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        (crops,) = recognizer.calls
+        assert len(crops) == 4
+        assert all(crop.ndim == 3 and crop.shape[2] == 3 for crop in crops)
+        assert all(self.INK <= crop.shape[0] <= self.INK + 12 for crop in crops)
+        assert result.txts[:-4] == tuple(txts[:-1])
+        assert result.txts[-4:] == ('1', '2', '4', '3')
+        assert result.scores[-4:] == (0.95,) * 4
+        for row, raw in enumerate(result.boxes[-4:]):
+            quad = _as_quad(raw)
+            assert not _is_vertical(quad)
+            ys = [p[1] for p in quad]
+            xs = [p[0] for p in quad]
+            assert (min(ys) + max(ys)) / 2 == pytest.approx(self.row_centre(row), abs=2)
+            assert max(ys) - min(ys) == pytest.approx(self.THICKNESS, abs=4)
+            assert self.COLUMN[0] <= min(xs) < max(xs) <= self.COLUMN[1]
+
+    def test_word_results_stay_with_their_lines(self):
+        image, boxes, txts = self.table()
+        words = [((t, 0.9, box),) for t, box in zip(txts, boxes, strict=True)]
+        result = self.split(
+            self.lines(boxes, txts, words), image, _StubRecognizer('1243')
+        )
+        assert list(result.word_results[:-4]) == words[:-1]
+        assert list(result.word_results[-4:]) == [None] * 4
+
+    def test_clipped_cells_of_neighbouring_rows_dropped(self):
+        # The box reaches into the cells of the rows above and below, which
+        # have boxes of their own
+        rows = range(-1, 5)
+        image = self.blank_page()
+        self.ink_neighbours(image, rows)
+        for row in rows:
+            self.draw_cell(image, row)
+        boxes, txts = self.neighbours(rows)
+        boxes.append(self.stack_box(0, 3, top_pad=20, bottom_pad=14))
+        txts.append('1243')
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        (crops,) = recognizer.calls
+        assert len(crops) == 4
+        assert result.txts[-4:] == ('1', '2', '4', '3')
+
+    def test_short_cell_on_its_row_kept(self):
+        image, boxes, txts = self.table()
+        # A dash, in place of the third row's digits
+        top = self.row_top(2)
+        image[top : top + self.INK, self.COLUMN[0] : self.COLUMN[1]] = 255
+        image[top + 14 : top + 18, self.COLUMN[0] + 20 : self.COLUMN[0] + 40] = 0
+        recognizer = _StubRecognizer(['1', '2', '-', '3'])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        assert result.txts[-4:] == ('1', '2', '-', '3')
+
+    def test_table_rule_through_the_box_ignored(self):
+        image, boxes, txts = self.table()
+        image[:, self.COLUMN[0] + 5 : self.COLUMN[0] + 8] = 0
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        assert result.txts[-4:] == ('1', '2', '4', '3')
+
+    def test_speck_between_rows_ignored(self):
+        image, boxes, txts = self.table()
+        gap = self.row_top(1) - 5
+        image[gap : gap + 2, self.COLUMN[0] + 30 : self.COLUMN[0] + 32] = 0
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        assert result.txts[-4:] == ('1', '2', '4', '3')
+
+    def test_rows_of_thick_boxes(self):
+        # Descenders and marks pad some rows' boxes to twice the height of
+        # their digits; the cells are as tall as the rows' text all the same
+        image, boxes, txts = self.table()
+        for n, box in enumerate(boxes[:-1]):
+            (left, top), (right, _), _, _ = box
+            boxes[n] = rect(left, top - 6, right, top + 64)
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        assert result.txts[-4:] == ('1', '2', '4', '3')
+
+    def test_cells_taller_than_the_rows_text_left_alone(self):
+        # Pairs of rotated letters run together, beside smaller text
+        rows = range(4)
+        image = self.blank_page()
+        for row in rows:
+            for left in (310, 1310):
+                for n in range(5):
+                    self.draw_glyph(image, left + 24 * n, self.row_top(row) + 8, 16)
+            self.draw_cell(image, row)
+        boxes, txts = self.neighbours(rows)
+        boxes.append(self.stack_box(0, 3))
+        txts.append('OCT-24')
+        recognizer = self.assert_untouched(image, boxes, txts)
+        assert recognizer.calls == []
+
+    def test_letter_gaps_left_alone(self):
+        # Letters set close, one per row of a dense table: the gaps between
+        # them are too narrow to be gaps between rows
+        image = self.blank_page()
+        boxes, txts = [], []
+        for n in range(8):
+            top = self.TOP + 24 * n
+            self.draw_glyph(image, self.COLUMN[0] + 25, top, 21)
+            centre = top + 10.5
+            boxes.append(rect(300, centre - 16, 520, centre + 16))
+            txts.append(f'A{n}')
+        boxes.append(
+            rect(self.COLUMN[0], self.TOP - 6, self.COLUMN[1], self.TOP + 24 * 8)
+        )
+        txts.append('OCT-24-2000')
+        recognizer = self.assert_untouched(image, boxes, txts)
+        assert recognizer.calls == []
+
+    def test_vertical_columns_without_rows_left_alone(self):
+        # A page of vertical text: tall boxes side by side, no rows beside them
+        image = self.blank_page()
+        boxes, txts = [], []
+        for col in range(6):
+            left = 600 + 90 * col
+            for n in range(8):
+                top = self.TOP + 50 * n
+                image[top : top + 38, left + 10 : left + 50] = 0
+                image[top + 8 : top + 30, left + 18 : left + 42] = 255
+            boxes.append(rect(left, self.TOP - 6, left + 60, self.TOP + 50 * 8))
+            txts.append('这是一个很长的句子')
+        recognizer = self.assert_untouched(image, boxes, txts)
+        assert recognizer.calls == []
+
+    def test_rotated_line_beside_table_left_alone(self):
+        # Rotated text beside a table, whose letters do not sit on its rows
+        rows = range(8)
+        image = self.blank_page()
+        self.ink_neighbours(image, rows)
+        boxes, txts = self.neighbours(rows)
+        for n in range(5):
+            self.draw_glyph(image, self.COLUMN[0] + 25, self.TOP + 55 * n, 30)
+        boxes.append(
+            rect(self.COLUMN[0], self.TOP - 6, self.COLUMN[1], self.TOP + 55 * 5)
+        )
+        txts.append('FAX NO')
+        recognizer = self.assert_untouched(image, boxes, txts)
+        assert recognizer.calls == []
+
+    def test_small_letters_on_rows_left_alone(self):
+        # Rotated letters of a smaller font that happen to sit on the rows are
+        # too short to be the rows' cells
+        image, boxes, txts = self.table()
+        image[:, self.COLUMN[0] : self.COLUMN[1]] = 255
+        for row in range(4):
+            self.draw_glyph(image, self.COLUMN[0] + 25, self.row_top(row) + 6, 20)
+        recognizer = self.assert_untouched(image, boxes, txts)
+        assert recognizer.calls == []
+
+    def test_single_segment_left_alone(self):
+        image, boxes, txts = self.table(rows=range(1), text='12')
+        boxes[-1] = rect(
+            self.COLUMN[0], self.TOP - 6, self.COLUMN[0] + 25, self.TOP + 38
+        )
+        self.assert_untouched(image, boxes, txts)
+
+    @pytest.mark.parametrize(
+        'texts, scores',
+        [
+            (['1', '', '4', '3'], None),
+            (['1', '2', '4', '3'], [0.3, 0.4, 0.5, 0.3]),
+        ],
+    )
+    def test_unconvincing_reading_left_alone(self, texts, scores):
+        image, boxes, txts = self.table()
+        recognizer = self.assert_untouched(
+            image, boxes, txts, _StubRecognizer(texts, scores)
+        )
+        assert len(recognizer.calls) == 1
+
+    def test_nothing_suspect_passes_through(self):
+        image, boxes, txts = self.table()
+        # No tall box on the page
+        del boxes[-1], txts[-1]
+        recognizer = self.assert_untouched(image, boxes, txts)
+        assert recognizer.calls == []
+
+    def test_no_boxes(self):
+        from ocrmypdf.rapidocr.stacks import _Lines
+
+        lines = _Lines(None, (), (), None)
+        recognizer = _StubRecognizer([])
+        assert self.split(lines, self.blank_page(), recognizer) is lines
+        assert recognizer.calls == []
+
+    class _TableOcr:
+        """Stands in for a RapidOCR instance that reports a fixed table."""
+
+        def __init__(self, boxes, txts):
+            self.boxes, self.txts = boxes, txts
+
+        def __call__(self, image, **kwargs):
+            import numpy as np
+
+            return type(
+                'Result',
+                (),
+                {
+                    'boxes': np.array(self.boxes, dtype=np.float32),
+                    'txts': tuple(self.txts),
+                    'scores': tuple(0.9 for _ in self.txts),
+                    'word_results': None,
+                },
+            )()
+
+    def test_read_page_joins_cells_to_their_rows(self, monkeypatch):
+        from PIL import Image
+
+        from ocrmypdf.rapidocr import EngineConfig, PageImage, read_page
+
+        image, boxes, txts = self.table()
+        ocr = self._TableOcr(boxes, txts)
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        monkeypatch.setattr(rapidocr_engine, '_get_engine', lambda config: ocr)
+        monkeypatch.setattr(
+            rapidocr_engine,
+            '_recognize',
+            lambda engine, crops: recognizer(crops),
+        )
+        # Large enough that the page is not shrunk, so the boxes fit it
+        config = EngineConfig(4000, rec_model_for_languages(['eng']))
+        tree = read_page(PageImage(Image.fromarray(image), 300.0), config)
+        assert all(line.textangle is None for line in tree.lines)
+        rows = [[line.text for line in para.children] for para in tree.children]
+        assert rows == [
+            [f'A{4471 + row}', cell, f'{0.25 + row:.2f}']
+            for row, cell in enumerate('1243')
+        ]
+
+    def test_read_page_reads_detect_image(self, monkeypatch):
+        from PIL import Image
+
+        from ocrmypdf.rapidocr import EngineConfig, PageImage, read_page
+
+        image, boxes, txts = self.table()
+        ocr = self._TableOcr(boxes, txts)
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        monkeypatch.setattr(rapidocr_engine, '_get_engine', lambda config: ocr)
+        monkeypatch.setattr(
+            rapidocr_engine,
+            '_recognize',
+            lambda engine, crops: recognizer(crops),
+        )
+        config = EngineConfig(4000, rec_model_for_languages(['eng']))
+        blank = Image.fromarray(self.blank_page())
+        # The page's ink is where the detector saw it, not in the page image
+        read_page(PageImage(blank, 300.0), config, detect_image=Image.fromarray(image))
+        assert len(recognizer.calls) == 1
+        recognizer.calls.clear()
+        read_page(PageImage(Image.fromarray(image), 300.0), config, detect_image=blank)
+        assert recognizer.calls == []
+
+
+class TestUnreadStacks:
+    """A tall box over a column of short cells that RapidOCR could not read.
+
+    RapidOCR reads such a box as vertical text, and often reads nothing, or
+    reads it so poorly that it drops the box; or it reads one character.
+    Such a box is split too, but only the rows that read credibly upright
+    are kept, since no credible reading of the box competes with them.
+    """
+
+    T = TestStackedCells
+
+    @staticmethod
+    def lines(boxes, txts, discarded=()):
+        from ocrmypdf.rapidocr.stacks import _Lines
+
+        return _Lines(
+            boxes, tuple(txts), tuple(0.9 for _ in txts), None, discarded=discarded
+        )
+
+    @staticmethod
+    def split(lines, image, recognize, **kwargs):
+        from ocrmypdf.rapidocr.stacks import split_stacked_cells
+
+        return split_stacked_cells(lines, image, recognize, **kwargs)
+
+    def discarded_table(self, rows=range(4)):
+        """A table whose stack box RapidOCR discarded."""
+        image, boxes, txts = self.T.table(rows)
+        stack = boxes.pop()
+        txts.pop()
+        return image, boxes, txts, stack
+
+    def assert_on_rows(self, quads, rows):
+        from ocrmypdf.rapidocr.geometry import _as_quad, _is_vertical
+
+        assert len(quads) == len(rows)
+        for row, raw in zip(rows, quads, strict=True):
+            quad = _as_quad(raw)
+            assert not _is_vertical(quad)
+            ys = [p[1] for p in quad]
+            centre = (min(ys) + max(ys)) / 2
+            assert centre == pytest.approx(self.T.row_centre(row), abs=2)
+
+    def test_discarded_box_split(self):
+        image, boxes, txts, stack = self.discarded_table()
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts, [stack]), image, recognizer)
+        (crops,) = recognizer.calls
+        assert len(crops) == 4
+        assert result.txts == (*txts, '1', '2', '4', '3')
+        assert result.scores[-4:] == (0.95,) * 4
+        assert list(result.boxes[:-4]) == boxes
+        self.assert_on_rows(result.boxes[-4:], range(4))
+
+    def test_rows_read_under_text_score_dropped(self):
+        image, boxes, txts, stack = self.discarded_table()
+        recognizer = _StubRecognizer(['1', '', '4', '3'], [0.9, 0.9, 0.3, 0.8])
+        result = self.split(self.lines(boxes, txts, [stack]), image, recognizer)
+        assert result.txts == (*txts, '1', '3')
+        assert result.scores[-2:] == (0.9, 0.8)
+        self.assert_on_rows(result.boxes[-2:], [0, 3])
+
+    def test_text_score_as_given(self):
+        image, boxes, txts, stack = self.discarded_table()
+        recognizer = _StubRecognizer(['1', '', '4', '3'], [0.9, 0.9, 0.3, 0.8])
+        lines = self.lines(boxes, txts, [stack])
+        result = self.split(lines, image, recognizer, text_score=0.25)
+        assert result.txts[-3:] == ('1', '4', '3')
+
+    @pytest.mark.parametrize(
+        'rows, texts',
+        [
+            (range(4), ['1', '', '', '']),
+            # Two credible rows, but fewer than half of five
+            (range(5), ['1', '', '', '', '3']),
+        ],
+    )
+    def test_too_few_credible_rows_add_nothing(self, rows, texts):
+        image, boxes, txts, stack = self.discarded_table(rows)
+        recognizer = _StubRecognizer(texts)
+        lines = self.lines(boxes, txts, [stack])
+        assert self.split(lines, image, recognizer) is lines
+        assert len(recognizer.calls) == 1
+
+    def test_discarded_box_off_rows_not_read(self):
+        image, boxes, txts, stack = self.discarded_table()
+        # The row lines are far below the stack's cells
+        boxes = [[[x, y + 1000] for x, y in box] for box in boxes]
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        lines = self.lines(boxes, txts, [stack])
+        assert self.split(lines, image, recognizer) is lines
+        assert recognizer.calls == []
+
+    def test_discarded_smear_not_read(self):
+        # A dark streak down the column, as a scanner leaves, beside the rows
+        image, boxes, txts, stack = self.discarded_table()
+        left, right = self.T.COLUMN
+        top, bottom = self.T.row_top(0), self.T.row_top(3) + self.T.INK
+        image[top:bottom, left:right] = 255
+        image[top:bottom, left + 20 : left + 30] = 0
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        lines = self.lines(boxes, txts, [stack])
+        assert self.split(lines, image, recognizer) is lines
+        assert recognizer.calls == []
+
+    def test_horizontal_discarded_box_ignored(self):
+        image, boxes, txts, _ = self.discarded_table()
+        recognizer = _StubRecognizer(['1'])
+        lines = self.lines(boxes, txts, [rect(1000, 400, 1200, 440)])
+        assert self.split(lines, image, recognizer) is lines
+        assert recognizer.calls == []
+
+    def test_one_character_box_split(self):
+        image, boxes, txts = self.T.table(text='1')
+        recognizer = _StubRecognizer(['1', '2', '4', '3'], [0.9, 0.9, 0.3, 0.8])
+        result = self.split(self.lines(boxes, txts), image, recognizer)
+        assert result.txts == (*txts[:-1], '1', '2', '3')
+        self.assert_on_rows(result.boxes[-3:], [0, 1, 3])
+
+    def test_one_character_box_off_rows_stays(self):
+        image, boxes, txts = self.T.table(text='1')
+        boxes[:-1] = [[[x, y + 1000] for x, y in box] for box in boxes[:-1]]
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        lines = self.lines(boxes, txts)
+        assert self.split(lines, image, recognizer) is lines
+        assert recognizer.calls == []
+
+    def test_one_character_box_read_poorly_stays(self):
+        image, boxes, txts = self.T.table(text='1')
+        recognizer = _StubRecognizer(['1', '', '', ''])
+        lines = self.lines(boxes, txts)
+        assert self.split(lines, image, recognizer) is lines
+
+    def test_cells_of_overlapping_boxes_not_doubled(self):
+        # The detector's tall boxes overlap by a row: one read as vertical
+        # text, one discarded
+        rows = range(7)
+        image, boxes, txts = self.T.table(rows)
+        boxes[-1] = self.T.stack_box(0, 3)
+        recognizer = _StubRecognizer('12437890')
+        discarded = [self.T.stack_box(3, 6)]
+        result = self.split(self.lines(boxes, txts, discarded), image, recognizer)
+        assert len(recognizer.calls[0]) == 8
+        assert result.txts[-7:] == tuple('1243890')
+        self.assert_on_rows(result.boxes[-7:], rows)
+
+    def test_cells_already_read_not_doubled(self):
+        # RapidOCR also kept a box of its own for the second row's cell
+        image, boxes, txts, stack = self.discarded_table()
+        centre = self.T.row_centre(1)
+        left, right = self.T.COLUMN
+        half = self.T.THICKNESS / 2
+        boxes.append(rect(left + 4, centre - half, right - 4, centre + half))
+        txts.append('2')
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        result = self.split(self.lines(boxes, txts, [stack]), image, recognizer)
+        assert result.txts == (*txts, '1', '4', '3')
+        self.assert_on_rows(result.boxes[-3:], [0, 2, 3])
+
+    def test_one_recognizer_call_per_page(self):
+        # A stack read as vertical text, and beside it one RapidOCR discarded
+        image, boxes, txts = self.T.table()
+        column = (1100, 1170)
+        for row in range(4):
+            self.T.draw_cell(image, row, left=column[0] + 14)
+        discarded = rect(
+            column[0],
+            self.T.row_top(0) - 6,
+            column[1],
+            self.T.row_top(3) + self.T.INK + 6,
+        )
+        recognizer = _StubRecognizer('12435678')
+        result = self.split(self.lines(boxes, txts, [discarded]), image, recognizer)
+        (crops,) = recognizer.calls
+        assert len(crops) == 8
+        assert result.txts[-8:] == tuple('12435678')
+
+
+class _StepsOcr:
+    """Stands in for a RapidOCR instance, running its steps as RapidOCR does.
+
+    It finds fixed lines, given in the pixels of a page, in the image it is
+    given, which may be that page shrunk. Like RapidOCR, it detects in a
+    smaller copy, maps its boxes back to the image it was given in place,
+    and then drops lines that read nothing or score under its text score.
+    """
+
+    text_score = 0.5
+
+    def __init__(self, page_size, boxes, txts, scores):
+        self.page_size = page_size
+        self.boxes, self.txts, self.scores = boxes, txts, scores
+        self.use_rec = True
+
+    def __call__(self, img, **kwargs):
+        self.update_params(**kwargs)
+        ori_img = self.load_img(img)
+        img, op_record = self.preprocess_img(ori_img)
+        det_res, cls_res, rec_res, crops = self.run_ocr_steps(img, op_record)
+        return self.build_final_output(
+            ori_img, det_res, cls_res, rec_res, crops, op_record
+        )
+
+    def update_params(self, use_rec=None, **kwargs):
+        if use_rec is not None:
+            self.use_rec = use_rec
+
+    def load_img(self, img):
+        import numpy as np
+
+        return np.asarray(img)
+
+    def preprocess_img(self, ori_img):
+        small = ori_img[::2, ::2]
+        return small, {
+            'preprocess': {
+                'ratio_h': ori_img.shape[0] / small.shape[0],
+                'ratio_w': ori_img.shape[1] / small.shape[1],
+            }
+        }
+
+    def run_ocr_steps(self, img, op_record):
+        import numpy as np
+
+        # From the page's pixels to those of the smaller copy
+        page_w, page_h = self.page_size
+        img_h, img_w = img.shape[:2]
+        boxes = np.array(self.boxes, dtype=np.float32) * (
+            img_w / page_w,
+            img_h / page_h,
+        )
+        det_res = type('Det', (), {'boxes': boxes, 'scores': [0.9] * len(boxes)})()
+        rec_res = type(
+            'Rec',
+            (),
+            {
+                'txts': tuple(self.txts) if self.use_rec else None,
+                'scores': tuple(self.scores) if self.use_rec else None,
+            },
+        )()
+        return det_res, None, rec_res, []
+
+    def build_final_output(self, ori_img, det_res, cls_res, rec_res, crops, op_record):
+        import numpy as np
+
+        # In place, as RapidOCR maps them
+        det_res.boxes[:, :, 0] *= op_record['preprocess']['ratio_w']
+        det_res.boxes[:, :, 1] *= op_record['preprocess']['ratio_h']
+        if rec_res.txts is None:
+            return type('Result', (), {'boxes': det_res.boxes})()
+        kept = [
+            n
+            for n, (text, score) in enumerate(
+                zip(rec_res.txts, rec_res.scores, strict=True)
+            )
+            if text.strip() and score >= self.text_score
+        ]
+        return type(
+            'Result',
+            (),
+            {
+                'boxes': np.array([det_res.boxes[n] for n in kept]),
+                'txts': tuple(rec_res.txts[n] for n in kept),
+                'scores': tuple(rec_res.scores[n] for n in kept),
+                'word_results': None,
+            },
+        )()
+
+
+class TestDiscardedBoxes:
+    """Boxes that RapidOCR detected but discarded reach the stack splitter."""
+
+    T = TestStackedCells
+
+    def page(self, stack_text, stack_score):
+        from PIL import Image
+
+        image, boxes, txts = self.T.table(text=stack_text)
+        scores = [0.9] * (len(txts) - 1) + [stack_score]
+        return Image.fromarray(image), boxes, txts, scores
+
+    @needs_rapidocr
+    @pytest.mark.parametrize('max_side_len', [4000, 2000])
+    @pytest.mark.parametrize('text, score', [('', 0.0), ('AA', 0.4)])
+    def test_in_page_image_pixels(self, max_side_len, text, score):
+        image, boxes, txts, scores = self.page(text, score)
+        ocr = _StepsOcr(image.size, boxes, txts, scores)
+        result = rapidocr_engine._ocr(ocr, image, max_side_len, rec=True)
+        assert result.txts == tuple(txts[:-1])
+        (discarded,) = result.discarded
+        assert discarded.ravel().tolist() == pytest.approx(
+            [v for point in boxes[-1] for v in point], abs=3
+        )
+        assert result.text_score == 0.5
+
+    @needs_rapidocr
+    def test_kept_boxes_not_discarded(self):
+        image, boxes, txts, scores = self.page('1243', 0.9)
+        ocr = _StepsOcr(image.size, boxes, txts, scores)
+        result = rapidocr_engine._ocr(ocr, image, 4000, rec=True)
+        assert result.txts == tuple(txts)
+        assert len(result.discarded) == 0
+
+    def test_not_kept_without_recognition(self):
+        image, boxes, txts, scores = self.page('', 0.0)
+        ocr = _StepsOcr(image.size, boxes, txts, scores)
+        result = rapidocr_engine._ocr(ocr, image, 4000, rec=False)
+        assert len(result.boxes) == len(boxes)
+        assert len(result.discarded) == 0
+
+    def test_engine_without_steps(self):
+        image, boxes, txts, _ = self.page('', 0.0)
+        ocr = TestStackedCells._TableOcr(boxes[:-1], txts[:-1])
+        result = rapidocr_engine._ocr(ocr, image, 4000, rec=True)
+        assert result.txts == tuple(txts[:-1])
+        assert len(result.discarded) == 0
+
+    def test_misaligned_readings_give_nothing(self):
+        image, boxes, txts, scores = self.page('', 0.0)
+
+        class _Misaligned(_StepsOcr):
+            """Reads one box fewer than it detects."""
+
+            def run_ocr_steps(self, img, op_record):
+                det_res, cls_res, rec_res, crops = super().run_ocr_steps(img, op_record)
+                rec_res.txts = rec_res.txts[:-1]
+                rec_res.scores = rec_res.scores[:-1]
+                return det_res, cls_res, rec_res, crops
+
+            def build_final_output(self, ori_img, det_res, *args):
+                det_res.boxes = det_res.boxes[:-1]
+                return super().build_final_output(ori_img, det_res, *args)
+
+        ocr = _Misaligned(image.size, boxes, txts, scores)
+        result = rapidocr_engine._ocr(ocr, image, 4000, rec=True)
+        assert result.txts == tuple(txts[:-1])
+        assert len(result.discarded) == 0
+        assert 'build_final_output' not in vars(ocr)
+
+    @needs_rapidocr
+    @pytest.mark.parametrize('max_side_len', [4000, 2000])
+    def test_read_page_splits_discarded_stack(self, monkeypatch, max_side_len):
+        from ocrmypdf.rapidocr import EngineConfig, PageImage, read_page
+
+        image, boxes, txts, scores = self.page('', 0.0)
+        ocr = _StepsOcr(image.size, boxes, txts, scores)
+        recognizer = _StubRecognizer(['1', '2', '4', '3'])
+        monkeypatch.setattr(rapidocr_engine, '_get_engine', lambda config: ocr)
+        monkeypatch.setattr(
+            rapidocr_engine, '_recognize', lambda engine, crops: recognizer(crops)
+        )
+        config = EngineConfig(max_side_len, rec_model_for_languages(['eng']))
+        tree = read_page(PageImage(image, 300.0), config)
+        assert len(recognizer.calls) == 1
+        assert all(line.textangle is None for line in tree.lines)
+        rows = [[line.text for line in para.children] for para in tree.children]
+        assert rows == [
+            [f'A{4471 + row}', cell, f'{0.25 + row:.2f}']
+            for row, cell in enumerate('1243')
+        ]
+
+
+def _table_with_narrow_column(rotated_text=None, column=None):
+    """A 300 dpi table with a narrow column of one- and two-character cells.
+
+    RapidOCR's detector merges some of the narrow column's cells into tall
+    boxes.
+    """
+    column = NARROW_COLUMN if column is None else column
+    from PIL import Image, ImageDraw, ImageFont
+
+    font_file = Path(rapidocr_ocr.__file__).parents[1] / 'data' / 'NotoSans-Regular.ttf'
+    font = ImageFont.truetype(str(font_file), 44)
+    image = Image.new('L', (1700, 900), 255)
+    draw = ImageDraw.Draw(image)
+    for row, cell in enumerate(column):
+        y = 100 + 41 * row
+        draw.text((100, y), f'A{4471 + row}', font=font, fill=0)
+        draw.text((400, y), f'{12.5 + row:.1f}', font=font, fill=0)
+        draw.text((620, y), cell, font=font, fill=0)
+        draw.text((780, y), f'{0.031 * (row + 1):.3f}', font=font, fill=0)
+        draw.text((1050, y), f'{140 + 7 * row}', font=font, fill=0)
+    if rotated_text:
+        small = ImageFont.truetype(str(font_file), 30)
+        strip = Image.new('L', (700, 60), 255)
+        ImageDraw.Draw(strip).text((10, 5), rotated_text, font=small, fill=0)
+        image.paste(strip.rotate(-90, expand=True), (1500, 100))
+    return image.point(lambda v: 0 if v < 128 else 255)
+
+
+NARROW_COLUMN = ['1', '2', '<5', '12', '<5', '<5', '<5', '3', '<1', '<1']
+#: A narrow column whose tall box RapidOCR reads so poorly that it drops it
+UNREAD_COLUMN = ['<1'] * 10
+
+
+@needs_rapidocr
+class TestStackedCellsLive:
+    @staticmethod
+    def read(image):
+        from ocrmypdf.rapidocr import EngineConfig, PageImage, read_page
+
+        config = EngineConfig(2000, rec_model_for_languages(['eng']))
+        return read_page(PageImage(image, 300.0), config)
+
+    def test_detector_merges_narrow_column(self):
+        from ocrmypdf.rapidocr.geometry import _as_quad, _is_vertical
+
+        image = _table_with_narrow_column()
+        result = rapidocr_engine._ocr(
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['eng']))
+            ),
+            image,
+            2000,
+            rec=True,
+        )
+        assert any(
+            _is_vertical(_as_quad(box)) and len(text) > 1
+            for box, text in zip(result.boxes, result.txts, strict=True)
+        )
+
+    def test_narrow_column_read_upright_on_its_rows(self):
+        tree = self.read(_table_with_narrow_column())
+        assert all(line.textangle is None for line in tree.lines)
+        cells = []
+        for para in tree.children:
+            assert len(para.children) == 5, [ln.text for ln in para.children]
+            cells.append(para.children[2].text)
+        assert cells == NARROW_COLUMN
+
+    def test_detector_discards_unread_column(self):
+        from ocrmypdf.rapidocr.geometry import _as_quad, _is_vertical
+
+        config = rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['eng']))
+        result = rapidocr_engine._ocr(
+            rapidocr_engine._get_engine(config),
+            _table_with_narrow_column(column=UNREAD_COLUMN),
+            2000,
+            rec=True,
+        )
+        assert not any(_is_vertical(_as_quad(box)) for box in result.boxes)
+        assert any(_is_vertical(_as_quad(box)) for box in result.discarded)
+
+    def test_unread_column_read_upright_on_its_rows(self):
+        tree = self.read(_table_with_narrow_column(column=UNREAD_COLUMN))
+        cells = []
+        for para in tree.children:
+            assert len(para.children) == 5, [ln.text for ln in para.children]
+            cells.append(para.children[2].text)
+        assert cells == UNREAD_COLUMN
+
+    def test_rotated_line_beside_table_stays_vertical(self):
+        tree = self.read(_table_with_narrow_column('FAX NO. 18077273183'))
+        vertical = [line for line in tree.lines if line.textangle is not None]
+        assert [line.textangle for line in vertical] == [270]
+        assert vertical[0].text.replace(' ', '') == 'FAXNO.18077273183'
+
+
 class TestDownscale:
     """Large page images are shrunk for RapidOCR with an antialiasing filter.
 
