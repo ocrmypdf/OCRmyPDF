@@ -550,6 +550,7 @@ def ocr(
     language: Iterable[str] | None = None,
     image_dpi: int | None = None,
     output_type: str | None = None,
+    output_dpi: int | None = None,
     pdfa_backend: str | None = None,
     sidecar: PathOrIO | None = None,
     jobs: int | None = None,
@@ -616,6 +617,7 @@ def ocr(  # noqa: D417
     language: Iterable[str] | None = None,
     image_dpi: int | None = None,
     output_type: str | None = None,
+    output_dpi: int | None = None,
     pdfa_backend: str | None = None,
     sidecar: PathOrIO | None = None,
     jobs: int | None = None,
@@ -997,6 +999,7 @@ def _hocr_to_ocr_pdf(  # noqa: D417
     jobs: int | None = None,
     use_threads: bool | None = None,
     optimize: int | None = None,
+    output_dpi: int | None = None,
     jpeg_quality: int | None = None,
     png_quality: int | None = None,
     jbig2_lossy: bool | None = None,  # Deprecated, ignored
