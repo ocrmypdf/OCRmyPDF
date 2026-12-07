@@ -407,6 +407,52 @@ class TestFpdf2RendererWithHocr:
         assert output_path.exists()
         assert output_path.stat().st_size > 0
 
+    @pytest.mark.parametrize(
+        'content',
+        [
+            pytest.param(
+                """<span class='ocr_line' title='bbox 100 100 300 150'>
+                    <span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                    <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>
+                </span>""",
+                id='lines-without-paragraph',
+            ),
+            pytest.param(
+                """<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>""",
+                id='words-only',
+            ),
+        ],
+    )
+    def test_render_hocr_without_paragraphs(
+        self, content, multi_font_manager, tmp_path
+    ):
+        """Text is rendered when the hOCR has no ocr_par elements.
+
+        Not every OCR engine groups lines into paragraphs, and some output has
+        words with no lines at all.
+        """
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "no_paragraphs.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            f"{content}</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "no_paragraphs.pdf"
+        renderer.render(output_path)
+
+        assert extract_text(str(output_path)).split() == ['Hello', 'World']
+
 
 class TestWordSegmentation:
     """Test that rendered PDFs have proper word segmentation for pdfminer.six."""

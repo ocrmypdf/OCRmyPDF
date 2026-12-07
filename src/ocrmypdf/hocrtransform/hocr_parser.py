@@ -220,7 +220,17 @@ class HocrParser:
             if paragraph is not None:
                 page.children.append(paragraph)
 
-        # If no paragraphs found, check for words directly under page
+        # If no paragraphs found, check for lines directly under the page, as
+        # written by OCR engines that do not group lines into paragraphs
+        if not page.children:
+            for span_elem in page_elem.iterfind(self._xpath('span')):
+                elem_class = span_elem.attrib.get('class', '')
+                if elem_class in OcrClass.LINE_TYPES:
+                    line = self._parse_line(span_elem, elem_class, None, None)
+                    if line is not None:
+                        page.children.append(line)
+
+        # If no lines found either, check for words directly under page
         # (some Tesseract output structures)
         if not page.children:
             for word_elem in page_elem.iterfind(self._xpath('span', 'ocrx_word')):
