@@ -543,10 +543,13 @@ class Fpdf2PdfRenderer:
         # drift would exceed a line height, and a 0.5pt grouping rule
         # means extractors treat them as graphics to preserve, not lines
         # to keep together.
-        if abs(slope) < 0.03 and font_size > 0.0:
-            if abs(slope) * line_size_width <= 1.25 * font_size:
-                intercept_pt += slope * (line_size_width / 2.0)
-                slope = 0.0
+        if (
+            abs(slope) < 0.03
+            and font_size > 0.0
+            and abs(slope) * line_size_width <= 1.25 * font_size
+        ):
+            intercept_pt += slope * (line_size_width / 2.0)
+            slope = 0.0
         slope_angle_deg = degrees(atan(slope)) if slope != 0.0 else 0.0
 
         # Build baseline_matrix: transforms from page coords to baseline coords
