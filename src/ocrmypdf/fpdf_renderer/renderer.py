@@ -493,19 +493,6 @@ class Fpdf2PdfRenderer:
 
         slope_angle_deg = degrees(atan(slope)) if slope != 0.0 else 0.0
 
-        # Build baseline_matrix: transforms from page coords to baseline coords
-        # 1. Start with line_size_aabb_matrix (translates to line corner, rotates)
-        # 2. Move to the bottom-left of the un-rotated line box
-        # 3. Apply baseline intercept offset
-        # 4. Rotate by baseline slope
-        baseline_matrix = (
-            line_size_aabb_matrix.translated(
-                line_size_left, line_size_top + line_size_height
-            )  # Move to bottom of line
-            .translated(0, intercept_pt)  # Apply baseline intercept
-            .rotated(slope_angle_deg)  # Rotate by baseline slope
-        )
-
         # Calculate font size: height from baseline to top of line. A sloped
         # line's box is the hull of its slanted text, so its top is level with
         # the tops of the glyphs where the baseline is highest: the left end of
@@ -538,6 +525,42 @@ class Fpdf2PdfRenderer:
             )
             if metrics_size >= 1.0 and font_size > STRETCHED_LINE_RATIO * metrics_size:
                 font_size = metrics_size
+
+        # poppler's text extractor keeps a line's words together only while
+        # each glyph's baseline stays within 0.5pt of its word's start
+        # (TextPage::addChar) and every word within 0.5 x the font size of
+        # the line's first word (TextPage::coalesce). Before 17.14 the
+        # box-derived font size of a sloped line was inflated enough that
+        # the second window covered the slope's drift; the metrics cap
+        # above (#1778) shrank it, and pdftotext began splitting such
+        # lines and printing their right halves first (#1812). The first
+        # rule cannot be satisfied by a sloped text layer at all: a word
+        # wider than ~30pt already drifts more than 0.5pt at one degree.
+        # Snap gentle slopes to horizontal, anchoring the invisible text
+        # layer at the line's midpoint: a few points of vertical error in
+        # a layer the user never sees, in exchange for text that extracts
+        # in reading order. Steeper slopes keep their rotation: their
+        # drift would exceed a line height, and a 0.5pt grouping rule
+        # means extractors treat them as graphics to preserve, not lines
+        # to keep together.
+        if abs(slope) < 0.03 and font_size > 0.0:
+            if abs(slope) * line_size_width <= 1.25 * font_size:
+                intercept_pt += slope * (line_size_width / 2.0)
+                slope = 0.0
+        slope_angle_deg = degrees(atan(slope)) if slope != 0.0 else 0.0
+
+        # Build baseline_matrix: transforms from page coords to baseline coords
+        # 1. Start with line_size_aabb_matrix (translates to line corner, rotates)
+        # 2. Move to the bottom-left of the un-rotated line box
+        # 3. Apply baseline intercept offset
+        # 4. Rotate by baseline slope
+        baseline_matrix = (
+            line_size_aabb_matrix.translated(
+                line_size_left, line_size_top + line_size_height
+            )  # Move to bottom of line
+            .translated(0, intercept_pt)  # Apply baseline intercept
+            .rotated(slope_angle_deg)  # Rotate by baseline slope
+        )
 
         # Total rotation for rendering (textangle + slope)
         total_rotation_deg = -textangle + slope_angle_deg
