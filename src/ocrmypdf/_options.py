@@ -526,6 +526,9 @@ class OcrOptions(BaseModel):
                 return None
             elif isinstance(value, list | tuple):
                 return [_serialize_value(item) for item in value]
+            elif isinstance(value, set | frozenset):
+                # e.g. pages, which validation turns into a set of page numbers
+                return {'__type__': 'set', 'value': sorted(value)}
             elif isinstance(value, dict):
                 return {k: _serialize_value(v) for k, v in value.items()}
             else:
@@ -573,6 +576,8 @@ class OcrOptions(BaseModel):
                 elif value['__type__'] == 'Stream':
                     # For streams, we'll use a placeholder string
                     return value['value']
+                elif value['__type__'] == 'set':
+                    return set(value['value'])
                 else:
                     return value['value']
             elif isinstance(value, list):
