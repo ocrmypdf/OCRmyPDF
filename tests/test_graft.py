@@ -575,3 +575,74 @@ def test_strip_invisible_text_with_self_referential_form():
     ocrmypdf._graft.strip_invisible_text(pdf, page)
 
     assert b'invisible' not in xobj.read_bytes()
+
+
+def _pdf_with_shared_form(*page_contents: bytes):
+    """Make a PDF whose pages all draw one Form XObject, /Fm0.
+
+    The form shows its text without setting a rendering mode of its own, so
+    the text takes the mode in effect where the form is drawn.
+    """
+    pdf = pikepdf.Pdf.new()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica,
+        )
+    )
+    xobj = pdf.make_stream(b'BT\n/F0 12 Tf\n72 720 Td\n(shared) Tj\nET\n')
+    xobj.Type = pikepdf.Name.XObject
+    xobj.Subtype = pikepdf.Name.Form
+    xobj.FormType = 1
+    xobj.BBox = pikepdf.Array([0, 0, 612, 792])
+    xobj.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F0=font))
+    for content in page_contents:
+        page = pdf.add_blank_page()
+        page.obj[pikepdf.Name.Resources] = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Fm0=xobj)
+        )
+        page.Contents = pikepdf.Stream(pdf, content)
+    return pdf, xobj
+
+
+def test_strip_keeps_form_text_visible_where_the_form_is_drawn_again():
+    """A form drawn in mode 3 and again in mode 0 keeps its text.
+
+    Stripping rewrites the one stream that both uses of the form share, so
+    removing the text because the first use hides it would also remove it
+    from the second use, where it is visible.
+    """
+    pdf, xobj = _pdf_with_shared_form(b'q\n3 Tr\n/Fm0 Do\nQ\n/Fm0 Do\n')
+    page = pdf.pages[0]
+
+    ocrmypdf._graft.strip_invisible_text(pdf, page)
+
+    assert b'(shared) Tj' in xobj.read_bytes()
+    assert page.Contents.read_bytes().count(b'/Fm0 Do') == 2
+    assert '/Fm0' in page.obj.Resources.XObject
+
+
+def test_strip_keeps_form_text_visible_on_another_page():
+    """Stripping one page does not hide a form's text on another page."""
+    pdf, xobj = _pdf_with_shared_form(b'3 Tr\n/Fm0 Do\n', b'/Fm0 Do\n')
+
+    ocrmypdf._graft.strip_invisible_text(pdf, pdf.pages[0])
+
+    assert b'(shared) Tj' in xobj.read_bytes(), (
+        'the form must still show its text on the second page'
+    )
+
+
+def test_strip_keeps_form_text_in_inherited_mode():
+    """Text that a form shows only in the mode it inherits is kept.
+
+    Whether it is visible depends on where the form is drawn, which may be
+    a page that is not being stripped. OCRmyPDF's own text layer forms set
+    mode 3 themselves, and are still stripped.
+    """
+    pdf, xobj = _pdf_with_shared_form(b'3 Tr\n/Fm0 Do\n')
+
+    ocrmypdf._graft.strip_invisible_text(pdf, pdf.pages[0])
+
+    assert b'(shared) Tj' in xobj.read_bytes()
