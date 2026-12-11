@@ -89,17 +89,19 @@ class IOTarget:
     def same_target(self, other: IOTarget) -> bool:
         """Return True if both refer to the same file, stream or standard stream.
 
-        Standard input and standard output are different targets. Paths are
-        compared canonically: ``os.path.realpath`` resolves ``.``, ``..`` and
-        symlinks while tolerating a path that does not exist yet, and
-        ``os.path.normcase`` folds case where the filesystem does. Streams are
-        compared by identity.
+        Standard input and standard output are different targets. Compare
+        existing files by identity so hard links are recognized. Fall back
+        to canonical paths if either file cannot be inspected, for example
+        when the output does not exist yet. Streams are compared by identity.
         """
         if self.kind is not other.kind:
             return False
         if self.kind is IOKind.PATH:
             assert self.path is not None and other.path is not None
-            return _canonical(self.path) == _canonical(other.path)
+            try:
+                return self.path.samefile(other.path)
+            except OSError:
+                return _canonical(self.path) == _canonical(other.path)
         if self.kind is IOKind.STREAM:
             return self.stream is other.stream
         return True

@@ -389,6 +389,21 @@ def test_sidecar_same_as_output_other_spelling():
         vd.check_options_sidecar(opts)
 
 
+@pytest.mark.parametrize('linked_name', ['in.pdf', 'out.pdf'])
+def test_sidecar_hard_link_to_pdf_rejected(tmp_path, linked_name):
+    pdf = tmp_path / linked_name
+    pdf.touch()
+    sidecar = tmp_path / 'text.txt'
+    sidecar.hardlink_to(pdf)
+    opts = make_opts(
+        input_file=tmp_path / 'in.pdf',
+        output_file=tmp_path / 'out.pdf',
+        sidecar=sidecar,
+    )
+    with pytest.raises(BadArgsError, match=r'--sidecar file must be different'):
+        vd.check_options_sidecar(opts)
+
+
 def test_sidecar_stdout_with_stdin_input_allowed():
     """The stdin input ('-') and stdout sidecar ('-') are distinct streams and allowed."""
     opts = make_opts(input_file='-', output_file='out.pdf', sidecar='-')
