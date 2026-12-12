@@ -23,7 +23,7 @@ from fpdf.fonts import TTFFont
 from pikepdf import Matrix, Rectangle
 
 from ocrmypdf.font import FontManager, MultiFontManager
-from ocrmypdf.models.ocr_element import OcrClass, OcrElement
+from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +43,48 @@ def _visual_order(text: str) -> str:
     applied, since brackets are not mirrored in extraction either.
     """
     return BidiParagraph(text=text).get_reordered_string()
+
+
+def _group_words_into_lines(words: list[OcrElement]) -> list[OcrElement]:
+    """Group words that belong to no line into synthetic lines.
+
+    Words are kept in the order the OCR engine gave them, which is their
+    reading order. A word starts a new line when its vertical extent overlaps
+    the current line's by less than half of the smaller height.
+
+    Args:
+        words: Word elements in reading order
+
+    Returns:
+        Line elements whose bbox is the union of their words' bboxes.
+    """
+    groups: list[list[OcrElement]] = []
+    top = bottom = 0.0
+    for word in words:
+        box = word.bbox
+        if box is None:
+            continue
+        if groups:
+            overlap = min(bottom, box.bottom) - max(top, box.top)
+            smaller = min(bottom - top, box.height)
+            if smaller > 0 and overlap >= smaller / 2:
+                groups[-1].append(word)
+                top, bottom = min(top, box.top), max(bottom, box.bottom)
+                continue
+        groups.append([word])
+        top, bottom = box.top, box.bottom
+
+    lines = []
+    for group in groups:
+        boxes = [w.bbox for w in group if w.bbox is not None]
+        bbox = BoundingBox(
+            left=min(b.left for b in boxes),
+            top=min(b.top for b in boxes),
+            right=max(b.right for b in boxes),
+            bottom=max(b.bottom for b in boxes),
+        )
+        lines.append(OcrElement(ocr_class=OcrClass.LINE, bbox=bbox, children=group))
+    return lines
 
 
 def _is_rtl_text(text: str) -> bool:
@@ -336,12 +378,17 @@ class Fpdf2PdfRenderer:
                 self._render_line(pdf, line)
 
         # Words that belong to no line, as when the OCR engine reported words
-        # only, are each rendered as a line of their own
-        for word in self.page.children:
-            if word.ocr_class == OcrClass.WORD:
-                line = OcrElement(
-                    ocr_class=OcrClass.LINE, bbox=word.bbox, children=[word]
-                )
+        # only, are grouped into lines by row. This runs even after paragraphs
+        # or lines were rendered, so stray words next to them are kept too.
+        orphan_words = [w for w in self.page.children if w.ocr_class == OcrClass.WORD]
+        if orphan_words:
+            lines = _group_words_into_lines(orphan_words)
+            log.debug(
+                "hOCR page has words outside any line; rendering %d words as %d lines",
+                len(orphan_words),
+                len(lines),
+            )
+            for line in lines:
                 self._render_line(pdf, line)
 
         # Place image on top of text layer (sandwich mode)

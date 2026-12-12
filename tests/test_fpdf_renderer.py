@@ -451,7 +451,48 @@ class TestFpdf2RendererWithHocr:
         output_path = tmp_path / "no_paragraphs.pdf"
         renderer.render(output_path)
 
-        assert extract_text(str(output_path)).split() == ['Hello', 'World']
+        assert extract_text(str(output_path)).strip() == 'Hello World'
+
+    def test_render_hocr_words_only_on_two_rows(self, multi_font_manager, tmp_path):
+        """Words with no lines are grouped into one line per row.
+
+        Each row is drawn as one text object, so its words share one font size
+        and baseline instead of each word being sized on its own.
+        """
+        import pikepdf
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "words_only.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            "<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>"
+            "<span class='ocrx_word' title='bbox 210 104 300 152'>World</span>"
+            "<span class='ocrx_word' title='bbox 100 300 200 350'>Second</span>"
+            "<span class='ocrx_word' title='bbox 210 300 300 350'>row</span>"
+            "</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "words_only.pdf"
+        renderer.render(output_path)
+
+        lines = extract_text(str(output_path)).split('\n')
+        assert [ln.strip() for ln in lines if ln.strip()] == [
+            'Hello World',
+            'Second row',
+        ]
+
+        with pikepdf.open(output_path) as pdf:
+            ops = pikepdf.parse_content_stream(pdf.pages[0])
+            text_objects = [op for _, op in ops if str(op) == 'BT']
+        assert len(text_objects) == 2
 
 
 class TestWordSegmentation:
