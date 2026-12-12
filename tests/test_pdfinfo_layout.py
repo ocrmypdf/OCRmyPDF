@@ -1,16 +1,20 @@
 # SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Aschenbath
 # SPDX-License-Identifier: MPL-2.0
 
 """Tests for ocrmypdf.pdfinfo.layout, our pdfminer.six layout analysis."""
 
 from __future__ import annotations
 
+import io
 import logging
 import threading
+from importlib.resources import as_file, files
 from unittest.mock import patch
 
 import pikepdf
 import pytest
+from fpdf import FPDF
 from pdfminer.encodingdb import EncodingDB
 from pdfminer.layout import LTChar, LTPage
 from pdfminer.pdfcolor import PREDEFINED_COLORSPACE
@@ -248,6 +252,36 @@ def test_type3_box_has_font_size_height(tmp_path, bbox, creator):
     assert y1 - y0 == pytest.approx(10)
     assert y0 == pytest.approx(100, abs=3)
     assert x1 - x0 == pytest.approx(2 * 10 * 40 / 83, abs=0.01)
+
+
+@pytest.mark.parametrize('copy_both_bounds', [True, False])
+def test_redo_mask_uses_typographic_descent(tmp_path, copy_both_bounds):
+    """A font-wide bounding box is not the descent of an ordinary line (#1038)."""
+    doc = FPDF(unit='pt', format=(200, 200))
+    with as_file(files('ocrmypdf.data') / 'NotoSans-Regular.ttf') as font_path:
+        doc.add_font('Noto', fname=font_path)
+        doc.add_page()
+        doc.set_font('Noto', size=10)
+        doc.text(20, 100, 'Test')
+        data = doc.output()
+
+    with pikepdf.open(io.BytesIO(data)) as pdf:
+        page = pdf.pages[0]
+        descriptor = page.Resources.Font.F1.DescendantFonts[0].FontDescriptor
+        descent = descriptor.Descent
+        # The producer in #1038 copied the extreme glyph bounds into both fields.
+        descriptor.Descent = descriptor.FontBBox[1]
+        if copy_both_bounds:
+            descriptor.Ascent = descriptor.FontBBox[3]
+        else:
+            # A matching lower bound alone is not enough to override the PDF.
+            descent = descriptor.Descent
+        pdf.save(tmp_path / 'bad_metrics.pdf')
+
+    (box,) = get_boxes(tmp_path / 'bad_metrics.pdf')
+    assert box.is_visible
+    y0 = 100 + 10 * descent / 1000
+    assert box.bbox[1::2] == pytest.approx((y0, y0 + 10))
 
 
 class TestLayoutResourceManager:
