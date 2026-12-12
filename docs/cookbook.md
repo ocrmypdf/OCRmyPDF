@@ -102,10 +102,14 @@ ocrmypdf --sidecar output.txt input.pdf output.pdf
 :::{note}
 The sidecar file contains the **OCR text** found by OCRmyPDF. If the
 document contains pages that already have text, that text will not
-appear in the sidecar. If the option `--pages` is used, only those pages
-on which OCR was performed will be included in the sidecar. If certain
-pages were skipped because of options like `--skip-big` or
-`--tesseract-timeout`, those pages will not be in the sidecar.
+appear in the sidecar. Pages skipped because of `--pages`, `--skip-big`
+or `--tesseract-timeout` contribute no OCR text, but the sidecar can
+still contain skip markers.
+
+For example, with `--pages 1` on a three-page scan, the text of page 1
+is followed by a form feed (`\f`) and `[OCR skipped on page(s) 2-3]`.
+Consecutive skipped pages can share one marker, so splitting the file
+on form feeds does not always give one entry per page.
 
 If you don\'t want to generate the output PDF, use `--output-type=none`
 to avoid generating one. Set the output filename to `-` (i.e. redirect
