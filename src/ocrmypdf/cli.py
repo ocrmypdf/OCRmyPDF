@@ -82,12 +82,9 @@ class LanguageSetAction(argparse.Action):
         super().__init__(option_strings, dest, default=default, **kwargs)
 
     def __call__(self, parser, namespace, values, option_string=None):
-        """Add a language to the set."""
-        dest = getattr(namespace, self.dest)
-        if isinstance(values, str) and '+' in values:
-            [dest.append(lang) for lang in values.split('+')]
-        else:
-            dest.append(values)
+        """Append to this parse's language list without changing the parser default."""
+        languages = values.split('+') if isinstance(values, str) else [values]
+        setattr(namespace, self.dest, [*getattr(namespace, self.dest), *languages])
 
 
 def get_parser():
