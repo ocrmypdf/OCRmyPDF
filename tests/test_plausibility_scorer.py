@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-License-Identifier: MPL-2.0
+
+"""End-to-end tests of text plausibility scoring with real language data."""
+
+from __future__ import annotations
+
+import random
+import shutil
+
+import pytest
+
+from ocrmypdf._plausibility import Verdict
+from ocrmypdf._plausibility._scorer import Scorer
+from ocrmypdf._plausibility._signals import Token
+from ocrmypdf.hocrtransform import HocrParser
+
+pytestmark = pytest.mark.skipif(
+    not (shutil.which('combine_tessdata') and shutil.which('dawg2wordlist')),
+    reason="needs Tesseract's combine_tessdata and dawg2wordlist",
+)
+
+ENGLISH = (
+    "The committee reviewed the proposal on 15 March 2024 and approved a budget "
+    "of $12,500.00 for the first phase. Work is expected to begin in the spring, "
+    "with a progress report due by the end of June. Members asked that the final "
+    "design include accessible entrances and improved lighting for the car park."
+)
+
+# The text layer of a PDF whose ToUnicode map is broken
+BROKEN_TOUNICODE = (
+    '!"#$ %&\' () "# * +-,/.1024365879,;:=<>7@?BADCFE4,92/79GF2\'HJIK,;L9MN? '
+    'O :P74L4QSRT74L43>CULK<@?8HV7/CW<>7YXS79,;:Z,/74CU0[ \\@]^ _=`acbd^ eghf'
+)
+
+
+def _cipher(text, seed=1):
+    rng = random.Random(seed)
+    letters = 'abcdefghijklmnopqrstuvwxyz'
+    shuffled = list(letters)
+    rng.shuffle(shuffled)
+    table = str.maketrans(letters + letters.upper(), ''.join(shuffled) * 2)
+    return text.translate(table)
+
+
+@pytest.fixture(scope='module')
+def scorer():
+    return Scorer(['eng'])
+
+
+def test_english_prose_is_text(scorer):
+    assert scorer.evidence(ENGLISH).rule().verdict is Verdict.TEXT
+
+
+def test_broken_tounicode_is_not_text(scorer):
+    assert scorer.evidence(BROKEN_TOUNICODE).rule().verdict is Verdict.NOT_TEXT
+
+
+def test_substitution_cipher_is_not_text(scorer):
+    assert scorer.evidence(_cipher(ENGLISH)).rule().verdict is Verdict.NOT_TEXT
+
+
+def test_numeric_table_is_text(scorer):
+    table = '\n'.join(
+        f"{d:02d}/03/2024 INV-{1000 + d} {d * 13.37:,.2f} {d % 7 * 4.5:.1f}%"
+        for d in range(1, 20)
+    )
+    assert scorer.evidence(table).rule().verdict is Verdict.TEXT
+
+
+def test_text_in_unloaded_language_is_not_condemned(scorer):
+    greek = "Η επιτροπή εξέτασε την πρόταση και ενέκρινε τον προϋπολογισμό"
+    assert scorer.evidence(greek).rule().verdict is not Verdict.NOT_TEXT
+
+
+def test_half_damaged_page_is_flagged(scorer):
+    # The cipher leaves numbers alone, so a little over half the tokens are
+    # genuine.
+    r = scorer.evidence(ENGLISH + ' ' + _cipher(ENGLISH)).rule(threshold=0.8)
+    assert 0.4 < r.mean < 0.75
+    assert r.verdict is Verdict.NOT_TEXT
+
+
+def test_signals_are_reported_separately(scorer):
+    ev = scorer.evidence(ENGLISH)
+    assert {'hygiene', 'shape', 'ngram', 'lexicon'} <= set(ev.signals())
+
+
+def test_lines_of_hocr(scorer, resources):
+    page = HocrParser(resources / 'latin.hocr').parse()
+    lines = scorer.ocr_lines(page)
+    assert lines
+    total = sum((ev for _, ev in lines), start=scorer.empty())
+    assert total.rule().verdict is Verdict.TEXT
+    assert 'confidence' in total.signals()
+
+
+@pytest.mark.parametrize('code', ['NL24', 'A4', 'B12', 'ISO9001'])
+def test_word_signals_abstain_on_codes(scorer, code):
+    llrs = scorer.token_llrs(Token(code))
+    assert 'lexicon' not in llrs
+    assert 'ngram' not in llrs
+
+
+def test_table_of_codes_is_text(scorer):
+    rows = '\n'.join(f"NL{n} {n * 2.2:.1e} {n}" for n in (2, 4, 8, 16, 24, 32))
+    assert scorer.evidence(rows).rule().verdict is Verdict.TEXT

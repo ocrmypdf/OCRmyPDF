@@ -1,0 +1,219 @@
+# SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-License-Identifier: MPL-2.0
+
+"""Character n-gram models of words, trained from Tesseract's own wordlists.
+
+A model scores a word by how much better a character trigram model predicts
+it than a unigram model of the same language does. The unigram baseline
+already knows which letters the language uses and how often, so what remains
+is evidence of sequence: whether the letters come in an order the language
+produces. That separates words from random strings and from text whose
+characters were consistently remapped (a broken ToUnicode map), whose letter
+frequencies look plausible but whose order does not.
+
+Every installed ``.traineddata`` file carries a word list for its language.
+:func:`load_language` extracts it with Tesseract's ``combine_tessdata`` and
+``dawg2wordlist`` tools, and caches the trained model.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+from collections import Counter
+from collections.abc import Iterable
+from functools import cache
+from pathlib import Path
+
+_BOS = '\x02'
+_EOS = '\x03'
+_LAMBDAS = (0.6, 0.3, 0.1)  # trigram, bigram, unigram interpolation
+_MIN_COVERAGE = 0.6  # share of letters the model must know to judge a word
+_LETTER_RUN = re.compile(r'[^\W\d_]+')
+
+
+def _normalize(word: str) -> str:
+    return unicodedata.normalize('NFC', word).casefold()
+
+
+def letter_runs(word: str) -> list[str]:
+    """Runs of letters (and their combining marks) in a word, normalized."""
+    return _LETTER_RUN.findall(_normalize(word))
+
+
+class NgramModel:
+    """An interpolated character trigram model with a unigram baseline."""
+
+    def __init__(
+        self,
+        uni: Counter[str],
+        bi: dict[str, Counter[str]],
+        tri: dict[str, Counter[str]],
+    ):
+        self.uni = uni
+        self.bi = bi
+        self.tri = tri
+        self._uni_total = sum(uni.values())
+        self._bi_totals = {k: sum(v.values()) for k, v in bi.items()}
+        self._tri_totals = {k: sum(v.values()) for k, v in tri.items()}
+        self._vocab = len(uni) + 1  # one slot for every unseen character
+
+    @classmethod
+    def from_words(cls, words: Iterable[str]) -> NgramModel:
+        """Train from an iterable of words (each word counted once per mention)."""
+        uni: Counter[str] = Counter()
+        bi: dict[str, Counter[str]] = {}
+        tri: dict[str, Counter[str]] = {}
+        for word in words:
+            for run in letter_runs(word):
+                seq = _BOS + _BOS + run + _EOS
+                for i in range(2, len(seq)):
+                    c = seq[i]
+                    uni[c] += 1
+                    bi.setdefault(seq[i - 1], Counter())[c] += 1
+                    tri.setdefault(seq[i - 2 : i], Counter())[c] += 1
+        return cls(uni, bi, tri)
+
+    def _p_uni(self, c: str) -> float:
+        return (self.uni.get(c, 0) + 1) / (self._uni_total + self._vocab)
+
+    def _p_interp(self, ctx: str, c: str) -> float:
+        p = 0.0
+        mass = 0.0
+        tri = self.tri.get(ctx)
+        if tri is not None:
+            p += _LAMBDAS[0] * tri.get(c, 0) / self._tri_totals[ctx]
+            mass += _LAMBDAS[0]
+        bi = self.bi.get(ctx[-1])
+        if bi is not None:
+            p += _LAMBDAS[1] * bi.get(c, 0) / self._bi_totals[ctx[-1]]
+            mass += _LAMBDAS[1]
+        p += _LAMBDAS[2] * self._p_uni(c)
+        mass += _LAMBDAS[2]
+        return p / mass
+
+    def coverage(self, word: str) -> float:
+        """Share of the word's letters that this model has seen."""
+        letters = ''.join(letter_runs(word))
+        if not letters:
+            return 0.0
+        return sum(1 for c in letters if c in self.uni) / len(letters)
+
+    def llr(self, word: str) -> float | None:
+        """Log-likelihood ratio (nats) of the word's letter order.
+
+        None if the word has no letters, or too few of them are known to the
+        model to judge (another script or language).
+        """
+        runs = letter_runs(word)
+        if not runs:
+            return None
+        letters = ''.join(runs)
+        if sum(1 for c in letters if c in self.uni) < _MIN_COVERAGE * len(letters):
+            return None
+        total = 0.0
+        for run in runs:
+            seq = _BOS + _BOS + run + _EOS
+            for i in range(2, len(seq)):
+                c = seq[i]
+                total += math.log(self._p_interp(seq[i - 2 : i], c))
+                total -= math.log(self._p_uni(c))
+        return total
+
+    def save(self, path: Path) -> None:
+        """Write the model's counts as gzipped JSON."""
+        data = {'uni': self.uni, 'bi': self.bi, 'tri': self.tri}
+        with gzip.open(path, 'wt', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+
+    @classmethod
+    def load(cls, path: Path) -> NgramModel:
+        """Read a model written by :meth:`save`."""
+        with gzip.open(path, 'rt', encoding='utf-8') as f:
+            data = json.load(f)
+        return cls(
+            Counter(data['uni']),
+            {k: Counter(v) for k, v in data['bi'].items()},
+            {k: Counter(v) for k, v in data['tri'].items()},
+        )
+
+
+class Lexicon:
+    """A set of known words, compared case-insensitively."""
+
+    def __init__(self, words: Iterable[str]):
+        self.words = frozenset(_normalize(w) for w in words)
+
+    def __contains__(self, word: str) -> bool:
+        return _normalize(word) in self.words
+
+
+def _cache_dir() -> Path:
+    base = os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache'
+    return Path(base) / 'ocrmypdf' / 'plausibility'
+
+
+def tessdata_dir() -> Path:
+    """Where Tesseract finds its language data."""
+    out = subprocess.run(
+        ['tesseract', '--list-langs'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    m = re.search(r'"(.+?)"', out)
+    if not m:
+        raise FileNotFoundError("could not locate tessdata")
+    return Path(m.group(1))
+
+
+def extract_wordlist(lang: str, tessdata: Path | None = None) -> list[str]:
+    """The word list embedded in ``lang.traineddata``."""
+    traineddata = (tessdata or tessdata_dir()) / f'{lang}.traineddata'
+    for tool in ('combine_tessdata', 'dawg2wordlist'):
+        if not shutil.which(tool):
+            raise FileNotFoundError(f"{tool} is not installed")
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp) / lang
+        subprocess.run(
+            ['combine_tessdata', '-u', os.fspath(traineddata), f'{prefix}.'],
+            capture_output=True,
+            check=True,
+        )
+        unicharset = Path(f'{prefix}.lstm-unicharset')
+        dawg = Path(f'{prefix}.lstm-word-dawg')
+        if not dawg.exists():
+            raise FileNotFoundError(f"{traineddata} has no word list")
+        wordlist = Path(tmp) / 'words.txt'
+        subprocess.run(
+            ['dawg2wordlist', unicharset, dawg, wordlist],
+            capture_output=True,
+            check=True,
+        )
+        return wordlist.read_text(encoding='utf-8').split()
+
+
+@cache
+def load_language(lang: str) -> tuple[NgramModel, Lexicon]:
+    """The n-gram model and lexicon for an installed Tesseract language."""
+    cache = _cache_dir()
+    model_path = cache / f'{lang}.ngram.json.gz'
+    words_path = cache / f'{lang}.words.txt.gz'
+    if model_path.exists() and words_path.exists():
+        with gzip.open(words_path, 'rt', encoding='utf-8') as f:
+            words = f.read().split()
+        return NgramModel.load(model_path), Lexicon(words)
+    words = extract_wordlist(lang)
+    model = NgramModel.from_words(words)
+    cache.mkdir(parents=True, exist_ok=True)
+    model.save(model_path)
+    with gzip.open(words_path, 'wt', encoding='utf-8') as f:
+        f.write('\n'.join(words))
+    return model, Lexicon(words)

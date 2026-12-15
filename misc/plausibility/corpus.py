@@ -1,0 +1,380 @@
+# SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-License-Identifier: MPL-2.0
+
+"""Labelled data for calibrating and evaluating text plausibility.
+
+Genuine text comes from the translated message catalogs (.mo) installed on the
+system, which cover many languages and scripts. Damaged text is made from it by
+the kinds of corruption seen in real PDFs. OCR output comes from running
+Tesseract on rendered text (genuine) and on photographs (garbage).
+
+Catalog files are split into train and test halves by a hash of their path,
+so calibration and evaluation never share a source.
+"""
+
+from __future__ import annotations
+
+import gettext
+import hashlib
+import random
+import re
+import subprocess
+from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+LOCALES = {
+    'en': 'eng',
+    'fr': 'fra',
+    'de': 'deu',
+    'es': 'spa',
+    'pt_BR': 'por',
+    'ru': 'rus',
+    'el': 'ell',
+    'ar': 'ara',
+    'hi': 'hin',
+    'zh_CN': 'chi_sim',
+    'ja': 'jpn',
+    'ko': 'kor',
+}
+
+FONTS = {
+    'default': '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    'serif': '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
+    'ara': '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
+    'hin': '/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Regular.ttf',
+    'cjk': '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+}
+CJK_FONT_INDEX = {'jpn': 0, 'kor': 1, 'chi_sim': 2}
+
+_FORMAT = re.compile(
+    r'%(?:\d+\$)?[-+ #0]*\d*(?:\.\d+)?[hlLqjzt]*[diouxXeEfFgGcsp%]'
+    r'|\{[^{}]*\}|<[^<>]*>|\$\{?\w+\}?|&\w+;|\\[nt]'
+)
+_MNEMONIC = re.compile(r'(?<=\w)_(?=\w)|^_|&(?=\w)|\(_\w\)')
+
+
+def _clean(s: str) -> str:
+    s = _FORMAT.sub(' ', s)
+    s = _MNEMONIC.sub('', s)
+    return ' '.join(s.split())
+
+
+def split_of(path: Path) -> str:
+    """'train' or 'test', decided by the catalog's file name."""
+    h = hashlib.sha1(path.name.encode()).digest()[0]
+    return 'train' if h % 2 == 0 else 'test'
+
+
+def catalog_strings(locale: str, split: str) -> list[str]:
+    """Cleaned translated strings for a locale; English comes from msgids."""
+    src = 'fr' if locale == 'en' else locale
+    out: list[str] = []
+    for mo in sorted(Path('/usr/share/locale', src, 'LC_MESSAGES').glob('*.mo')):
+        if split_of(mo) != split:
+            continue
+        try:
+            with mo.open('rb') as f:
+                catalog = gettext.GNUTranslations(f)._catalog
+        except Exception:
+            continue
+        for k, v in catalog.items():
+            if not k:
+                continue  # header
+            text = k[0] if isinstance(k, tuple) else k
+            if locale != 'en':
+                text = v
+            text = _clean(text)
+            if (
+                len(text) >= 12
+                and len(text.split()) >= 2
+                or (locale in ('zh_CN', 'ja', 'ko') and len(text) >= 6)
+            ):
+                out.append(text)
+    # Catalogs repeat common strings; keep one of each
+    return list(dict.fromkeys(out))
+
+
+def documents(
+    locale: str, split: str, lines: int = 30, seed: int = 0
+) -> list[list[str]]:
+    """Shuffled catalog strings grouped into documents of ``lines`` lines."""
+    strings = catalog_strings(locale, split)
+    random.Random(f'{seed}{locale}{split}').shuffle(strings)
+    return [strings[i : i + lines] for i in range(0, len(strings) - lines + 1, lines)]
+
+
+# --- numbers ---------------------------------------------------------------
+
+
+def numeric_document(rng: random.Random, lines: int = 30) -> list[str]:
+    """Rows of a ledger or table: dates, amounts, codes, percentages."""
+    out = []
+    for _ in range(lines):
+        d, m, y = rng.randint(1, 28), rng.randint(1, 12), rng.randint(1990, 2030)
+        date = rng.choice(
+            [f'{d:02d}/{m:02d}/{y}', f'{y}-{m:02d}-{d:02d}', f'{d}.{m}.{y}']
+        )
+        amount = rng.uniform(0, 99999)
+        money = rng.choice(
+            [f'${amount:,.2f}', f'{amount:,.2f}', f'€{amount:.2f}', f'{amount:.0f}']
+        )
+        code = rng.choice(
+            [
+                f'INV-{rng.randint(1000, 99999)}',
+                f'A{rng.randint(1, 99)}',
+                f'#{rng.randint(1, 9999)}',
+            ]
+        )
+        pct = f'{rng.uniform(0, 100):.1f}%'
+        qty = str(rng.randint(1, 500))
+        row = [date, code, qty, money, pct]
+        rng.shuffle(row)
+        out.append(' '.join(row[: rng.randint(3, 5)]))
+    return out
+
+
+# --- damage ----------------------------------------------------------------
+
+Damage = Callable[[list[str], random.Random], list[str]]
+
+
+def _letters(lines: list[str]) -> list[str]:
+    return sorted({c for line in lines for c in line if c.isalpha()})
+
+
+def _translate(lines: list[str], table: dict[int, str]) -> list[str]:
+    return [line.translate(table) for line in lines]
+
+
+def cipher(lines, rng):
+    """A consistent permutation of the letters used: a broken ToUnicode map."""
+    letters = _letters(lines)
+    shuffled = letters[:]
+    rng.shuffle(shuffled)
+    return _translate(
+        lines, {ord(a): b for a, b in zip(letters, shuffled, strict=True)}
+    )
+
+
+def shift(lines, rng):
+    """Every character offset by a constant: a font's codes taken as Unicode."""
+    k = rng.choice([-29, -3, 3, 29, 31, rng.randint(-60, 60) or 7])
+    table = {}
+    for line in lines:
+        for c in line:
+            if not c.isspace():
+                table[ord(c)] = chr(max(33, ord(c) + k))
+    return _translate(lines, table)
+
+
+def ascii_soup(lines, rng):
+    """Glyph ids read as ASCII, like a font with an identity ToUnicode map."""
+    offset = rng.randint(0, 93)
+    table = {}
+    for line in lines:
+        for c in line:
+            if not c.isspace():
+                table[ord(c)] = chr(33 + (ord(c) * 7 + offset) % 94)
+    return _translate(lines, table)
+
+
+def random_letters(lines, rng):
+    """Each letter replaced by a random letter of the same alphabet."""
+    letters = _letters(lines) or ['x']
+    return [
+        ''.join(rng.choice(letters) if c.isalpha() else c for c in line)
+        for line in lines
+    ]
+
+
+def private_use(lines, rng):
+    """Characters mapped into the Private Use Area."""
+    base = 0xE000 + rng.randint(0, 2000)
+    return [
+        ''.join(
+            c if c.isspace() or c.isdigit() else chr(base + ord(c) % 4000) for c in line
+        )
+        for line in lines
+    ]
+
+
+def mojibake(lines, rng):
+    """UTF-8 decoded as Windows-1252."""
+    return [line.encode('utf-8').decode('cp1252', errors='replace') for line in lines]
+
+
+DAMAGES: dict[str, Damage] = {
+    'cipher': cipher,
+    'shift': shift,
+    'ascii_soup': ascii_soup,
+    'random_letters': random_letters,
+    'private_use': private_use,
+    'mojibake': mojibake,
+}
+
+
+# --- OCR -------------------------------------------------------------------
+
+PHOTOS = sorted(
+    p
+    for p in Path('/usr/share/backgrounds').rglob('*')
+    if p.suffix.lower() in ('.jpg', '.png')
+)
+
+
+@dataclass
+class OcrJob:
+    name: str
+    lang: str
+    image: Path
+    hocr: Path
+    label: str  # 'text' or 'garbage'
+    lines: list[str] = field(default_factory=list)
+
+
+def render_page(lines: list[str], lang: str, out: Path, rng: random.Random) -> None:
+    """Render text as a degraded scan."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    if lang in CJK_FONT_INDEX:
+        font_path, index = FONTS['cjk'], CJK_FONT_INDEX[lang]
+    else:
+        font_path = FONTS.get(lang) or rng.choice([FONTS['default'], FONTS['serif']])
+        index = 0
+    size = rng.choice([22, 26, 30, 36])
+    font = ImageFont.truetype(font_path, size, index=index)
+    img = Image.new('L', (1700, 2200), 255)
+    draw = ImageDraw.Draw(img)
+    direction = 'rtl' if lang == 'ara' else None
+    y = 100
+    for line in lines:
+        draw.text(
+            (100 if direction is None else 1600, y),
+            line[:70],
+            fill=0,
+            font=font,
+            direction=direction,
+            anchor='la' if direction is None else 'ra',
+        )
+        y += int(size * 1.6)
+        if y > 2100:
+            break
+    if rng.random() < 0.7:
+        img = img.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.2)))
+    if rng.random() < 0.5:
+        small = img.resize((850, 1100))
+        img = small.resize((1700, 2200))
+    noise = Image.effect_noise(img.size, rng.uniform(5, 30))
+    img = Image.blend(img, noise, 0.15)
+    img.save(out)
+
+
+def _line_art(out: Path, rng: random.Random) -> None:
+    """Charts, diagrams, rules and borders: the non-text a scanner sees."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new('L', (1700, 2200), 255)
+    draw = ImageDraw.Draw(img)
+    for _ in range(rng.randint(20, 200)):
+        kind = rng.random()
+        x0, y0 = rng.randint(0, 1700), rng.randint(0, 2200)
+        x1, y1 = x0 + rng.randint(-400, 400), y0 + rng.randint(-400, 400)
+        width = rng.randint(1, 6)
+        if kind < 0.5:
+            draw.line([(x0, y0), (x1, y1)], fill=0, width=width)
+        elif kind < 0.8:
+            box = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+            draw.ellipse(box, outline=0, width=width)
+        else:
+            r = rng.randint(2, 12)
+            draw.rectangle([x0, y0, x0 + r, y0 + r], fill=0)
+    if rng.random() < 0.5:  # dark scanner border
+        edge = rng.randint(20, 120)
+        draw.rectangle([0, 0, edge, 2200], fill=rng.randint(0, 60))
+    noise = Image.effect_noise(img.size, rng.uniform(10, 60))
+    Image.blend(img, noise, 0.2).save(out)
+
+
+def garbage_images(
+    workdir: Path, split: str, text_pages: list[OcrJob]
+) -> Iterator[tuple[Path, str]]:
+    """Images that yield OCR garbage, with the language to OCR them in."""
+    from PIL import Image, ImageOps
+
+    rng = random.Random(f'garbage{split}')
+    langs = ('eng', 'fra', 'chi_sim') if split == 'train' else ('eng', 'deu', 'rus')
+    photos = [p for i, p in enumerate(PHOTOS) if (i % 2 == 0) == (split == 'train')]
+    for photo in photos:
+        yield photo, rng.choice(langs)
+        dithered = workdir / f'{split}-dither-{photo.stem}.png'
+        if not dithered.exists():
+            im = Image.open(photo).convert('L')
+            im.thumbnail((1700, 2200))
+            im.convert('1').save(dithered)  # Floyd-Steinberg
+        yield dithered, rng.choice(langs)
+    for i in range(30):
+        art = workdir / f'{split}-art-{i}.png'
+        if not art.exists():
+            _line_art(art, rng)
+        yield art, rng.choice(langs)
+    for job in text_pages[::2]:
+        # Text OCR'd sideways or mirrored (bleed-through) reads as garbage
+        sideways = workdir / f'{split}-sideways-{job.image.stem}.png'
+        mirrored = workdir / f'{split}-mirror-{job.image.stem}.png'
+        if not sideways.exists():
+            im = Image.open(job.image)
+            im.rotate(90, expand=True).save(sideways)
+            ImageOps.mirror(im).save(mirrored)
+        yield sideways, job.lang
+        yield mirrored, job.lang
+
+
+def _run_tesseract(job: OcrJob) -> OcrJob:
+    if not job.hocr.exists():
+        subprocess.run(
+            ['tesseract', job.image, job.hocr.with_suffix(''), '-l', job.lang, 'hocr'],
+            capture_output=True,
+            check=False,
+            env={
+                'OMP_THREAD_LIMIT': '1',
+                'PATH': '/home/linuxbrew/.linuxbrew/bin:/usr/bin',
+            },
+        )
+    return job
+
+
+def build_ocr(workdir: Path, split: str, pages_per_lang: int = 4) -> list[OcrJob]:
+    """Render, degrade and OCR text pages, and OCR photographs."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(f'ocr{split}')
+    jobs: list[OcrJob] = []
+    for locale, lang in LOCALES.items():
+        docs = documents(locale, split, lines=30)
+        for i, doc in enumerate(docs[:pages_per_lang]):
+            image = workdir / f'{split}-{lang}-{i}.png'
+            if not image.exists():
+                render_page(doc, lang, image, rng)
+            jobs.append(
+                OcrJob(
+                    f'{lang}-{i}', lang, image, image.with_suffix('.hocr'), 'text', doc
+                )
+            )
+    text_pages = [j for j in jobs if j.label == 'text']
+    for image, lang in garbage_images(workdir, split, text_pages):
+        hocr = workdir / f'{split}-{image.stem}-{lang}.hocr'
+        jobs.append(OcrJob(image.stem, lang, image, hocr, 'garbage'))
+    with ProcessPoolExecutor() as pool:
+        jobs = list(pool.map(_run_tesseract, jobs))
+    return [j for j in jobs if j.hocr.exists()]
+
+
+def iter_ocr_pages(jobs: list[OcrJob]) -> Iterator[tuple[OcrJob, object]]:
+    from ocrmypdf.hocrtransform import HocrParser
+
+    for job in jobs:
+        try:
+            yield job, HocrParser(job.hocr).parse()
+        except Exception:
+            continue
