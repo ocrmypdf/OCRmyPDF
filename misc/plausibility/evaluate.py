@@ -61,7 +61,7 @@ def main():
     verdicts: dict[str, Counter] = defaultdict(Counter)
     by_locale: dict[tuple[str, str], Counter] = defaultdict(Counter)
     line_stats = Counter()
-    damage_flags: dict[str, list[bool]] = defaultdict(list)
+    damage_flags: dict[tuple[str, float], list[bool]] = defaultdict(list)
     theta_err, theta_cover = [], []
     n_tokens = 0
     t0 = time.perf_counter()
@@ -93,8 +93,9 @@ def main():
                     sum(scorer.weights.get(s, 1) * v for s, v in llrs.items())
                 )
 
-        strict = page.rule(threshold=0.9).verdict is not Verdict.TEXT
-        damage_flags[doc.kind].append(strict)
+        for thr in (0.8, 0.9):
+            flagged = page.rule(threshold=thr).verdict is not Verdict.TEXT
+            damage_flags[doc.kind, thr].append(flagged)
 
         if doc.kind == 'half':
             altered = harness.changed_tokens(doc.original, doc.lines)
@@ -145,9 +146,12 @@ def main():
                     + f" / {n}"
                 )
 
-    print("\n== flagged as damaged: page.rule(threshold=0.9) is not TEXT")
-    for kind, flags in sorted(damage_flags.items()):
-        print(f"  {kind:16} {sum(flags) / len(flags):6.0%}   n={len(flags)}")
+    print("\n== flagged as damaged: page.rule(threshold=t) is not TEXT")
+    print(f"  {'kind':16} {'t=0.8':>6} {'t=0.9':>6}")
+    for kind in sorted({k for k, _ in damage_flags}):
+        rates = [damage_flags[kind, t] for t in (0.8, 0.9)]
+        cells = ' '.join(f"{sum(f) / len(f):6.0%}" for f in rates)
+        print(f"  {kind:16} {cells}   n={len(rates[0])}")
 
     print("\n== half-damaged documents: fraction of genuine tokens")
     print(

@@ -52,8 +52,17 @@ def test_english_prose_is_text(scorer):
     assert scorer.evidence(ENGLISH).rule().verdict is Verdict.TEXT
 
 
-def test_broken_tounicode_is_not_text(scorer):
-    assert scorer.evidence(BROKEN_TOUNICODE).rule().verdict is Verdict.NOT_TEXT
+def test_broken_tounicode_page_is_not_text(scorer):
+    page = '\n'.join([BROKEN_TOUNICODE] * 4)
+    assert scorer.evidence(page).rule().verdict is Verdict.NOT_TEXT
+
+
+def test_short_broken_fragment_is_only_uncertain(scorer):
+    # Tempering makes a fragment of a dozen tokens too little evidence to
+    # condemn on the fraction estimate; classify() still rules on it as a line.
+    ev = scorer.evidence(BROKEN_TOUNICODE)
+    assert ev.rule().verdict is Verdict.UNCERTAIN
+    assert ev.classify().verdict is Verdict.NOT_TEXT
 
 
 def test_substitution_cipher_is_not_text(scorer):

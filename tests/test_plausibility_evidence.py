@@ -29,13 +29,13 @@ def test_empty_evidence_is_uncertain():
 def test_strong_positive_evidence_is_text():
     r = _evidence(*[5.0] * 30).rule()
     assert r.verdict is Verdict.TEXT
-    assert r.low > 0.85
+    assert r.low > 0.8
 
 
 def test_strong_negative_evidence_is_not_text():
     r = _evidence(*[-5.0] * 30).rule()
     assert r.verdict is Verdict.NOT_TEXT
-    assert r.high < 0.15
+    assert r.high < 0.2
 
 
 def test_half_and_half_is_mixed():
@@ -115,7 +115,7 @@ def test_prior_from_context_pulls_suspect_line():
 
 def test_strong_line_evidence_overrides_context():
     page = _evidence(*[4.0] * 200)
-    garbage_line = _evidence(*[-6.0] * 12)
+    garbage_line = _evidence(*[-6.0] * 24)
     r = garbage_line.rule(prior=page.as_prior(strength=4))
     assert r.verdict is Verdict.NOT_TEXT
 
@@ -178,3 +178,32 @@ def test_adding_tokens_invalidates_cached_context():
     for _ in range(200):
         page.add_token({'s': -4.0})
     assert line.classify(context=page).probability < before
+
+
+class TestTemper:
+    """Tokens in a document are correlated; tempering discounts each one."""
+
+    def test_default_is_half(self):
+        assert Evidence().temper == 0.5
+
+    def test_temper_widens_interval(self):
+        llrs = [3.0] * 30 + [-3.0] * 30
+        full = _evidence(*llrs)
+        full.temper = 1.0
+        half = _evidence(*llrs)
+        w_full = full.rule().high - full.rule().low
+        w_half = half.rule().high - half.rule().low
+        assert w_half > w_full
+
+    def test_temper_one_counts_each_token_once(self):
+        a = Evidence(temper=1.0)
+        b = Evidence(temper=0.5)
+        for _ in range(20):
+            a.add_token({'s': 3.0})
+        for _ in range(40):
+            b.add_token({'s': 3.0})
+        assert a.rule().low == pytest.approx(b.rule().low)
+
+    def test_merge_requires_same_temper(self):
+        with pytest.raises(ValueError):
+            Evidence(temper=1.0) + Evidence(temper=0.5)

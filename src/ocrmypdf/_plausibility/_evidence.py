@@ -31,6 +31,7 @@ _BIN = 0.25  # nats per histogram bin
 _SIGNAL_CLAMP = 8.0  # no single signal may be more decisive than this
 _COMBINED_CLAMP = 12.0  # nor all signals together, for one token
 _GRID_SIZE = 400
+DEFAULT_TEMPER = 0.5  # each token counts as half an independent observation
 
 
 class Verdict(Enum):
@@ -112,8 +113,8 @@ def _log_lik_for_bin(b: int) -> list[float]:
     return cached
 
 
-def _posterior(hist: Counter[int], prior: BetaPrior) -> list[float]:
-    """Normalized posterior weights on the grid."""
+def _posterior(hist: Counter[int], prior: BetaPrior, temper: float) -> list[float]:
+    """Normalized posterior weights on the grid; token counts scaled by temper."""
     logp = [
         (prior.alpha - 1.0) * lg + (prior.beta - 1.0) * lgc
         for lg, lgc in zip(_LOG_GRID, _LOG_GRID_C, strict=True)
@@ -123,7 +124,7 @@ def _posterior(hist: Counter[int], prior: BetaPrior) -> list[float]:
             continue  # llr 0 is flat in theta
         ll = _log_lik_for_bin(b)
         for j in range(_GRID_SIZE):
-            logp[j] += count * ll[j]
+            logp[j] += temper * count * ll[j]
     peak = max(logp)
     w = [math.exp(v - peak) for v in logp]
     total = sum(w)
@@ -172,14 +173,32 @@ class Evidence:
         weights: Multiplier for each signal's log-likelihood ratio when
             combining signals. Signals are not independent, so a weight below
             one tempers a signal that overlaps others. Unlisted signals get 1.
+        temper: What each token counts for, in independent observations, when
+            estimating the fraction of genuine tokens. Tokens of one document
+            are correlated (same font, same scan, same damage), so treating
+            them as independent makes the credible interval too narrow.
     """
 
-    def __init__(self, weights: Mapping[str, float] | None = None):
+    def __init__(
+        self,
+        weights: Mapping[str, float] | None = None,
+        temper: float = DEFAULT_TEMPER,
+    ):
         self.weights: dict[str, float] = dict(weights or {})
+        self._temper = temper
         self._signal_hist: dict[str, Counter[int]] = {}
         self._combined: Counter[int] = Counter()
         self.tokens = 0
         self._mean: float | None = None  # cached combined posterior mean
+
+    @property
+    def temper(self) -> float:
+        return self._temper
+
+    @temper.setter
+    def temper(self, value: float) -> None:
+        self._temper = value
+        self._mean = None
 
     def add_token(self, llrs: Mapping[str, float]) -> None:
         """Add one token's evidence: signal name to log-likelihood ratio."""
@@ -195,7 +214,9 @@ class Evidence:
     def __add__(self, other: Evidence) -> Evidence:
         if self.weights != other.weights:
             raise ValueError("cannot merge evidence combined with different weights")
-        out = Evidence(self.weights)
+        if self.temper != other.temper:
+            raise ValueError("cannot merge evidence with different tempering")
+        out = Evidence(self.weights, self.temper)
         out._combined = self._combined + other._combined
         for src in (self._signal_hist, other._signal_hist):
             for signal, hist in src.items():
@@ -216,7 +237,7 @@ class Evidence:
         self, signal: str | None = None, prior: BetaPrior = UNIFORM
     ) -> list[float]:
         """Normalized posterior weights over the grid of theta values."""
-        return _posterior(self._hist(signal), prior)
+        return _posterior(self._hist(signal), prior, self.temper)
 
     def rule(
         self,
@@ -238,7 +259,7 @@ class Evidence:
                 than this is MIXED rather than UNCERTAIN.
         """
         hist = self._hist(signal)
-        weights = _posterior(hist, prior)
+        weights = _posterior(hist, prior, self.temper)
         mean = sum(w * t for w, t in zip(weights, _GRID, strict=True))
         tail = (1.0 - credibility) / 2.0
         low = _quantile(weights, tail)
@@ -304,6 +325,6 @@ class Evidence:
         small piece (a line) in the light of its context (the page): a low
         strength lets strong local evidence win, a high one leans on context.
         """
-        weights = _posterior(self._hist(signal), UNIFORM)
+        weights = _posterior(self._hist(signal), UNIFORM, self.temper)
         mean = sum(w * t for w, t in zip(weights, _GRID, strict=True))
         return BetaPrior(strength * mean, strength * (1.0 - mean))
