@@ -22,6 +22,7 @@ class PdfContext:
 
     options: OcrOptions  #: The specified options for processing this PDF.
     origin: Path  #: The filename of the original input file.
+    raster_source: Path  #: The file to rasterize pages from; normally the origin.
     pdfinfo: PdfInfo  #: Detailed data for this PDF.
     plugin_manager: (
         OcrmypdfPluginManager  #: PluginManager for processing the current PDF.
@@ -39,6 +40,7 @@ class PdfContext:
         self.options.work_folder = work_folder
         self.work_folder = work_folder
         self.origin = origin
+        self.raster_source = origin
         self.pdfinfo = pdfinfo
         self.plugin_manager = plugin_manager
 
@@ -73,6 +75,7 @@ class PageContext:
     """
 
     origin: Path  #: The filename of the original input file.
+    raster_source: Path  #: The file to rasterize pages from; normally the origin.
     pageno: int  #: This page number (zero-based).
     pageinfo: PageInfo  #: Information on this page.
     plugin_manager: (
@@ -82,6 +85,7 @@ class PageContext:
     def __init__(self, pdf_context: PdfContext, pageno):
         self.work_folder = pdf_context.work_folder
         self.origin = pdf_context.origin
+        self.raster_source = pdf_context.raster_source
         # Store OcrOptions directly instead of Namespace
         self.options = pdf_context.options
         self.pageno = pageno

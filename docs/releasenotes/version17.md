@@ -3,6 +3,38 @@
 
 # v17
 
+## v17.15.1
+
+**Fixes**
+
+- Fixed RapidOCR reading a narrow table column of short cells, such as
+  "1", "2" and "<5", as vertical text. Its detector merged several rows of
+  such a column into one tall box, which RapidOCR read as one rotated line,
+  one character per row and often the wrong one: a column of "<5" came out
+  as "00000", and cells of two digits lost one. Such a box is now split into
+  its rows, and each cell is read again as upright text on its row. Text
+  that is really vertical or rotated is read as before.
+- Fixed RapidOCR losing most cells of a narrow table column whose tall box
+  it could not read at all. RapidOCR drops a box that reads as nothing, or
+  scores under its text score, before OCRmyPDF sees it; on a scanned table
+  of "<1" values, it dropped most of the column. OCRmyPDF now also examines
+  the tall boxes RapidOCR drops, and those it reads as a single character,
+  and splits those that lie over table rows like any other. Of such a box,
+  only the cells that read credibly upright are kept. A dropped box that
+  does not lie over table rows stays dropped.
+- Fixed the pypdfium rasterizer breaking thin strokes on 1-bit scanned pages,
+  which cost OCR many characters on typewritten and faxed tables. It smoothed
+  the page's 1-bit image while resampling it, then dithered the gray back to
+  1-bit, scattering one-pixel strokes into dots. OCRmyPDF chooses a 1-bit
+  raster only for pages whose images are all 1-bit, so there is no real gray
+  to keep: the rasterizer now samples such images without smoothing and
+  thresholds instead of dithering. A page that one scanned image fills, and
+  whose resolution differs slightly between x and y, is now rendered on the
+  scan's own pixel grid, so the OCR engine reads the scan's own pixels; when
+  the page image is rebuilt, as with `--force-ocr` or `--deskew`, it starts
+  from those pixels too. Grayscale and color pages, and the Ghostscript
+  rasterizer, are unchanged.
+
 ## v17.15.0
 
 **Changes**
@@ -11,16 +43,44 @@
   PDF/A conversion removes form fields, so for an input with an interactive
   form (`/AcroForm`), `auto` now outputs a regular PDF instead of PDF/A,
   unless a force mode is flattening the form on purpose. An explicit
-  `--output-type pdfa` still produces PDF/A, with the fields' current values
+  `--output-type pdfa` still produces PDF/A, with what the fields display
   drawn on the page, and now warns that the form was removed. {issue}`1790`
   Thanks @mvanhorn.
 - `--pages` now warns when it names pages beyond the end of the input file,
   and stops with an error if none of the pages it names exist. Previously
   such pages were ignored silently, and a run that processed no pages at all
   still succeeded. Thanks @RavSinghChandan.
+- Plugins can now change the image the RapidOCR engine reads, by subclassing
+  its engine and overriding `detection_image`. RapidOCR then detects and
+  recognizes text in the prepared copy of each page, while text lines are
+  still fitted to the original. The new `ocrmypdf.rapidocr` package offers a
+  small public interface for reading page images with RapidOCR. See
+  {ref}`rapidocr-plugins`.
 
 **Fixes**
 
+- Fixed RapidOCR losing text on dense pages. RapidOCR kept at most 1,000
+  text regions per page and found them from the bottom of the page up, so
+  the top of a dense table, often its header rows, was silently dropped.
+- Fixed the RapidOCR text layer on tables. Each cell was sized and sloped
+  from its own detection box, so cells on one row came out at different
+  sizes and slants, short cells were tilted by several degrees, and tall
+  cells reached into the next row; text extraction tools then merged rows or
+  read them out of order. The cells of a row now share one size, baseline
+  and slope, fitted to the row's ink, and no cell reaches into the row below.
+  The blurred edges of scanned table rules no longer count as a cell's ink,
+  and a single character is no longer mistaken for vertical text.
+- Fixed form fields missing from pages rasterized with pypdfium2, the default
+  rasterizer. In particular, `--force-ocr` erased the contents of filled
+  forms instead of flattening them.
+- Fixed pypdfium2 rasterizing the wrong part of a page whose CropBox is
+  smaller than its MediaBox in only one dimension. With `--force-ocr`, the
+  visible part of such a page could be replaced by content from outside it,
+  or left blank.
+- Fixed PDF/A conversion and `--rasterizer ghostscript` showing missing or
+  outdated values for text and choice fields, in forms that ask viewers to
+  redraw their fields (`NeedAppearances`). A warning is issued if a field
+  cannot be redrawn.
 - Fixed internal links being disabled when their destination is an explicit
   page reference rather than a named destination. Such links were wrongly
   treated as pointing to a missing named destination. Thanks @bbmedia.

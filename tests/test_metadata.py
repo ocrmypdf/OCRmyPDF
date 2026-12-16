@@ -150,7 +150,7 @@ def test_unset_metadata(output_type, field, resources, outpdf, caplog):
 
     # We mainly want to ensure that when '' is passed, the corresponding
     # metadata is unset in the output pdf. Since metedata is not compressed,
-    # the best way to gaurentee the metadata of interest didn't carry
+    # the best way to guarantee the metadata of interest didn't carry
     # forward is to just check to ensure the corresponding magic string
     # isn't contained anywhere in the output pdf. We'll also check to ensure
     # it's in the input pdf and that any values not unset are still in the

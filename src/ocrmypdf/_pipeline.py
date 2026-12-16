@@ -31,6 +31,7 @@ from PIL import Image, ImageColor, ImageDraw
 
 from ocrmypdf._concurrent import Executor
 from ocrmypdf._exec import unpaper
+from ocrmypdf._forms import refresh_appearances, warn_not_updated
 from ocrmypdf._iotarget import IOKind, IOTarget
 from ocrmypdf._jobcontext import PageContext, PdfContext
 from ocrmypdf._metadata import metadata_fixup, repair_docinfo_nuls
@@ -398,6 +399,23 @@ def validate_pdfinfo_options(context: PdfContext) -> None:
                     "(use --force-ocr or --mode force to force OCR; see also help "
                     "for --skip-text, --redo-ocr, and --mode)"
                 )
+
+
+def prepare_raster_source(context: PdfContext) -> None:
+    """Ensure that rasterized form fields show their current values.
+
+    PDFium draws fields from their values when a form asks for that, but
+    Ghostscript needs a copy of the file in which they are already drawn.
+    """
+    if context.options.rasterizer != 'ghostscript' or not context.pdfinfo.has_acroform:
+        return
+    with pikepdf.open(context.origin, conversion_mode='explicit') as pdf:
+        result = refresh_appearances(context.origin, pdf)
+        warn_not_updated(result)
+        if result.updated:
+            raster_source = context.get_path('raster_source.pdf')
+            pdf.save(raster_source)
+            context.raster_source = raster_source
 
 
 def _vector_page_dpi(pageinfo: PageInfo) -> int:
@@ -1185,14 +1203,14 @@ def convert_to_pdfa(input_pdf: Path, input_ps_stub: Path, context: PdfContext) -
         if nonembedded:
             raise NonEmbeddedFontsError(nonembedded)
         # Ghostscript's PDF/A conversion drops /AcroForm fields and widget
-        # annotations. The drawn field values remain, so the output is still a
-        # faithful archive copy; warn rather than refuse, since PDF/A was
-        # requested explicitly. Force modes flatten the form on purpose.
+        # annotations, leaving what their appearance streams draw. Warn rather
+        # than refuse, since PDF/A was requested explicitly. Force modes
+        # flatten the form on purpose.
         if not options.is_force_mode and has_acroform(pdf_file):
             log.warning(
                 "The input PDF contains an interactive form (/AcroForm). PDF/A "
-                "conversion will remove its fields, leaving a static page that "
-                "shows their current values. Use --output-type pdf to keep the "
+                "conversion will remove its fields, leaving a static picture "
+                "of the filled form. Use --output-type pdf to keep the "
                 "form fillable."
             )
         # Ghostscript loses the Unicode meaning of glyph names in the simple
@@ -1201,6 +1219,13 @@ def convert_to_pdfa(input_pdf: Path, input_ps_stub: Path, context: PdfContext) -
         if added_tounicode:
             log.debug('Added /ToUnicode to %d font(s)', added_tounicode)
         modified = repair_docinfo_nuls(pdf_file) or bool(added_tounicode)
+        # Ghostscript draws fields as last saved, even if the form says that
+        # they need to be redrawn. Pages that were not rasterized keep their
+        # fields even in force modes.
+        refreshed = refresh_appearances(input_pdf, pdf_file)
+        warn_not_updated(refreshed)
+        if refreshed.updated:
+            modified = True
         # Ghostscript drops annotations without the Print flag, hyperlinks
         # included, when it converts to PDF/A. Unless Ghostscript was chosen,
         # speculative conversion has already reported hidden annotations.
