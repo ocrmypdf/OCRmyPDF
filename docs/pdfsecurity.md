@@ -48,6 +48,73 @@ into the existing PDF or it may essentially reconstruct (\"re-fry\") a
 visually identical PDF that may be quite different at the binary level.
 That said, OCRmyPDF is not a tool designed for sanitizing PDFs.
 
+(untrusted-pdfs)=
+
+## Processing untrusted PDFs
+
+OCRmyPDF's own code is Python, but it hands every input to code written in
+C and C++: pikepdf and libqpdf, Ghostscript, PDFium, Tesseract, Pillow and,
+depending on options, jbig2enc, pngquant and unpaper. The advice in
+[pikepdf's security documentation](https://pikepdf.readthedocs.io/en/latest/topics/security.html)
+applies to OCRmyPDF too. In addition:
+
+- **Active content is not removed.** JavaScript, actions, forms and
+  attachments may be present in the output. PDF/A output and
+  `--force-ocr` remove some of them incidentally, but this is not a
+  guarantee. If you need them removed, use a tool built for that, such as
+  `pikepdf.sanitize`, and read its documentation.
+
+- **Run each job in a separate process with resource limits.** A small
+  hostile PDF can cause huge memory, CPU or temporary-storage use, or crash
+  a dependency. When using the Python API, call {func}`ocrmypdf.ocr` from a
+  child process ({ref}`see the API documentation <api-parent-process>`), and in any
+  production deployment put the limits on that child process, so that
+  every worker and helper program it starts falls under them too. Limits
+  per process, such as `ulimit`, do not do this; use a container or a
+  cgroup. On Linux with systemd:
+
+  :::{code} bash
+  timeout 15m systemd-run --user --scope --quiet \
+      -p MemoryMax=4G -p CPUQuota=200% -p TasksMax=256 \
+      ocrmypdf --jobs 2 input.pdf output.pdf
+  :::
+
+  OCRmyPDF counts the CPUs on the machine, not the CPUs it is allowed to
+  use, so set `--jobs` to match your CPU limit.
+
+- **Take away network and disk access.** The process needs to read its
+  input and write its output and temporary directory, and nothing else. A
+  container makes this easy. This one has no network and no access to the
+  host's files; the PDF goes in on standard input and comes out on standard
+  output:
+
+  :::{code} bash
+  docker run --rm -i --network none --memory 4g --cpus 2 --pids-limit 256 \
+      --cap-drop ALL --security-opt no-new-privileges \
+      jbarlow83/ocrmypdf-alpine --jobs 2 - - <input.pdf >output.pdf
+  :::
+
+  Some OCR plugins need the network. RapidOCR downloads its model weights
+  the first time it runs; download them in advance
+  (`python -m ocrmypdf.builtin_plugins.rapidocr_ocr download`), point
+  `OCRMYPDF_RAPIDOCR_MODEL_DIR` at them, and then run without network
+  access.
+
+- **Do not accept options from untrusted users.** Plugins are Python code,
+  and several options name files to read or write. If users choose options,
+  check them against a list of options you allow.
+
+- **The scripts in `examples/` are examples.** They show how to use
+  OCRmyPDF, and are not meant to be used in production as they are. The web
+  service has no authentication or protection against denial of service.
+  The folder watcher, `ocrmypdf.watcher`, is supported and checks its
+  configuration; see {ref}`its security model <watcher-security>`.
+
+To report a vulnerability, see the
+[security policy](https://github.com/ocrmypdf/OCRmyPDF/blob/main/.github/SECURITY.md).
+Most problems, including crashes and denial of service from hostile PDFs,
+are best reported as ordinary bugs.
+
 ## Password protected PDFs
 
 Password protected PDFs usually have two passwords, and owner and user

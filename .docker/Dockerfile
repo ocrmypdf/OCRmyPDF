@@ -99,7 +99,7 @@ COPY --from=builder /usr/local/bin/ /usr/local/bin/
 COPY --from=builder --chown=app:app /app /app
 
 RUN rm -rf /app/.git && \
-ln -s /app/misc/webservice.py /app/webservice.py && \
+ln -s /app/examples/webservice.py /app/webservice.py && \
 ln -s /app/misc/watcher.py /app/watcher.py && \
 chown app:app /app
 

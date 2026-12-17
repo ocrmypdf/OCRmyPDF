@@ -1,9 +1,12 @@
-#!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2019 Ian Alexander <https://github.com/ianalexander>
 # SPDX-FileCopyrightText: 2020 James R Barlow <https://github.com/jbarlow83>
 # SPDX-License-Identifier: MIT
 
-"""Watch a directory for new PDFs and OCR them."""
+"""Watch a directory for new PDFs and OCR them.
+
+Run with ``python -m ocrmypdf.watcher``. Needs the ``watcher`` extra:
+``pip install ocrmypdf[watcher]``.
+"""
 
 from __future__ import annotations
 
@@ -19,10 +22,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
-import cyclopts
 import pikepdf
-from dotenv import load_dotenv
-from watchfiles import Change, DefaultFilter, watch
+
+try:
+    import cyclopts
+    from dotenv import load_dotenv
+    from watchfiles import Change, DefaultFilter, watch
+except ImportError as e:
+    raise ImportError(
+        "The OCRmyPDF watcher needs extra packages. Install them with "
+        "`pip install ocrmypdf[watcher]`."
+    ) from e
 
 import ocrmypdf
 from ocrmypdf._watcher_security import (
@@ -35,12 +45,6 @@ from ocrmypdf._watcher_security import (
     is_safe_write_target,
     resolve_critical_paths,
 )
-
-# ``load_dotenv`` reads ``.env`` from the current working directory. The startup
-# check in ``main`` guarantees the data directories are disjoint from the code
-# zone (which includes the working directory), so ``.env`` remains trusted.
-load_dotenv()
-
 
 # pylint: disable=logging-format-interpolation
 app = cyclopts.App(name="ocrmypdf-watcher")
@@ -157,6 +161,7 @@ def apply_conflict_policy(path: Path, policy: ConflictPolicy) -> Path | None:
 def wait_for_file_ready(
     file_path: Path, poll_new_file_seconds: int, retries_loading_file: int
 ):
+    """Wait until a new file can be opened as a PDF; return False to skip it."""
     # This loop waits to make sure that the file is completely loaded on
     # disk before attempting to read. Docker sometimes will publish the
     # watchdog event before the file is actually fully on disk, causing
@@ -165,7 +170,7 @@ def wait_for_file_ready(
     tries = retries_loading_file + 1
     while tries:
         try:
-            with pikepdf.Pdf.open(file_path) as pdf:
+            with pikepdf.Pdf.open(file_path, conversion_mode='explicit') as pdf:
                 log.debug(f"{file_path} ready with {pdf.pages} pages")
                 return True
         except pikepdf.PasswordError as e:
@@ -203,6 +208,7 @@ def execute_ocrmypdf(
     output_structure: OutputStructure,
     on_conflict: ConflictPolicy,
 ):
+    """OCR one file from the input directory, then delete or archive it."""
     # Re-check right before use to shrink the TOCTOU window: reject symlinks and
     # non-regular files, and anything that resolves outside the watched tree.
     if not is_safe_regular_file(file_path, input_dir):
@@ -299,7 +305,7 @@ class PdfFilter(DefaultFilter):
         super().__init__()
         self._patterns = tuple(patterns)
 
-    def __call__(self, change: Change, path: str) -> bool:
+    def __call__(self, change: Change, path: str) -> bool:  # noqa: D102
         if change is not Change.added:
             return False
         if not super().__call__(change, path):
@@ -419,6 +425,7 @@ def main(
         ),
     ] = '*.pdf,*.PDF',
 ):
+    """Watch a directory for new PDFs and OCR them."""
     ocrmypdf.configure_logging(
         verbosity=(
             ocrmypdf.Verbosity.default
@@ -504,7 +511,7 @@ def main(
         log.error(str(e))
         sys.exit(e.exit_code)
 
-    settings = {
+    settings: dict[str, Any] = {
         'input_dir': input_dir,
         'archive_dir': archive_dir,
         'output_dir': output_dir,
@@ -536,5 +543,15 @@ def main(
         pass
 
 
-if __name__ == "__main__":
+def run() -> None:
+    """Run the watcher from the command line."""
+    # ``load_dotenv`` reads ``.env`` from the current working directory, and
+    # must run before cyclopts reads the environment. The startup check in
+    # ``main`` guarantees the data directories are disjoint from the code zone
+    # (which includes the working directory), so ``.env`` remains trusted.
+    load_dotenv()
     app()
+
+
+if __name__ == "__main__":
+    run()

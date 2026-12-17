@@ -23,7 +23,7 @@ SPDX-FileCopyrightText = "(C) 2025 James R. Barlow"
 SPDX-License-Identifier = "MPL-2.0"
 
 [[annotations]]
-path = [".github/ISSUE_TEMPLATE/**.yml"]
+path = [".github/ISSUE_TEMPLATE/**.yml", ".github/SECURITY.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "(C) 2025 James R. Barlow"
 SPDX-License-Identifier = "CC-BY-SA-4.0"

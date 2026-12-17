@@ -70,6 +70,8 @@ and may be passed as equivalent keywords.
 A few differences are that `verbose` and `quiet` are not available.
 Instead, output should be managed by configuring logging.
 
+(api-parent-process)=
+
 ### Parent process requirements
 
 The {func}`ocrmypdf.ocr` function runs OCRmyPDF similar to command line
