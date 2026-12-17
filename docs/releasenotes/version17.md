@@ -3,6 +3,18 @@
 
 # v17
 
+## v17.15.2
+
+**Fixes**
+
+- Source archives that GitHub generates for a release tag no longer change
+  checksum after the release. `.git_archival.txt` recorded the branches
+  pointing at the tagged commit, so the archive of an unchanged tag changed
+  when `main` moved on. The file served only Git-derived versioning, which
+  OCRmyPDF no longer uses, and has been removed. Archives of earlier tags
+  stay stable once no branch points at the tagged commit. Thanks to
+  @gringus for the diagnosis and @aixensosuke for the first patch (#1809).
+
 ## v17.15.1
 
 **Fixes**
