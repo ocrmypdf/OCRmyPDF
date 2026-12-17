@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 import shutil
+import textwrap
 
 import pytest
 
@@ -26,6 +27,7 @@ ENGLISH = (
     "with a progress report due by the end of June. Members asked that the final "
     "design include accessible entrances and improved lighting for the car park."
 )
+ENGLISH_LINES = textwrap.fill(ENGLISH, 40)
 
 # The text layer of a PDF whose ToUnicode map is broken
 BROKEN_TOUNICODE = (
@@ -49,7 +51,7 @@ def scorer():
 
 
 def test_english_prose_is_text(scorer):
-    assert scorer.evidence(ENGLISH).rule().verdict is Verdict.TEXT
+    assert scorer.evidence(ENGLISH_LINES).rule().verdict is Verdict.TEXT
 
 
 def test_broken_tounicode_page_is_not_text(scorer):
@@ -58,15 +60,16 @@ def test_broken_tounicode_page_is_not_text(scorer):
 
 
 def test_short_broken_fragment_is_only_uncertain(scorer):
-    # Tempering makes a fragment of a dozen tokens too little evidence to
-    # condemn on the fraction estimate; classify() still rules on it as a line.
+    # One line is one observation: too little to estimate a fraction of lines
+    # from, but classify() still rules on it as a line.
     ev = scorer.evidence(BROKEN_TOUNICODE)
     assert ev.rule().verdict is Verdict.UNCERTAIN
     assert ev.classify().verdict is Verdict.NOT_TEXT
 
 
 def test_substitution_cipher_is_not_text(scorer):
-    assert scorer.evidence(_cipher(ENGLISH)).rule().verdict is Verdict.NOT_TEXT
+    ev = scorer.evidence(_cipher(ENGLISH_LINES))
+    assert ev.rule().verdict is Verdict.NOT_TEXT
 
 
 def test_numeric_table_is_text(scorer):
@@ -83,9 +86,8 @@ def test_text_in_unloaded_language_is_not_condemned(scorer):
 
 
 def test_half_damaged_page_is_flagged(scorer):
-    # The cipher leaves numbers alone, so a little over half the tokens are
-    # genuine.
-    r = scorer.evidence(ENGLISH + ' ' + _cipher(ENGLISH)).rule(threshold=0.8)
+    page = ENGLISH_LINES + '\n' + _cipher(ENGLISH_LINES)
+    r = scorer.evidence(page).rule(threshold=0.8)
     assert 0.4 < r.mean < 0.75
     assert r.verdict is Verdict.NOT_TEXT
 
@@ -114,3 +116,13 @@ def test_word_signals_abstain_on_codes(scorer, code):
 def test_table_of_codes_is_text(scorer):
     rows = '\n'.join(f"NL{n} {n * 2.2:.1e} {n}" for n in (2, 4, 8, 16, 24, 32))
     assert scorer.evidence(rows).rule().verdict is Verdict.TEXT
+
+
+def test_text_is_scored_line_by_line(scorer):
+    ev = scorer.evidence("one two\nthree four five\n\n")
+    assert ev.lines == 2
+    assert ev.tokens == 5
+
+
+def test_tokens_are_one_line(scorer):
+    assert scorer.evidence([Token('alpha'), Token('beta')]).lines == 1

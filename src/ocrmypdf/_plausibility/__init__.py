@@ -11,6 +11,7 @@ to a whole document.
 from __future__ import annotations
 
 from ocrmypdf._plausibility._evidence import (
+    JEFFREYS,
     UNIFORM,
     BetaPrior,
     Classification,
@@ -20,6 +21,7 @@ from ocrmypdf._plausibility._evidence import (
 )
 
 __all__ = [
+    'JEFFREYS',
     'UNIFORM',
     'BetaPrior',
     'Classification',

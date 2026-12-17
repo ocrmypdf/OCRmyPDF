@@ -138,10 +138,14 @@ class Scorer:
         return llrs
 
     def evidence(self, source: str | Iterable[Token]) -> Evidence:
-        """Evidence from text, or from tokens with measurements."""
+        """Evidence from text, or from the measured tokens of one line.
+
+        Each line of text is one line of evidence.
+        """
         ev = self.empty()
-        for token in tokenize(source):
-            ev.add_token(self.token_llrs(token))
+        rows = source.splitlines() if isinstance(source, str) else [source]
+        for row in rows:
+            ev.add_line([self.token_llrs(token) for token in tokenize(row)])
         return ev
 
     def lines(self, text: str) -> list[Evidence]:

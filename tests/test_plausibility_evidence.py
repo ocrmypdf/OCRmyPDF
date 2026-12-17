@@ -151,7 +151,7 @@ class TestClassify:
 
     def test_no_evidence_follows_context(self):
         assert Evidence().classify().probability == pytest.approx(0.5)
-        page = _evidence(*[4.0] * 90 + [-4.0] * 10)
+        page = _page(90, 5, 4.0) + _page(10, 5, -4.0)
         assert Evidence().classify(context=page).probability == pytest.approx(
             0.9, abs=0.02
         )
@@ -180,30 +180,84 @@ def test_adding_tokens_invalidates_cached_context():
     assert line.classify(context=page).probability < before
 
 
-class TestTemper:
-    """Tokens in a document are correlated; tempering discounts each one."""
+def _page(lines, per_line, llr, signal='s'):
+    ev = Evidence()
+    for _ in range(lines):
+        ev.add_line([{signal: llr}] * per_line)
+    return ev
 
-    def test_default_is_half(self):
-        assert Evidence().temper == 0.5
 
-    def test_temper_widens_interval(self):
-        llrs = [3.0] * 30 + [-3.0] * 30
-        full = _evidence(*llrs)
-        full.temper = 1.0
-        half = _evidence(*llrs)
-        w_full = full.rule().high - full.rule().low
-        w_half = half.rule().high - half.rule().low
-        assert w_half > w_full
+class TestLines:
+    """Tokens of one line are correlated; each line is one observation."""
 
-    def test_temper_one_counts_each_token_once(self):
-        a = Evidence(temper=1.0)
-        b = Evidence(temper=0.5)
+    def test_longer_lines_do_not_narrow_interval(self):
+        short, long = _page(10, 20, 3.0), _page(10, 40, 3.0)
+        assert short.rule().low == pytest.approx(long.rule().low, abs=0.02)
+
+    def test_more_lines_narrow_interval(self):
+        few, many = _page(10, 20, 3.0), _page(40, 20, 3.0)
+        assert many.rule().low > few.rule().low
+
+    def test_half_garbage_lines_is_mixed(self):
+        page = _page(20, 10, 4.0) + _page(20, 10, -4.0)
+        r = page.rule()
+        assert r.verdict is Verdict.MIXED
+        assert r.mean == pytest.approx(0.5, abs=0.05)
+        assert r.lines == 40
+        assert r.tokens == 400
+
+    def test_stray_bad_token_does_not_make_line_garbage(self):
+        page = Evidence()
         for _ in range(20):
-            a.add_token({'s': 3.0})
-        for _ in range(40):
-            b.add_token({'s': 3.0})
-        assert a.rule().low == pytest.approx(b.rule().low)
+            page.add_line([{'s': 4.0}] * 9 + [{'s': -6.0}])
+        r = page.rule()
+        assert r.verdict is Verdict.TEXT
+        assert r.mean > 0.85
 
-    def test_merge_requires_same_temper(self):
+    def test_add_line_equals_merged_lines(self):
+        rows = [[{'s': 3.0}, {'s': -1.0}], [{'s': -4.0}] * 3, [{'s': 0.5}]]
+        together = Evidence()
+        for row in rows:
+            together.add_line(row)
+        merged = Evidence()
+        for row in rows:
+            one = Evidence()
+            one.add_line(row)
+            merged = merged + one
+        assert merged.rule() == together.rule()
+        assert merged.lines == 3
+
+    def test_add_token_is_a_one_token_line(self):
+        a, b = Evidence(), Evidence()
+        a.add_token({'s': 2.0})
+        b.add_line([{'s': 2.0}])
+        assert a.rule() == b.rule()
+        assert a.lines == 1
+
+    def test_per_signal_ruling_is_by_line(self):
+        page = _page(10, 30, 3.0, signal='a')
+        r = page.rule(signal='a')
+        assert r.lines == 10
+        assert r.tokens == 300
+
+    def test_merge_requires_same_purity(self):
         with pytest.raises(ValueError):
-            Evidence(temper=1.0) + Evidence(temper=0.5)
+            Evidence(purity=0.9) + Evidence(purity=0.8)
+
+
+class TestDefaultPrior:
+    """Pages tend to be all text or all not; the default prior says so."""
+
+    def test_default_prior_is_jeffreys(self):
+        assert Evidence.rule.__kwdefaults__['prior'] == BetaPrior(0.5, 0.5)
+
+    def test_few_clean_lines_are_text(self):
+        assert _page(3, 5, 4.0).rule().verdict is Verdict.TEXT
+
+    def test_few_garbage_lines_are_not_text(self):
+        assert _page(3, 5, -4.0).rule().verdict is Verdict.NOT_TEXT
+
+    def test_as_prior_agrees_with_rule(self):
+        page = _page(6, 5, 4.0) + _page(2, 5, -4.0)
+        prior = page.as_prior(strength=10)
+        assert prior.alpha / 10 == pytest.approx(page.rule().mean, abs=1e-6)

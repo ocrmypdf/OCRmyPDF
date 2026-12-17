@@ -98,12 +98,10 @@ def main():
             damage_flags[doc.kind, thr].append(flagged)
 
         if doc.kind == 'half':
+            # A line is genuine unless the damage altered one of its tokens
             altered = harness.changed_tokens(doc.original, doc.lines)
-            n_true = n_all = 0
-            for flags, label in zip(altered, doc.line_labels, strict=True):
-                n_all += len(flags)
-                n_true += len(flags) if label else flags.count(False)
-            true_theta = n_true / n_all
+            genuine = [not any(flags) for flags in altered if flags]
+            true_theta = sum(genuine) / len(genuine)
             theta_err.append(abs(r.mean - true_theta))
             theta_cover.append(r.low <= true_theta <= r.high)
             for ev, label in zip(lines, doc.line_labels, strict=True):
@@ -153,7 +151,7 @@ def main():
         cells = ' '.join(f"{sum(f) / len(f):6.0%}" for f in rates)
         print(f"  {kind:16} {cells}   n={len(rates[0])}")
 
-    print("\n== half-damaged documents: fraction of genuine tokens")
+    print("\n== half-damaged documents: fraction of genuine lines")
     print(
         f"  mean abs error {sum(theta_err) / len(theta_err):.3f}; "
         f"90% interval covers truth {sum(theta_cover) / len(theta_cover):.0%}"
