@@ -407,6 +407,93 @@ class TestFpdf2RendererWithHocr:
         assert output_path.exists()
         assert output_path.stat().st_size > 0
 
+    @pytest.mark.parametrize(
+        'content',
+        [
+            pytest.param(
+                """<span class='ocr_line' title='bbox 100 100 300 150'>
+                    <span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                    <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>
+                </span>""",
+                id='lines-without-paragraph',
+            ),
+            pytest.param(
+                """<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>""",
+                id='words-only',
+            ),
+        ],
+    )
+    def test_render_hocr_without_paragraphs(
+        self, content, multi_font_manager, tmp_path
+    ):
+        """Text is rendered when the hOCR has no ocr_par elements.
+
+        Not every OCR engine groups lines into paragraphs, and some output has
+        words with no lines at all.
+        """
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "no_paragraphs.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            f"{content}</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "no_paragraphs.pdf"
+        renderer.render(output_path)
+
+        assert extract_text(str(output_path)).strip() == 'Hello World'
+
+    def test_render_hocr_words_only_on_two_rows(self, multi_font_manager, tmp_path):
+        """Words with no lines are grouped into one line per row.
+
+        Each row is drawn as one text object, so its words share one font size
+        and baseline instead of each word being sized on its own.
+        """
+        import pikepdf
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "words_only.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            "<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>"
+            "<span class='ocrx_word' title='bbox 210 104 300 152'>World</span>"
+            "<span class='ocrx_word' title='bbox 100 300 200 350'>Second</span>"
+            "<span class='ocrx_word' title='bbox 210 300 300 350'>row</span>"
+            "</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "words_only.pdf"
+        renderer.render(output_path)
+
+        lines = extract_text(str(output_path)).split('\n')
+        assert [ln.strip() for ln in lines if ln.strip()] == [
+            'Hello World',
+            'Second row',
+        ]
+
+        with pikepdf.open(output_path) as pdf:
+            ops = pikepdf.parse_content_stream(pdf.pages[0])
+            text_objects = [op for _, op in ops if str(op) == 'BT']
+        assert len(text_objects) == 2
+
 
 class TestWordSegmentation:
     """Test that rendered PDFs have proper word segmentation for pdfminer.six."""
