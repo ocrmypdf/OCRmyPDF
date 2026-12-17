@@ -16,6 +16,9 @@ import pytest
 
 watchfiles = pytest.importorskip('watchfiles')
 
+# The deprecated script kept at its old path for deployments that run it by name.
+LEGACY_WATCHER = Path(__file__).parent.parent / 'misc' / 'watcher.py'
+
 # Printed by the watcher immediately before it enters the watch loop.
 WATCHING_MESSAGE = 'for new PDFs'
 
@@ -641,3 +644,19 @@ def test_import_does_not_load_dotenv(tmp_path):
         check=True,
     )
     assert result.stdout.strip() == 'None'
+
+
+def test_legacy_script_warns_and_runs(tmp_path):
+    # misc/watcher.py still works for deployments that invoke it by name, but
+    # says it is deprecated.
+    result = subprocess.run(
+        [sys.executable, str(LEGACY_WATCHER), '--help'],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'deprecated' in result.stderr
+    assert 'python -m ocrmypdf.watcher' in result.stderr
+    assert 'OCR_INPUT_DIRECTORY' in result.stdout
