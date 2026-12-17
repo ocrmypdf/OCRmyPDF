@@ -12,16 +12,23 @@ the scan and, when something went wrong, the same damage. So the unit of
 observation is the line. The quantity being estimated is theta, the fraction of
 lines that are text. Each line is text with probability theta; within a text
 line each token is genuine with probability ``purity``, and within a non-text
-line each token is genuine with probability ``1 - purity``. That reduces a
-line's tokens to one log-likelihood ratio ``lam`` for the line as a whole, and
-the line's likelihood, relative to the not-text hypothesis, is
+line with probability ``1 - purity``. That reduces a line's tokens to one
+log-likelihood ratio ``lam`` for the line as a whole, and the line's
+likelihood, relative to the not-text hypothesis, is
 ``theta * exp(lam) + (1 - theta)``. The posterior over theta is evaluated on a
 fixed grid, which gives a mean and an equal-tailed credible interval without
-any distributional shortcut.
+any distributional shortcut. Line log-likelihood ratios are quantized into
+bins, so the evidence is a histogram; histograms add, so a line, a page and a
+document are the same object holding more data, and merging is exact.
 
-Line log-likelihood ratios are quantized into bins, so an accumulator is a set
-of histograms. Histograms add, so a line, a page and a document are the same
-object holding more data, and merging is exact.
+Word accuracy, phi, is estimated separately, with theta as a nuisance
+parameter. Within a text line each token is genuine with probability phi and
+otherwise misread; a misread can carry its own likelihood ratio, since it
+looks nearly like a word, not like garbage. The joint posterior over phi and
+theta is evaluated on a grid: for each phi, a histogram of the lines'
+log-likelihood ratios, except that lines decisive at that phi are only counted
+and summed. Whether lines are text is not judged with this model, so that
+"text riddled with misreads" is never an excuse for garbage.
 """
 
 from __future__ import annotations
@@ -38,6 +45,14 @@ _COMBINED_CLAMP = 12.0  # nor all signals together, for one token
 _LINE_CLAMP = 40.0  # nor one line, however long
 _GRID_SIZE = 400
 DEFAULT_PURITY = 0.9
+_ACC_SIZE = 48  # points on the word accuracy grid
+_ACC_WORST = 0.5  # below this, a line is not text with misreads
+_ACC_BEST_ERROR = 0.005
+# A line this decisive, at a given accuracy, needs no histogram there: its
+# likelihood separates into log(theta) or log(1 - theta) plus a constant, to
+# within 1e-2 nats even at the edge of the theta grid.
+_DECIDED = 12.0
+_FINE = 1024  # quantization of decided lines' sums, per nat
 
 
 class Verdict(Enum):
@@ -124,6 +139,23 @@ def _log_lik_for_bin(b: int) -> list[float]:
     return cached
 
 
+# A coarser theta grid for the joint posterior with word accuracy, in which
+# theta is a nuisance parameter
+_COARSE_SIZE = 100
+_CGRID = [(j + 0.5) / _COARSE_SIZE for j in range(_COARSE_SIZE)]
+_LOG_CGRID = [math.log(t) for t in _CGRID]
+_LOG_CGRID_C = [math.log(1.0 - t) for t in _CGRID]
+_COARSE_CACHE: dict[int, list[float]] = {}
+
+
+def _coarse_log_lik_for_bin(b: int) -> list[float]:
+    cached = _COARSE_CACHE.get(b)
+    if cached is None:
+        llr = b * _BIN
+        cached = _COARSE_CACHE[b] = [_log_mix(llr, t) for t in _CGRID]
+    return cached
+
+
 def _posterior(hist: Counter[int], prior: BetaPrior) -> list[float]:
     """Normalized posterior weights on the grid, from a histogram of line bins."""
     logp = [
@@ -153,6 +185,122 @@ def _quantile(weights: list[float], q: float) -> float:
     return 1.0
 
 
+# Word accuracy grid: error rates evenly spaced in log from 50% to 0.5%, since
+# the difference between 99% and 98% accuracy matters as much as between 60%
+# and 80%. The prior is uniform in the log of the error rate, so every point
+# has equal weight: a text line is not presumed to be riddled with misreads,
+# which would explain garbage as well as garbage does.
+_ACC_GRID = [
+    1.0 - _ACC_WORST * (_ACC_BEST_ERROR / _ACC_WORST) ** (k / (_ACC_SIZE - 1))
+    for k in range(_ACC_SIZE)
+]
+_ACC_EDGES = (
+    [_ACC_WORST]
+    + [(a + b) / 2 for a, b in zip(_ACC_GRID, _ACC_GRID[1:], strict=False)]
+    + [1.0]
+)
+
+
+def _cell_quantile(weights: list[float], edges: list[float], q: float) -> float:
+    """Quantile of a posterior on grid cells, interpolating within the cell."""
+    acc = 0.0
+    for j, w in enumerate(weights):
+        if acc + w >= q:
+            frac = (q - acc) / w if w > 0 else 0.0
+            return edges[j] + frac * (edges[j + 1] - edges[j])
+        acc += w
+    return edges[-1]
+
+
+def _log_mix(llr: float, p: float) -> float:
+    """Log of ``p * exp(llr) + (1 - p)``, computed stably."""
+    if llr >= 0:
+        return llr + math.log(p + (1.0 - p) * math.exp(-llr))
+    return math.log(p * math.exp(llr) + (1.0 - p))
+
+
+def _logaddexp(x: float, y: float) -> float:
+    hi, lo = (x, y) if x >= y else (y, x)
+    return hi + math.log1p(math.exp(lo - hi))
+
+
+_ACC_TERMS_CACHE: dict[tuple[int, int | None, float], list[float]] = {}
+
+
+def _acc_terms(b: int, m: int | None, purity: float) -> list[float]:
+    """A token's contribution to its line's log odds, for each accuracy.
+
+    ``b`` is the token's quantized log-likelihood ratio, genuine against
+    garbage; ``m``, genuine against misread, or None to take a misread for
+    garbage. In a text line a token is genuine with probability phi, and
+    otherwise misread; in a non-text line, genuine with probability
+    ``1 - purity``, and otherwise garbage. Relative to garbage, a misread's
+    likelihood ratio is ``exp(g - m)``.
+    """
+    key = (b, m, purity)
+    cached = _ACC_TERMS_CACHE.get(key)
+    if cached is None:
+        g = b * _BIN
+        misread = 0.0 if m is None else g - m * _BIN
+        not_text = _log_mix(g, 1.0 - purity)
+        cached = _ACC_TERMS_CACHE[key] = [
+            _logaddexp(math.log(phi) + g, math.log1p(-phi) + misread) - not_text
+            for phi in _ACC_GRID
+        ]
+    return cached
+
+
+def _joint(
+    slices: list[Counter[int]],
+    text_lines: list[int],
+    text_lam: list[int],
+    garbage_lines: list[int],
+    prior: BetaPrior,
+    acc_prior: list[float] | None = None,
+) -> list[list[float]]:
+    """Normalized joint posterior weights: one row of theta per accuracy.
+
+    At each accuracy, ``slices`` hold the undecided lines; decided text lines
+    contribute ``log(theta)`` each plus their summed log odds, ``text_lam``,
+    in units of 1/_FINE nats; decided garbage lines contribute
+    ``log(1 - theta)`` each. ``acc_prior`` is the prior weight of each
+    accuracy, by default equal.
+    """
+    rows = []
+    for k, hist in enumerate(slices):
+        a = prior.alpha - 1.0 + text_lines[k]
+        b = prior.beta - 1.0 + garbage_lines[k]
+        shift = text_lam[k] / _FINE
+        if acc_prior is not None:
+            shift += math.log(max(acc_prior[k], 1e-300))
+        logp = [
+            a * lg + b * lgc + shift
+            for lg, lgc in zip(_LOG_CGRID, _LOG_CGRID_C, strict=True)
+        ]
+        for bin_, count in hist.items():
+            if bin_ == 0 or count == 0:
+                continue
+            ll = _coarse_log_lik_for_bin(bin_)
+            logp = [v + count * x for v, x in zip(logp, ll, strict=True)]
+        rows.append(logp)
+    peak = max(max(row) for row in rows)
+    w = [[math.exp(v - peak) for v in row] for row in rows]
+    total = sum(sum(row) for row in w)
+    return [[x / total for x in row] for row in w]
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """A posterior mean with an equal-tailed credible interval."""
+
+    mean: float
+    low: float
+    high: float
+
+    def __str__(self) -> str:
+        return f"{self.mean:.3f} [{self.low:.3f}, {self.high:.3f}]"
+
+
 @dataclass(frozen=True)
 class Classification:
     """A ruling on a unit, such as a line, that is all text or all not."""
@@ -177,6 +325,57 @@ def _unit_log_odds(llr: float, purity: float) -> float:
     return math.log(purity * r + 1.0 - purity) - math.log((1.0 - purity) * r + purity)
 
 
+class _Grid:
+    """Line evidence at each point of the word accuracy grid, for one model."""
+
+    def __init__(self) -> None:
+        # Undecided lines: a histogram for each point of the accuracy grid
+        self.hists: list[Counter[int]] = [Counter() for _ in _ACC_GRID]
+        # Lines decided at each point of the accuracy grid
+        self.text_lines = [0] * _ACC_SIZE
+        self.text_lam = [0] * _ACC_SIZE
+        self.garbage_lines = [0] * _ACC_SIZE
+        self._cache: dict[BetaPrior, list[list[float]]] = {}
+
+    def add(self, acc: list[float]) -> None:
+        for k, lam in enumerate(acc):
+            if lam >= _DECIDED:
+                self.text_lines[k] += 1
+                self.text_lam[k] += round(lam * _FINE)
+            elif lam <= -_DECIDED:
+                self.garbage_lines[k] += 1
+            else:
+                self.hists[k][_quantize(lam)] += 1
+        self._cache.clear()
+
+    def __add__(self, other: _Grid) -> _Grid:
+        out = _Grid()
+        out.hists = [a + b for a, b in zip(self.hists, other.hists, strict=True)]
+        for name in ('text_lines', 'text_lam', 'garbage_lines'):
+            mine, theirs = getattr(self, name), getattr(other, name)
+            setattr(out, name, [a + b for a, b in zip(mine, theirs, strict=True)])
+        return out
+
+    def joint(
+        self, prior: BetaPrior, acc_prior: list[float] | None = None
+    ) -> list[list[float]]:
+        if acc_prior is not None:
+            return _joint(
+                self.hists,
+                self.text_lines,
+                self.text_lam,
+                self.garbage_lines,
+                prior,
+                acc_prior,
+            )
+        cached = self._cache.get(prior)
+        if cached is None:
+            cached = self._cache[prior] = _joint(
+                self.hists, self.text_lines, self.text_lam, self.garbage_lines, prior
+            )
+        return cached
+
+
 class Evidence:
     """Accumulates per-token, per-signal evidence, line by line, and rules on it.
 
@@ -197,19 +396,43 @@ class Evidence:
         self.weights: dict[str, float] = dict(weights or {})
         self.purity = purity
         self._token_hist: Counter[int] = Counter()  # combined, per token
-        self._line_hist: Counter[int] = Counter()  # combined, per line
+        # Combined, per line. Whether lines are text is judged at a fixed
+        # purity; word accuracy, jointly with the fraction of text lines.
+        self._line_hist: Counter[int] = Counter()
+        self._read = _Grid()
         self._signal_lines: dict[str, Counter[int]] = {}
         self._signal_tokens: Counter[str] = Counter()
         self.tokens = 0
         self.lines = 0
-        self._mean: float | None = None  # cached combined posterior mean
 
-    def add_line(self, tokens: Iterable[Mapping[str, float]]) -> None:
-        """Add one line: for each token, signal name to log-likelihood ratio."""
+    def add_line(
+        self,
+        tokens: Iterable[Mapping[str, float]],
+        misread: Iterable[float] | None = None,
+    ) -> None:
+        """Add one line.
+
+        Args:
+            tokens: For each token, signal name to log-likelihood ratio of
+                genuine text against garbage.
+            misread: For each token, the combined log-likelihood ratio of a
+                genuine word against a misread one. Without it, a misread is
+                taken to look like garbage, and word accuracy is overstated
+                when misreads look nearly like words.
+        """
+        tokens = list(tokens)
+        ms: list[int | None]
+        if misread is None:
+            ms = [None] * len(tokens)
+        else:
+            ms = [_quantize(_clamp(x, _COMBINED_CLAMP)) for x in misread]
+            if len(ms) != len(tokens):
+                raise ValueError("need one misread ratio per token")
         line = 0.0
+        read = [0.0] * _ACC_SIZE
         per_signal: dict[str, float] = {}
         n = 0
-        for llrs in tokens:
+        for llrs, m in zip(tokens, ms, strict=True):
             combined = 0.0
             for signal, llr in llrs.items():
                 llr = _clamp(llr, _SIGNAL_CLAMP)
@@ -221,17 +444,19 @@ class Evidence:
             b = _quantize(_clamp(combined, _COMBINED_CLAMP))
             self._token_hist[b] += 1
             line += _unit_log_odds(b * _BIN, self.purity)
+            terms = _acc_terms(b, m, self.purity)
+            read = [a + t for a, t in zip(read, terms, strict=True)]
             n += 1
         if n == 0:
             return
         self._line_hist[_quantize(_clamp(line, _LINE_CLAMP))] += 1
+        self._read.add(read)
         for signal, lam in per_signal.items():
             self._signal_lines.setdefault(signal, Counter())[
                 _quantize(_clamp(lam, _LINE_CLAMP))
             ] += 1
         self.tokens += n
         self.lines += 1
-        self._mean = None
 
     def add_token(self, llrs: Mapping[str, float]) -> None:
         """Add one token as a line of its own."""
@@ -245,6 +470,7 @@ class Evidence:
         out = Evidence(self.weights, self.purity)
         out._token_hist = self._token_hist + other._token_hist
         out._line_hist = self._line_hist + other._line_hist
+        out._read = self._read + other._read
         for src in (self._signal_lines, other._signal_lines):
             for signal, hist in src.items():
                 out._signal_lines.setdefault(signal, Counter()).update(hist)
@@ -257,16 +483,13 @@ class Evidence:
         """Names of the signals that have contributed evidence."""
         return sorted(self._signal_lines)
 
-    def _hist(self, signal: str | None) -> Counter[int]:
-        if signal is None:
-            return self._line_hist
-        return self._signal_lines.get(signal, Counter())
-
     def posterior(
         self, signal: str | None = None, prior: BetaPrior = JEFFREYS
     ) -> list[float]:
         """Normalized posterior weights over the grid of theta values."""
-        return _posterior(self._hist(signal), prior)
+        if signal is None:
+            return _posterior(self._line_hist, prior)
+        return _posterior(self._signal_lines.get(signal, Counter()), prior)
 
     def rule(
         self,
@@ -287,8 +510,7 @@ class Evidence:
             mixed_width: An interval straddling the threshold that is no wider
                 than this is MIXED rather than UNCERTAIN.
         """
-        hist = self._hist(signal)
-        weights = _posterior(hist, prior)
+        weights = self.posterior(signal, prior)
         mean = sum(w * t for w, t in zip(weights, _GRID, strict=True))
         tail = (1.0 - credibility) / 2.0
         low = _quantile(weights, tail)
@@ -301,14 +523,46 @@ class Evidence:
             verdict = Verdict.MIXED
         else:
             verdict = Verdict.UNCERTAIN
-        tokens = self.tokens if signal is None else self._signal_tokens[signal]
-        return Ruling(verdict, mean, low, high, tokens, sum(hist.values()))
+        if signal is None:
+            tokens, lines = self.tokens, self.lines
+        else:
+            tokens = self._signal_tokens[signal]
+            lines = sum(self._signal_lines.get(signal, Counter()).values())
+        return Ruling(verdict, mean, low, high, tokens, lines)
 
     def mean(self) -> float:
         """Posterior mean fraction of text lines, all signals combined."""
-        if self._mean is None:
-            self._mean = self.rule().mean
-        return self._mean
+        return self.rule().mean
+
+    def accuracy(
+        self,
+        *,
+        prior: BetaPrior = JEFFREYS,
+        context: Evidence | None = None,
+        credibility: float = 0.9,
+    ) -> Estimate:
+        """Word accuracy: the share of genuine words within text lines.
+
+        Garbage lines, such as OCR of a picture, lower the fraction of text
+        lines but not this; misread words within text lines lower this.
+
+        Args:
+            prior: Prior on the fraction of text lines.
+            context: Evidence from the surroundings; its posterior word
+                accuracy is the prior here.
+            credibility: Mass of the equal-tailed credible interval.
+        """
+        acc_prior = None
+        if context is not None:
+            acc_prior = [sum(row) for row in context._read.joint(JEFFREYS)]
+        weights = [sum(row) for row in self._read.joint(prior, acc_prior)]
+        mean = sum(w * phi for w, phi in zip(weights, _ACC_GRID, strict=True))
+        tail = (1.0 - credibility) / 2.0
+        return Estimate(
+            mean,
+            _cell_quantile(weights, _ACC_EDGES, tail),
+            _cell_quantile(weights, _ACC_EDGES, 1.0 - tail),
+        )
 
     def classify(
         self,
@@ -352,6 +606,5 @@ class Evidence:
         small piece in the light of its context (the page): a low strength
         lets strong local evidence win, a high one leans on context.
         """
-        weights = _posterior(self._hist(signal), JEFFREYS)
-        mean = sum(w * t for w, t in zip(weights, _GRID, strict=True))
+        mean = self.rule(signal).mean
         return BetaPrior(strength * mean, strength * (1.0 - mean))

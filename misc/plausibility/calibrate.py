@@ -23,11 +23,37 @@ from ocrmypdf._plausibility._scorer import (  # noqa: E402
     BIN_SPECS,
     CALIBRATION_PATH,
     LINE_CLASSES,
+    MISREAD_CALIBRATION_PATH,
     line_tokens,
 )
 from ocrmypdf._plausibility._signals import tokenize  # noqa: E402
 
 CAP = 3000  # tokens per (kind, locale), so no one source dominates
+
+
+def fit_misread():
+    """Genuine words against OCR misreads of them, in otherwise genuine text."""
+    genuine, misread = [], []
+    for doc in harness.misread_docs('train', per_locale=40):
+        scorer = harness.scorer_for(doc.langs, calibration=None)
+        altered = harness.changed_tokens(doc.original, doc.lines)
+        for line, flags in zip(doc.lines, altered, strict=True):
+            for t, changed in zip(tokenize(line), flags, strict=True):
+                (misread if changed else genuine).append(scorer.raw_scores(t))
+    rng = random.Random(1)
+    rng.shuffle(genuine)
+    genuine = genuine[: 4 * len(misread)]
+    print(f"misread calibration: genuine {len(genuine)} misread {len(misread)}")
+    cal = Calibration.fit(genuine, misread, BIN_SPECS)
+    cal.save(MISREAD_CALIBRATION_PATH)
+    print("weights", {k: round(v, 3) for k, v in cal.weights.items()})
+    for name, table in cal.tables.items():
+        spec = table.spec
+        pts = [spec.lo + i * spec.width for i in range(spec.count)]
+        print(
+            name,
+            ' '.join(f"{x:g}:{v:+.1f}" for x, v in zip(pts, table.llr, strict=True)),
+        )
 
 
 def main():
@@ -71,6 +97,7 @@ def main():
             name,
             ' '.join(f"{x:g}:{v:+.1f}" for x, v in zip(pts, table.llr, strict=True)),
         )
+    fit_misread()
 
 
 if __name__ == '__main__':

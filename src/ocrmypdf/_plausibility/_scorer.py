@@ -41,6 +41,7 @@ BIN_SPECS: dict[str, BinSpec] = {
 }
 
 CALIBRATION_PATH = Path(__file__).with_name('calibration.json')
+MISREAD_CALIBRATION_PATH = Path(__file__).with_name('calibration_misread.json')
 
 DEFAULT_WEIGHTS: dict[str, float] = {
     'hygiene': 1.0,
@@ -67,6 +68,10 @@ class Scorer:
         calibration: Maps raw signal scores to log-likelihood ratios. By
             default the packaged calibration, if there is one; None uses the
             raw scores as they are.
+        misread_calibration: Maps raw signal scores to log-likelihood ratios
+            of a genuine word against a misread one, for estimating word
+            accuracy. By default the packaged one, if there is one; None
+            takes misreads for garbage.
     """
 
     def __init__(
@@ -76,6 +81,7 @@ class Scorer:
         models: Sequence[tuple[NgramModel, Lexicon]] | None = None,
         weights: Mapping[str, float] | None = None,
         calibration: Calibration | None | str = 'default',
+        misread_calibration: Calibration | None | str = 'default',
     ):
         if models is None:
             models = [load_language(lang) for lang in languages]
@@ -88,6 +94,14 @@ class Scorer:
             )
         assert not isinstance(calibration, str)
         self.calibration = calibration
+        if misread_calibration == 'default':
+            misread_calibration = (
+                Calibration.load(MISREAD_CALIBRATION_PATH)
+                if MISREAD_CALIBRATION_PATH.exists() and calibration is not None
+                else None
+            )
+        assert not isinstance(misread_calibration, str)
+        self.misread_calibration = misread_calibration
         if weights is None:
             weights = calibration.weights if calibration else DEFAULT_WEIGHTS
         self.weights = dict(weights)
@@ -123,6 +137,21 @@ class Scorer:
         raw = self.raw_scores(token)
         return self.calibration.apply(raw) if self.calibration else raw
 
+    def _misread_llr(self, token: Token, raw: Mapping[str, float]) -> float:
+        """Combined log-likelihood ratio of a genuine word against a misread.
+
+        Only words are judged; a number or symbol says nothing either way.
+        Nor does a run of CJK, where one misread character among many barely
+        changes how plausible the run looks.
+        """
+        assert self.misread_calibration is not None
+        if sum(1 for c in token.text if c.isalpha()) < 2:
+            return 0.0
+        if any(script_of(c) == 'CJK' for c in token.text):
+            return 0.0
+        cal = self.misread_calibration
+        return sum(cal.weights.get(s, 1.0) * v for s, v in cal.apply(raw).items())
+
     def raw_scores(self, token: Token) -> dict[str, float]:
         """Each signal's uncalibrated score for one token."""
         llrs = {'hygiene': hygiene(token), 'shape': shape(token)}
@@ -145,7 +174,15 @@ class Scorer:
         ev = self.empty()
         rows = source.splitlines() if isinstance(source, str) else [source]
         for row in rows:
-            ev.add_line([self.token_llrs(token) for token in tokenize(row)])
+            tokens = list(tokenize(row))
+            raws = [self.raw_scores(token) for token in tokens]
+            llrs = [self.calibration.apply(r) if self.calibration else r for r in raws]
+            misread = (
+                [self._misread_llr(t, r) for t, r in zip(tokens, raws, strict=True)]
+                if self.misread_calibration
+                else None
+            )
+            ev.add_line(llrs, misread=misread)
         return ev
 
     def lines(self, text: str) -> list[Evidence]:

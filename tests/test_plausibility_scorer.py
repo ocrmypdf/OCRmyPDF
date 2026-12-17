@@ -126,3 +126,24 @@ def test_text_is_scored_line_by_line(scorer):
 
 def test_tokens_are_one_line(scorer):
     assert scorer.evidence([Token('alpha'), Token('beta')]).lines == 1
+
+
+def _misread(text, every=3):
+    swaps = str.maketrans({'l': '1', 'e': 'c', 'h': 'b', 'o': '0', 'n': 'u'})
+    out = []
+    for line in text.splitlines():
+        words = line.split(' ')
+        out.append(
+            ' '.join(
+                w.translate(swaps) if i % every == 0 else w for i, w in enumerate(words)
+            )
+        )
+    return '\n'.join(out)
+
+
+def test_misreads_lower_word_accuracy(scorer):
+    page = '\n'.join([ENGLISH_LINES] * 3)
+    clean = scorer.evidence(page)
+    misread = scorer.evidence(_misread(page))
+    assert clean.accuracy().mean - misread.accuracy().mean > 0.1
+    assert misread.rule().verdict is Verdict.TEXT

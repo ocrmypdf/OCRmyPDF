@@ -19,6 +19,7 @@ import hashlib
 import random
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -203,6 +204,70 @@ def private_use(lines, rng):
 def mojibake(lines, rng):
     """UTF-8 decoded as Windows-1252."""
     return [line.encode('utf-8').decode('cp1252', errors='replace') for line in lines]
+
+
+# Characters OCR confuses, both ways round
+CONFUSIONS = [
+    ('l', '1'),
+    ('I', 'l'),
+    ('rn', 'm'),
+    ('m', 'rn'),
+    ('e', 'c'),
+    ('c', 'e'),
+    ('h', 'b'),
+    ('o', '0'),
+    ('O', '0'),
+    ('i', 'l'),
+    ('a', 'o'),
+    ('u', 'n'),
+    ('n', 'u'),
+    ('S', '5'),
+    ('B', '8'),
+    ('cl', 'd'),
+    ('d', 'cl'),
+    ('f', 't'),
+    ('t', 'f'),
+    ('v', 'y'),
+    ('é', 'e'),
+    ('ü', 'u'),
+]
+
+
+def _misread_word(word: str, rng: random.Random, alphabet: list[str]) -> str:
+    options = [(a, b) for a, b in CONFUSIONS if a in word]
+    if options:
+        a, b = rng.choice(options)
+        i = rng.choice([i for i in range(len(word)) if word.startswith(a, i)])
+        return word[:i] + b + word[i + len(a) :]
+    letters = [i for i, c in enumerate(word) if c.isalpha()]
+    if not letters:
+        return word
+    i = rng.choice(letters)
+    # Another letter of the document's own script, as OCR would misread it
+    script = unicodedata.name(word[i], '').split(' ')[0]
+    same = [c for c in alphabet if unicodedata.name(c, '').startswith(script)]
+    return word[:i] + rng.choice(same or alphabet) + word[i + 1 :]
+
+
+def misread(lines: list[str], rng: random.Random, rate: float) -> list[str]:
+    """OCR misreads, which leave every line text.
+
+    Each word with letters, at the given rate, gets one confusable character
+    substituted.
+    """
+    alphabet = _letters(lines) or ['x']
+    out = []
+    for line in lines:
+        words = line.split(' ')
+        out.append(
+            ' '.join(
+                _misread_word(w, rng, alphabet)
+                if any(c.isalpha() for c in w) and rng.random() < rate
+                else w
+                for w in words
+            )
+        )
+    return out
 
 
 DAMAGES: dict[str, Damage] = {

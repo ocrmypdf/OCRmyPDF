@@ -56,13 +56,16 @@ def main():
                 for line, ev in zip(text.splitlines(), lines, strict=False)
                 if ev.classify(context=page).verdict.value == 'not_text'
             ]
-            rows.append((n, page.rule(), len(lines), bad, text))
+            rows.append((n, page.rule(), page.accuracy(), len(lines), bad, text))
         if not rows:
             continue
-        print(f"{path.name}: {doc.rule()}")
-        for n, r, nlines, bad, text in rows:
+        print(f"{path.name}: {doc.rule()}  word accuracy {doc.accuracy()}")
+        for n, r, acc, nlines, bad, text in rows:
             mark = '' if r.verdict.value == 'text' and r.low > 0.8 else '  <--'
-            print(f"  p{n:<3} {r}  lines={nlines} bad_lines={len(bad)}{mark}")
+            print(
+                f"  p{n:<3} {r}  accuracy {acc}  "
+                f"lines={nlines} bad_lines={len(bad)}{mark}"
+            )
             if args.verbose and mark:
                 print('      ' + ' '.join(text.split())[:160])
 

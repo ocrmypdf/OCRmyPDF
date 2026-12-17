@@ -86,6 +86,34 @@ def text_docs(split: str, per_locale: int, seed: int = 0) -> Iterator[Doc]:
         yield Doc('numbers', 'num', ('eng',), lines, [1] * len(lines))
 
 
+MISREAD_RATES = (0.0, 0.02, 0.05, 0.1, 0.2, 0.3)
+
+
+def misread_docs(split: str, per_locale: int, seed: int = 0) -> Iterator[Doc]:
+    """Genuine documents with OCR misreads at known rates; every line is text.
+
+    Kept apart from :func:`text_docs`, which calibration uses, because their
+    tokens are a mix of genuine and not.
+    """
+    rng = random.Random(f'misread{split}{seed}')
+    for locale, lang in corpus.LOCALES.items():
+        docs = corpus.documents(locale, split)
+        rng.shuffle(docs)
+        for i, lines in enumerate(docs[:per_locale]):
+            rate = MISREAD_RATES[i % len(MISREAD_RATES)]
+            damaged = corpus.misread(lines, rng, rate)
+            yield Doc(
+                'misread', locale, (lang,), damaged, [1] * len(lines), original=lines
+            )
+
+
+def word_accuracy(doc: Doc) -> float:
+    """The true share of unaltered tokens."""
+    assert doc.original is not None and doc.lines is not None
+    flags = [f for line in changed_tokens(doc.original, doc.lines) for f in line]
+    return 1.0 - sum(flags) / max(1, len(flags))
+
+
 def ocr_docs(split: str) -> Iterator[Doc]:
     jobs = corpus.build_ocr(OCR_DIR, split, pages_per_lang=6)
     for job, page in corpus.iter_ocr_pages(jobs):

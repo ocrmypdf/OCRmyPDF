@@ -63,6 +63,7 @@ def main():
     line_stats = Counter()
     damage_flags: dict[tuple[str, float], list[bool]] = defaultdict(list)
     theta_err, theta_cover = [], []
+    acc_by_kind: dict[str, list[float]] = defaultdict(list)
     n_tokens = 0
     t0 = time.perf_counter()
     for doc in docs:
@@ -72,6 +73,8 @@ def main():
         n_tokens += page.tokens
         r = page.rule()
         verdicts[doc.kind][r.verdict] += 1
+        if doc.kind in ('text', 'ocr_text', 'half', 'numbers', 'text_wrong_lang'):
+            acc_by_kind[doc.kind].append(page.accuracy().mean)
         by_locale[doc.kind, doc.locale][r.verdict] += 1
 
         if doc.kind in ('text', 'ocr_text', 'ocr_photo') or doc.label == 0:
@@ -122,6 +125,25 @@ def main():
                 line_stats[doc.kind, 'lines'] += 1
     elapsed = time.perf_counter() - t0
 
+    # Word accuracy against synthetic misreads at known rates
+    acc_rows: dict[float, list[tuple[float, float]]] = defaultdict(list)
+    acc_err, acc_cover, misread_text = [], [], []
+    for doc in harness.misread_docs('test', per_locale=30):
+        scorer = harness.scorer_for(doc.langs)
+        page = sum(doc_lines(doc, scorer), start=scorer.empty())
+        truth = harness.word_accuracy(doc)
+        est = page.accuracy()
+        rate = harness.MISREAD_RATES[
+            min(
+                range(len(harness.MISREAD_RATES)),
+                key=lambda i: abs(harness.MISREAD_RATES[i] - (1 - truth)),
+            )
+        ]
+        acc_rows[rate].append((truth, est.mean))
+        acc_err.append(abs(est.mean - truth))
+        acc_cover.append(est.low <= truth <= est.high)
+        misread_text.append(page.rule().verdict is Verdict.TEXT)
+
     print("== token AUC (genuine vs non-text), held-out")
     for s, d in sorted(token_scores.items()):
         if d[1] and d[0]:
@@ -156,6 +178,25 @@ def main():
         f"  mean abs error {sum(theta_err) / len(theta_err):.3f}; "
         f"90% interval covers truth {sum(theta_cover) / len(theta_cover):.0%}"
     )
+
+    print("\n== word accuracy, synthetic misreads (every line text)")
+    print(
+        f"  mean abs error {sum(acc_err) / len(acc_err):.3f}; "
+        f"90% interval covers truth {sum(acc_cover) / len(acc_cover):.0%}; "
+        f"ruled TEXT {sum(misread_text) / len(misread_text):.0%}"
+    )
+    print(f"  {'nearest rate':>12} {'true':>6} {'estimate':>8}")
+    for rate, pairs in sorted(acc_rows.items()):
+        t = sum(p[0] for p in pairs) / len(pairs)
+        e = sum(p[1] for p in pairs) / len(pairs)
+        print(f"  {rate:12.2f} {t:6.3f} {e:8.3f}   n={len(pairs)}")
+    print("  estimated accuracy of other documents (truth 1 for genuine lines)")
+    for kind, values in sorted(acc_by_kind.items()):
+        v = sorted(values)
+        print(
+            f"  {kind:16} mean {sum(v) / len(v):.3f}  "
+            f"10th percentile {v[len(v) // 10]:.3f}"
+        )
 
     print("\n== lines of half-damaged documents")
     for mode in ('alone', 'context'):
