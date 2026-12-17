@@ -72,7 +72,19 @@ def _pav(values: list[float], weights: list[float]) -> list[float]:
     return out
 
 
-def _fit_table(text: list[float], garbage: list[float], spec: BinSpec) -> Table:
+def _fit_table(
+    text: list[float],
+    garbage: list[float],
+    spec: BinSpec,
+    prior: Table | None = None,
+    prior_strength: float = 0.0,
+) -> Table:
+    """Fit one signal's table, optionally shrunk toward a prior table.
+
+    Each bin's ratio is a mean of its own and the prior's, the prior counting
+    as ``prior_strength`` examples, so sparse bins follow the prior and
+    well-observed ones their own data.
+    """
     ct = [0] * spec.count
     cg = [0] * spec.count
     for x in text:
@@ -81,13 +93,19 @@ def _fit_table(text: list[float], garbage: list[float], spec: BinSpec) -> Table:
         cg[spec.index(x)] += 1
     nt = len(text) + _SMOOTH * spec.count
     ng = len(garbage) + _SMOOTH * spec.count
-    llr = []
+    llr: list[float] = []
     for t, g in zip(ct, cg, strict=True):
         if t + g == 0:
-            llr.append(0.0)  # never observed: no evidence either way
-            continue
-        ratio = math.log((t + _SMOOTH) / nt) - math.log((g + _SMOOTH) / ng)
-        llr.append(max(-_LLR_LIMIT, min(_LLR_LIMIT, ratio)))
+            ratio = 0.0  # never observed: no evidence either way
+        else:
+            ratio = math.log((t + _SMOOTH) / nt) - math.log((g + _SMOOTH) / ng)
+            ratio = max(-_LLR_LIMIT, min(_LLR_LIMIT, ratio))
+        if prior is not None:
+            x = spec.lo + len(llr) * spec.width
+            ratio = ((t + g) * ratio + prior_strength * prior(x)) / (
+                t + g + prior_strength
+            )
+        llr.append(ratio)
     if spec.monotone:
         llr = _pav(llr, [t + g + 1e-9 for t, g in zip(ct, cg, strict=True)])
     return Table(spec, llr)
@@ -143,14 +161,21 @@ class Calibration:
         *,
         fit_weights: bool = True,
         weight_sample: int = 20000,
+        prior: Calibration | None = None,
+        prior_strength: float = 0.0,
     ) -> Calibration:
-        """Fit from raw scores of tokens known to be text and not text."""
+        """Fit from raw scores of tokens known to be text and not text.
+
+        With a ``prior`` calibration, each table is shrunk toward the prior's
+        table for that signal by ``prior_strength`` pseudo-examples per bin.
+        """
         tables = {}
         for signal, spec in specs.items():
             t = [row[signal] for row in text if signal in row]
             g = [row[signal] for row in garbage if signal in row]
             if t and g:
-                tables[signal] = _fit_table(t, g, spec)
+                p = prior.tables.get(signal) if prior is not None else None
+                tables[signal] = _fit_table(t, g, spec, p, prior_strength)
         cal = cls(tables, dict.fromkeys(tables, 1.0))
         if fit_weights and tables:
             step_t = max(1, len(text) // weight_sample)
@@ -162,20 +187,60 @@ class Calibration:
             cal.weights = _fit_weights(rows, labels, sorted(tables))
         return cal
 
-    def save(self, path: Path) -> None:
-        data = {
+    def to_dict(self) -> dict:
+        return {
             'tables': {
                 s: {'spec': asdict(t.spec), 'llr': t.llr}
                 for s, t in self.tables.items()
             },
             'weights': self.weights,
         }
-        path.write_text(json.dumps(data, indent=1), encoding='utf-8')
 
     @classmethod
-    def load(cls, path: Path) -> Calibration:
-        data = json.loads(path.read_text(encoding='utf-8'))
+    def from_dict(cls, data: Mapping) -> Calibration:
         tables = {
             s: Table(BinSpec(**t['spec']), t['llr']) for s, t in data['tables'].items()
         }
         return cls(tables, data['weights'])
+
+    def save(self, path: Path) -> None:
+        path.write_text(json.dumps(self.to_dict(), indent=1), encoding='utf-8')
+
+    @classmethod
+    def load(cls, path: Path) -> Calibration:
+        return cls.from_dict(json.loads(path.read_text(encoding='utf-8')))
+
+
+class CalibrationSet:
+    """Calibrations for particular languages, and a pooled one for the rest."""
+
+    def __init__(
+        self, pooled: Calibration, by_language: Mapping[str, Calibration] | None = None
+    ):
+        self.pooled = pooled
+        self.by_language = dict(by_language or {})
+
+    @property
+    def languages(self) -> list[str]:
+        return sorted(self.by_language)
+
+    def for_language(self, lang: str | None) -> Calibration:
+        """The calibration for a language, or the pooled one."""
+        if lang is None:
+            return self.pooled
+        return self.by_language.get(lang, self.pooled)
+
+    def save(self, path: Path) -> None:
+        data = {
+            'pooled': self.pooled.to_dict(),
+            'languages': {k: v.to_dict() for k, v in sorted(self.by_language.items())},
+        }
+        path.write_text(json.dumps(data, indent=1), encoding='utf-8')
+
+    @classmethod
+    def load(cls, path: Path) -> CalibrationSet:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return cls(
+            Calibration.from_dict(data['pooled']),
+            {k: Calibration.from_dict(v) for k, v in data['languages'].items()},
+        )

@@ -12,6 +12,12 @@ import textwrap
 import pytest
 
 from ocrmypdf._plausibility import Verdict
+from ocrmypdf._plausibility._calibration import (
+    BinSpec,
+    Calibration,
+    CalibrationSet,
+    Table,
+)
 from ocrmypdf._plausibility._scorer import Scorer
 from ocrmypdf._plausibility._signals import Token
 from ocrmypdf.hocrtransform import HocrParser
@@ -147,3 +153,27 @@ def test_misreads_lower_word_accuracy(scorer):
     misread = scorer.evidence(_misread(page))
     assert clean.accuracy().mean - misread.accuracy().mean > 0.1
     assert misread.rule().verdict is Verdict.TEXT
+
+
+def test_misread_calibration_follows_the_language():
+    """Each language's own misread calibration judges its words."""
+    ignore = dict.fromkeys(['hygiene', 'shape', 'ngram', 'lexicon'], 0.0)
+    lenient = Calibration({}, ignore)  # every signal counts for nothing
+    strict = Calibration(
+        {'lexicon': Table(BinSpec(-10.0, 10.0, 1.0), [-5.0] * 10 + [0.0] * 11)},
+        ignore | {'lexicon': 1.0},
+    )
+    word = Token('qwertyzzz')  # unknown in English and French
+    eng = Scorer(['eng'], misread_calibration=CalibrationSet(lenient, {'eng': strict}))
+    fra = Scorer(['fra'], misread_calibration=CalibrationSet(lenient, {'eng': strict}))
+    assert eng._misread_llr(word, eng.raw_scores(word)) == -5.0
+    assert fra._misread_llr(word, fra.raw_scores(word)) == 0.0
+
+
+def test_misread_calibration_with_several_languages_uses_best_match():
+    """A word is judged by the calibration of the language it best fits."""
+    pooled = Calibration({}, {})
+    cals = CalibrationSet(pooled, {'eng': pooled, 'rus': pooled})
+    scorer = Scorer(['eng', 'rus'], misread_calibration=cals)
+    assert scorer._misread_language(Token('приветствие')) == 'rus'
+    assert scorer._misread_language(Token('greetings')) == 'eng'

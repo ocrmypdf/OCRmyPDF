@@ -13,7 +13,6 @@ from pathlib import Path
 
 import corpus
 
-from ocrmypdf._plausibility._ngram import load_language
 from ocrmypdf._plausibility._scorer import Scorer
 from ocrmypdf._plausibility._signals import tokenize
 
@@ -23,9 +22,7 @@ LATIN = ('en', 'fr', 'de', 'es', 'pt_BR')
 
 @cache
 def scorer_for(langs: tuple[str, ...], calibration='default') -> Scorer:
-    return Scorer(
-        models=[load_language(lang) for lang in langs], calibration=calibration
-    )
+    return Scorer(langs, calibration=calibration)
 
 
 @dataclass

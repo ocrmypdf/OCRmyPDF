@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from ocrmypdf._plausibility._calibration import BinSpec, Calibration
+from ocrmypdf._plausibility._calibration import BinSpec, Calibration, CalibrationSet
 from ocrmypdf._plausibility._evidence import Evidence
 from ocrmypdf._plausibility._ngram import Lexicon, NgramModel, load_language
 from ocrmypdf._plausibility._signals import (
@@ -61,8 +62,10 @@ class Scorer:
     """Scores tokens against a set of languages and gathers the evidence.
 
     Args:
-        languages: Tesseract language codes whose word lists to model.
-        models: Instead of ``languages``, ready-made (model, lexicon) pairs.
+        languages: Tesseract language codes whose word lists to model; with
+            ``models``, the languages those models are for, if known.
+        models: Instead of loading ``languages``, ready-made (model, lexicon)
+            pairs.
         weights: How much each signal counts when signals are combined;
             by default the calibration's weights.
         calibration: Maps raw signal scores to log-likelihood ratios. By
@@ -70,22 +73,28 @@ class Scorer:
             raw scores as they are.
         misread_calibration: Maps raw signal scores to log-likelihood ratios
             of a genuine word against a misread one, for estimating word
-            accuracy. By default the packaged one, if there is one; None
-            takes misreads for garbage.
+            accuracy, per language or pooled. By default the packaged one, if
+            there is one; None takes misreads for garbage.
     """
 
     def __init__(
         self,
-        languages: Sequence[str] = ('eng',),
+        languages: Sequence[str] | None = None,
         *,
         models: Sequence[tuple[NgramModel, Lexicon]] | None = None,
         weights: Mapping[str, float] | None = None,
         calibration: Calibration | None | str = 'default',
-        misread_calibration: Calibration | None | str = 'default',
+        misread_calibration: CalibrationSet | Calibration | None | str = 'default',
     ):
         if models is None:
+            languages = list(languages or ('eng',))
             models = [load_language(lang) for lang in languages]
         self.models = list(models)
+        self.languages: list[str | None] = (
+            list(languages) if languages else [None] * len(self.models)
+        )
+        if len(self.languages) != len(self.models):
+            raise ValueError("need one language per model")
         if calibration == 'default':
             calibration = (
                 Calibration.load(CALIBRATION_PATH)
@@ -96,11 +105,13 @@ class Scorer:
         self.calibration = calibration
         if misread_calibration == 'default':
             misread_calibration = (
-                Calibration.load(MISREAD_CALIBRATION_PATH)
+                CalibrationSet.load(MISREAD_CALIBRATION_PATH)
                 if MISREAD_CALIBRATION_PATH.exists() and calibration is not None
                 else None
             )
-        assert not isinstance(misread_calibration, str)
+        elif isinstance(misread_calibration, Calibration):
+            misread_calibration = CalibrationSet(misread_calibration)
+        assert not isinstance(misread_calibration, str | Calibration)
         self.misread_calibration = misread_calibration
         if weights is None:
             weights = calibration.weights if calibration else DEFAULT_WEIGHTS
@@ -149,8 +160,26 @@ class Scorer:
             return 0.0
         if any(script_of(c) == 'CJK' for c in token.text):
             return 0.0
-        cal = self.misread_calibration
+        cal = self.misread_calibration.for_language(self._misread_language(token))
         return sum(cal.weights.get(s, 1.0) * v for s, v in cal.apply(raw).items())
+
+    def _misread_language(self, token: Token) -> str | None:
+        """The language a word most plausibly belongs to.
+
+        A word in a language's lexicon belongs to it; otherwise the language
+        whose letter model finds it most likely.
+        """
+        if len(self.models) == 1:
+            return self.languages[0]
+        core = _strip_wrapping(token.text) or token.text
+        best, best_llr = None, -math.inf
+        for lang, (model, lex) in zip(self.languages, self.models, strict=True):
+            if core in lex:
+                return lang
+            llr = model.llr(token.text)
+            if llr is not None and llr > best_llr:
+                best, best_llr = lang, llr
+        return best
 
     def raw_scores(self, token: Token) -> dict[str, float]:
         """Each signal's uncalibrated score for one token."""

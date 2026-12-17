@@ -9,7 +9,12 @@ import random
 
 import pytest
 
-from ocrmypdf._plausibility._calibration import BinSpec, Calibration, Table
+from ocrmypdf._plausibility._calibration import (
+    BinSpec,
+    Calibration,
+    CalibrationSet,
+    Table,
+)
 
 
 def _gaussian_samples(n, mean, signal='a', seed=0):
@@ -83,3 +88,69 @@ def test_roundtrip(tmp_path):
     loaded = Calibration.load(path)
     assert loaded.apply({'a': 0.7}) == cal.apply({'a': 0.7})
     assert loaded.weights == cal.weights
+
+
+class TestCalibrationSet:
+    """Separate calibrations per language, with a pooled fallback."""
+
+    @staticmethod
+    def _cal(shift):
+        text = _gaussian_samples(2000, shift + 1.0, seed=8)
+        garbage = _gaussian_samples(2000, shift - 1.0, seed=9)
+        return Calibration.fit(text, garbage, {'a': BinSpec(-4, 4, 0.5)})
+
+    def test_language_falls_back_to_pooled(self):
+        pooled, eng = self._cal(0.0), self._cal(2.0)
+        cals = CalibrationSet(pooled, {'eng': eng})
+        assert cals.for_language('eng') is eng
+        assert cals.for_language('fra') is pooled
+        assert cals.for_language(None) is pooled
+
+    def test_roundtrip(self, tmp_path):
+        cals = CalibrationSet(self._cal(0.0), {'eng': self._cal(2.0)})
+        path = tmp_path / 'cals.json'
+        cals.save(path)
+        loaded = CalibrationSet.load(path)
+        for lang in ('eng', 'fra'):
+            assert loaded.for_language(lang).apply({'a': 0.7}) == cals.for_language(
+                lang
+            ).apply({'a': 0.7})
+        assert loaded.languages == ['eng']
+
+
+def test_sparse_fit_shrinks_toward_prior():
+    """With few examples, a fit stays near a prior calibration, not at zero."""
+    spec = {'a': BinSpec(-4, 4, 0.5)}
+    prior = Calibration.fit(
+        _gaussian_samples(20000, 1.0, seed=10),
+        _gaussian_samples(20000, -1.0, seed=11),
+        spec,
+        fit_weights=False,
+    )
+    text = _gaussian_samples(5, 1.0, seed=12)
+    garbage = _gaussian_samples(5, -1.0, seed=13)
+    alone = Calibration.fit(text, garbage, spec, fit_weights=False)
+    shrunk = Calibration.fit(
+        text, garbage, spec, fit_weights=False, prior=prior, prior_strength=200
+    )
+    for x in (-2.0, 2.0):
+        target = prior.apply({'a': x})['a']
+        assert abs(shrunk.apply({'a': x})['a'] - target) < 0.2 * abs(target)
+        assert abs(alone.apply({'a': x})['a'] - target) > 0.3 * abs(target)
+
+
+def test_plentiful_fit_overrides_prior():
+    spec = {'a': BinSpec(-4, 4, 0.5)}
+    prior = Calibration.fit(
+        _gaussian_samples(20000, 1.0, seed=14),
+        _gaussian_samples(20000, -1.0, seed=15),
+        spec,
+        fit_weights=False,
+    )
+    # The opposite direction, with plenty of data
+    text = _gaussian_samples(20000, -1.0, seed=16)
+    garbage = _gaussian_samples(20000, 1.0, seed=17)
+    fit = Calibration.fit(
+        text, garbage, spec, fit_weights=False, prior=prior, prior_strength=200
+    )
+    assert fit.apply({'a': 1.5})['a'] < -1.0

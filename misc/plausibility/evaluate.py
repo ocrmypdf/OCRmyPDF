@@ -128,6 +128,7 @@ def main():
     # Word accuracy against synthetic misreads at known rates
     acc_rows: dict[float, list[tuple[float, float]]] = defaultdict(list)
     acc_err, acc_cover, misread_text = [], [], []
+    acc_by_locale: dict[str, list] = defaultdict(list)
     for doc in harness.misread_docs('test', per_locale=30):
         scorer = harness.scorer_for(doc.langs)
         page = sum(doc_lines(doc, scorer), start=scorer.empty())
@@ -140,6 +141,7 @@ def main():
             )
         ]
         acc_rows[rate].append((truth, est.mean))
+        acc_by_locale[doc.locale].append((truth, est))
         acc_err.append(abs(est.mean - truth))
         acc_cover.append(est.low <= truth <= est.high)
         misread_text.append(page.rule().verdict is Verdict.TEXT)
@@ -190,6 +192,15 @@ def main():
         t = sum(p[0] for p in pairs) / len(pairs)
         e = sum(p[1] for p in pairs) / len(pairs)
         print(f"  {rate:12.2f} {t:6.3f} {e:8.3f}   n={len(pairs)}")
+    print(f"  {'locale':8} {'error':>6} {'cover':>6} {'slope':>6}  (estimate vs truth)")
+    for locale, rows in acc_by_locale.items():
+        err = sum(abs(e.mean - t) for t, e in rows) / len(rows)
+        cover = sum(e.low <= t <= e.high for t, e in rows) / len(rows)
+        mt = sum(t for t, _ in rows) / len(rows)
+        me = sum(e.mean for _, e in rows) / len(rows)
+        var = sum((t - mt) ** 2 for t, _ in rows)
+        cov = sum((t - mt) * (e.mean - me) for t, e in rows)
+        print(f"  {locale:8} {err:6.3f} {cover:6.0%} {cov / var:6.2f}")
     print("  estimated accuracy of other documents (truth 1 for genuine lines)")
     for kind, values in sorted(acc_by_kind.items()):
         v = sorted(values)
