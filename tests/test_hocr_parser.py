@@ -355,6 +355,14 @@ class TestHocrParserLineMetrics:
         hocr_file.write_text(hocr, encoding='utf-8')
         return HocrParser(hocr_file).parse().lines[0]
 
+    def test_fractional_baseline_intercept(self, tmp_path):
+        line = self._parse_line(
+            'bbox 100 100 200 150; baseline 0.015 -7.75; x_size 40', tmp_path
+        )
+        assert line.baseline is not None
+        assert line.baseline.slope == pytest.approx(0.015)
+        assert line.baseline.intercept == pytest.approx(-7.75)
+
     def test_x_size_and_x_descenders(self, tmp_path):
         line = self._parse_line(
             'bbox 100 100 200 150; baseline 0 -10; '
