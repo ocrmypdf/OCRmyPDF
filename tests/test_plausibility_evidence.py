@@ -347,6 +347,11 @@ class TestMisreadEvidence:
         a = self._misread_lines(30, 7, 3).accuracy()
         assert a.mean == pytest.approx(0.7, abs=0.06)
 
+    def test_mostly_misread_lines_read_below_half(self):
+        """A poor scan can be mostly misread; accuracy is not floored at 0.5."""
+        a = self._misread_lines(30, 3, 7).accuracy()
+        assert a.mean == pytest.approx(0.3, abs=0.08)
+
     def test_misreads_pass_as_words_without_it(self):
         assert self._misread_lines(30, 7, 3, misread_info=False).accuracy().mean > 0.8
 

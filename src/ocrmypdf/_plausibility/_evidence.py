@@ -45,8 +45,8 @@ _COMBINED_CLAMP = 12.0  # nor all signals together, for one token
 _LINE_CLAMP = 40.0  # nor one line, however long
 _GRID_SIZE = 400
 DEFAULT_PURITY = 0.9
-_ACC_SIZE = 48  # points on the word accuracy grid
-_ACC_WORST = 0.5  # below this, a line is not text with misreads
+_ACC_SIZE = 64  # points on the word accuracy grid
+_ACC_WORST = 0.9  # highest word error rate on the grid
 _ACC_BEST_ERROR = 0.005
 # A line this decisive, at a given accuracy, needs no histogram there: its
 # likelihood separates into log(theta) or log(1 - theta) plus a constant, to
@@ -185,7 +185,7 @@ def _quantile(weights: list[float], q: float) -> float:
     return 1.0
 
 
-# Word accuracy grid: error rates evenly spaced in log from 50% to 0.5%, since
+# Word accuracy grid: error rates evenly spaced in log from 90% to 0.5%, since
 # the difference between 99% and 98% accuracy matters as much as between 60%
 # and 80%. The prior is uniform in the log of the error rate, so every point
 # has equal weight: a text line is not presumed to be riddled with misreads,

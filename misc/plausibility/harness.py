@@ -16,7 +16,7 @@ from pathlib import Path
 import corpus
 
 from ocrmypdf._plausibility._scorer import LINE_CLASSES, Scorer, line_tokens
-from ocrmypdf._plausibility._signals import tokenize
+from ocrmypdf._plausibility._signals import Token, tokenize
 
 OCR_DIR = Path('/tmp/claude-1000/s/581136842218/scratchpad/plaus/ocr')
 LATIN = ('en', 'fr', 'de', 'es', 'pt_BR')
@@ -129,9 +129,11 @@ WORD_SCRIPTS = tuple(
 )
 
 
-def degraded_docs(split: str, pages_per_lang: int = 6) -> Iterator[Doc]:
+def degraded_docs(
+    split: str, pages_per_lang: int = 6, severities: tuple[int, ...] = SEVERITIES
+) -> Iterator[Doc]:
     """Text pages OCR'd from poor scans; the rendered text is the truth."""
-    jobs = corpus.build_degraded_ocr(DEGRADED_DIR, split, pages_per_lang, SEVERITIES)
+    jobs = corpus.build_degraded_ocr(DEGRADED_DIR, split, pages_per_lang, severities)
     for job, page in corpus.iter_ocr_pages(jobs):
         locale = next(k for k, v in corpus.LOCALES.items() if v == job.lang)
         severity = job.name.rsplit('-s', 1)[1]
@@ -140,8 +142,8 @@ def degraded_docs(split: str, pages_per_lang: int = 6) -> Iterator[Doc]:
         )
 
 
-def ocr_word_accuracy(doc: Doc) -> float | None:
-    """The true share of OCR words that match the rendered text.
+def ocr_word_truth(doc: Doc) -> list[list[tuple[Token, bool]]] | None:
+    """Each OCR line's words, and whether each matches the rendered text.
 
     OCR words are aligned to the words rendered on the page; a word counts
     as correct only if it is in an aligned run of identical words. Pages in
@@ -156,12 +158,23 @@ def ocr_word_accuracy(doc: Doc) -> float | None:
 
     # render_page draws at most 70 characters of each line
     truth = [norm(t.text) for line in doc.original for t in tokenize(line[:70])]
-    ocr = [
-        norm(t.text)
+    lines = [
+        list(tokenize(line_tokens(line)))
         for line in doc.page.iter_by_class(*LINE_CLASSES)  # type: ignore[attr-defined]
-        for t in tokenize(line_tokens(line))
     ]
-    if not ocr:
-        return None
+    ocr = [norm(t.text) for line in lines for t in line]
     matcher = SequenceMatcher(None, truth, ocr, autojunk=False)
-    return sum(b.size for b in matcher.get_matching_blocks()) / len(ocr)
+    correct = [False] * len(ocr)
+    for block in matcher.get_matching_blocks():
+        correct[block.b : block.b + block.size] = [True] * block.size
+    flags = iter(correct)
+    return [[(t, next(flags)) for t in line] for line in lines]
+
+
+def ocr_word_accuracy(doc: Doc) -> float | None:
+    """The true share of OCR words that match the rendered text."""
+    lines = ocr_word_truth(doc)
+    words = [ok for line in lines or [] for _, ok in line]
+    if not words:
+        return None
+    return sum(words) / len(words)

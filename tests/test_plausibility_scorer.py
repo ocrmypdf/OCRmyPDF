@@ -177,3 +177,24 @@ def test_misread_calibration_with_several_languages_uses_best_match():
     scorer = Scorer(['eng', 'rus'], misread_calibration=cals)
     assert scorer._misread_language(Token('приветствие')) == 'rus'
     assert scorer._misread_language(Token('greetings')) == 'eng'
+
+
+def test_misread_needs_a_language_that_writes_the_word():
+    """A word in a script no loaded language uses says nothing about misreads."""
+    rus = Scorer(['rus'])
+    for word in ('PATTERN', 'qwertyzzz'):
+        token = Token(word)
+        assert rus._misread_llr(token, rus.raw_scores(token)) == 0.0
+    token = Token('ПРИВЕТСТВИЕ')
+    assert rus._misread_llr(token, rus.raw_scores(token)) != 0.0
+
+
+def test_no_misread_judgement_for_languages_without_word_evidence():
+    """Latin words in a Chinese document are not judged by the Chinese model."""
+    zh = Scorer(['chi_sim'])
+    token = Token('PATTERN')
+    assert zh._misread_llr(token, zh.raw_scores(token)) == 0.0
+    zh_en = Scorer(['chi_sim', 'eng'])
+    token = Token('patternz')
+    assert zh_en._misread_language(token) == 'eng'
+    assert zh_en._misread_llr(token, zh_en.raw_scores(token)) != 0.0

@@ -44,6 +44,16 @@ BIN_SPECS: dict[str, BinSpec] = {
 CALIBRATION_PATH = Path(__file__).with_name('calibration.json')
 MISREAD_CALIBRATION_PATH = Path(__file__).with_name('calibration_misread.json')
 
+# Languages whose words, as OCR splits them, have shown no evidence of word
+# accuracy: Tesseract adds and drops spaces between CJK words, and these word
+# lists hold many Latin words, so a Latin word would be judged by a model
+# that knows little of it.
+NO_MISREAD_EVIDENCE = frozenset(
+    f'{lang}{suffix}'
+    for lang in ('chi_sim', 'chi_tra', 'jpn', 'kor')
+    for suffix in ('', '_vert')
+)
+
 DEFAULT_WEIGHTS: dict[str, float] = {
     'hygiene': 1.0,
     'shape': 1.0,
@@ -151,29 +161,42 @@ class Scorer:
     def _misread_llr(self, token: Token, raw: Mapping[str, float]) -> float:
         """Combined log-likelihood ratio of a genuine word against a misread.
 
-        Only words are judged; a number or symbol says nothing either way.
-        Nor does a run of CJK, where one misread character among many barely
+        Only words are judged; a number or symbol says nothing either way,
+        nor does a word in a script no loaded language uses. Nor does a run
+        of CJK, where one misread character among many barely
         changes how plausible the run looks.
         """
         assert self.misread_calibration is not None
-        if sum(1 for c in token.text if c.isalpha()) < 2:
+        if not judges_misread(token):
             return 0.0
-        if any(script_of(c) == 'CJK' for c in token.text):
+        core = _strip_wrapping(token.text) or token.text
+        if not any(m.coverage(core) >= 0.9 for m, _ in self.models):
+            return 0.0  # no loaded language writes it; a misread is a guess
+        lang = self._misread_language(token)
+        if lang in NO_MISREAD_EVIDENCE:
             return 0.0
-        cal = self.misread_calibration.for_language(self._misread_language(token))
+        cal = self.misread_calibration.for_language(lang)
         return sum(cal.weights.get(s, 1.0) * v for s, v in cal.apply(raw).items())
 
     def _misread_language(self, token: Token) -> str | None:
         """The language a word most plausibly belongs to.
 
         A word in a language's lexicon belongs to it; otherwise the language
-        whose letter model finds it most likely.
+        whose letter model finds it most likely. Languages with no evidence
+        of misreads are passed over when others are loaded.
         """
-        if len(self.models) == 1:
+        candidates = [
+            (lang, model, lex)
+            for lang, (model, lex) in zip(self.languages, self.models, strict=True)
+            if lang not in NO_MISREAD_EVIDENCE
+        ]
+        if not candidates:
             return self.languages[0]
+        if len(candidates) == 1:
+            return candidates[0][0]
         core = _strip_wrapping(token.text) or token.text
         best, best_llr = None, -math.inf
-        for lang, (model, lex) in zip(self.languages, self.models, strict=True):
+        for lang, model, lex in candidates:
             if core in lex:
                 return lang
             llr = model.llr(token.text)
@@ -224,6 +247,13 @@ class Scorer:
             (line, self.evidence(line_tokens(line)))
             for line in page.iter_by_class(*LINE_CLASSES)
         ]
+
+
+def judges_misread(token: Token) -> bool:
+    """Whether a token is a word whose spelling can show a misread."""
+    if sum(1 for c in token.text if c.isalpha()) < 2:
+        return False
+    return not any(script_of(c) == 'CJK' for c in token.text)
 
 
 def line_tokens(line: OcrElement) -> list[Token]:
