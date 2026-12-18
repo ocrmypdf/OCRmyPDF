@@ -73,6 +73,7 @@ class ImageInfo:
         self._name = str(name)
         self._shorthand = shorthand
         self._fill_ink = fill_ink
+        self.objgen = pdfimage.objgen if pdfimage is not None else None
 
         pim: PdfInlineImage | PdfImage
 
