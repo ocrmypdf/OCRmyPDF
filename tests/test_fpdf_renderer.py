@@ -696,6 +696,67 @@ class TestRotatedLines:
         text = pdftotext(output_path)
         assert "そのまま男" in text
 
+    def test_gently_sloped_line_keeps_reading_order(
+        self, multi_font_manager, tmp_path, pdftotext
+    ):
+        """Regression test for #1812.
+
+        poppler keeps a line's words together only while each word's
+        baseline stays within 0.5 x the font size of the line's first
+        word (TextOutputDev.cc, maxIntraLineDelta). Before 17.14 the
+        box-derived font size of a sloped line was inflated enough that
+        this window covered the baseline drift of a ~1 degree slope; the
+        cap by the engine's line metrics (#1778) shrank the window, and
+        pdftotext now splits such a line in half and prints its right
+        half before its left. The renderer must flatten the written
+        baseline enough to keep the words inside the window.
+        """
+        from math import radians, tan
+
+        # A 1 degree rise over ~470pt of line: ~8pt of drift against a
+        # ~4pt window, so without flattening the line's tail escapes.
+        slope = -tan(radians(1.0))
+        word_texts = ["The", "Lessee", "hereby", "covenants", "with", "the", "Lessor"]
+        word_elements = []
+        x = 72.0
+        for text in word_texts:
+            width = 10.0 * len(text)
+            bottom = 400.0 + slope * (x - 72.0)
+            word_elements.append(
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    text=text,
+                    bbox=BoundingBox(
+                        left=x, top=bottom - 12, right=x + width, bottom=bottom
+                    ),
+                )
+            )
+            x += width + 6.0
+        line = OcrElement(
+            ocr_class=OcrClass.LINE,
+            bbox=BoundingBox(
+                left=72,
+                top=400.0 + slope * (x - 72.0) - 12,
+                right=x - 6.0,
+                bottom=400.0,
+            ),
+            baseline=Baseline(slope=slope, intercept=0),
+            # Engine metrics of a real Tesseract line, so the font-size
+            # cap of #1778 fires: a true size of ~8pt against the ~20pt
+            # hull the slope inflates the line box to.
+            x_size=9.0,
+            x_descenders=1.5,
+            children=word_elements,
+        )
+        page = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=612, bottom=792),
+            children=[line],
+        )
+        output_path = self._render(page, multi_font_manager, tmp_path)
+        extracted = " ".join(pdftotext(output_path).split())
+        assert " ".join(word_texts) in extracted
+
     @pytest.mark.parametrize('slope', [-912.0, 912.0])
     def test_vertical_cjk_no_spaces_pdfium(self, slope, any_font_manager, tmp_path):
         pdfium = pytest.importorskip('pypdfium2')
