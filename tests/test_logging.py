@@ -24,6 +24,20 @@ def test_debug_logging(tmp_path):
     remover()
 
 
+def test_debug_log_is_utf8(tmp_path):
+    # describe_rotation() puts arrows in log messages. The debug log must hold
+    # them whatever the locale's code page is, e.g. cp1252 on Windows.
+    prefix = 'test_debug_log_is_utf8'
+    log = logging.getLogger(prefix)
+    log.setLevel(logging.DEBUG)
+    message = "page is facing \u21e6 - will rotate \u2b11"
+    handler, remover = configure_debug_logging(tmp_path / 'test.log', prefix)
+    log.info(message)
+    remover()
+    assert handler.encoding == 'utf-8'
+    assert message in (tmp_path / 'test.log').read_text(encoding='utf-8')
+
+
 def make_record(**attrs) -> logging.LogRecord:
     """Build a log record, optionally with extra attributes attached."""
     record = logging.LogRecord(
