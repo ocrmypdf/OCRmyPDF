@@ -146,6 +146,19 @@ def main():
         acc_cover.append(est.low <= truth <= est.high)
         misread_text.append(page.rule().verdict is Verdict.TEXT)
 
+    # Word accuracy against the text rendered on OCR'd pages, clean and poor
+    scan_rows: dict[str, list[tuple[float, float, float]]] = defaultdict(list)
+    for doc in [d for d in docs if d.kind == 'ocr_text'] + list(
+        harness.degraded_docs('test')
+    ):
+        if (truth := harness.ocr_word_accuracy(doc)) is None:
+            continue
+        scorer = harness.scorer_for(doc.langs)
+        page = sum(doc_lines(doc, scorer), start=scorer.empty())
+        theta, phi = page.rule().mean, page.accuracy()
+        scan_rows[doc.kind].append((truth, phi.mean, theta * phi.mean))
+        scan_rows[doc.kind + ' cover'].append((phi.low <= truth <= phi.high, 0, 0))
+
     print("== token AUC (genuine vs non-text), held-out")
     for s, d in sorted(token_scores.items()):
         if d[1] and d[0]:
@@ -201,6 +214,23 @@ def main():
         var = sum((t - mt) ** 2 for t, _ in rows)
         cov = sum((t - mt) * (e.mean - me) for t, e in rows)
         print(f"  {locale:8} {err:6.3f} {cover:6.0%} {cov / var:6.2f}")
+    print("\n== word accuracy against real OCR of rendered pages (word scripts)")
+    print("  theta*accuracy: expected share of correct words over all lines")
+    print(
+        f"  {'pages':10} {'true':>6} {'accuracy':>9} {'err':>6} "
+        f"{'theta*acc':>9} {'err':>6} {'cover':>6}"
+    )
+    for kind in sorted(k for k in scan_rows if not k.endswith('cover')):
+        rows = scan_rows[kind]
+        n = len(rows)
+        cover = sum(c for c, _, _ in scan_rows[kind + ' cover']) / n
+        print(
+            f"  {kind:10} {sum(r[0] for r in rows) / n:6.3f} "
+            f"{sum(r[1] for r in rows) / n:9.3f} "
+            f"{sum(abs(r[1] - r[0]) for r in rows) / n:6.3f} "
+            f"{sum(r[2] for r in rows) / n:9.3f} "
+            f"{sum(abs(r[2] - r[0]) for r in rows) / n:6.3f} {cover:6.0%}   n={n}"
+        )
     print("  estimated accuracy of other documents (truth 1 for genuine lines)")
     for kind, values in sorted(acc_by_kind.items()):
         v = sorted(values)

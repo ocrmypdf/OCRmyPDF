@@ -299,8 +299,10 @@ class OcrJob:
     lines: list[str] = field(default_factory=list)
 
 
-def render_page(lines: list[str], lang: str, out: Path, rng: random.Random) -> None:
-    """Render text as a degraded scan."""
+def render_page(
+    lines: list[str], lang: str, out: Path, rng: random.Random, severity: int = 0
+) -> None:
+    """Render text as a degraded scan; a higher severity degrades it more."""
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     if lang in CJK_FONT_INDEX:
@@ -326,13 +328,24 @@ def render_page(lines: list[str], lang: str, out: Path, rng: random.Random) -> N
         y += int(size * 1.6)
         if y > 2100:
             break
-    if rng.random() < 0.7:
-        img = img.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.2)))
-    if rng.random() < 0.5:
-        small = img.resize((850, 1100))
+    if severity == 0:
+        if rng.random() < 0.7:
+            img = img.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.2)))
+        if rng.random() < 0.5:
+            small = img.resize((850, 1100))
+            img = small.resize((1700, 2200))
+        noise = Image.effect_noise(img.size, rng.uniform(5, 30))
+        img = Image.blend(img, noise, 0.15)
+    else:
+        # A poor scan: low resolution, blur, noise, then thresholded
+        scale = (0.5, 0.4, 0.33)[min(severity, 3) - 1]
+        img = img.filter(ImageFilter.GaussianBlur(rng.uniform(0.8, 1.2) * severity))
+        small = img.resize((int(1700 * scale), int(2200 * scale)))
         img = small.resize((1700, 2200))
-    noise = Image.effect_noise(img.size, rng.uniform(5, 30))
-    img = Image.blend(img, noise, 0.15)
+        noise = Image.effect_noise(img.size, 20 + 15 * severity)
+        img = Image.blend(img, noise, 0.2)
+        cut = rng.randint(150, 200)
+        img = img.point(lambda v: 255 if v > cut else 0)
     img.save(out)
 
 
@@ -430,6 +443,28 @@ def build_ocr(workdir: Path, split: str, pages_per_lang: int = 4) -> list[OcrJob
     for image, lang in garbage_images(workdir, split, text_pages):
         hocr = workdir / f'{split}-{image.stem}-{lang}.hocr'
         jobs.append(OcrJob(image.stem, lang, image, hocr, 'garbage'))
+    with ProcessPoolExecutor() as pool:
+        jobs = list(pool.map(_run_tesseract, jobs))
+    return [j for j in jobs if j.hocr.exists()]
+
+
+def build_degraded_ocr(
+    workdir: Path, split: str, pages_per_lang: int, severities=(1, 2, 3)
+) -> list[OcrJob]:
+    """Text pages rendered as poor scans and OCR'd, for word accuracy truth."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(f'degraded{split}')
+    jobs: list[OcrJob] = []
+    for locale, lang in LOCALES.items():
+        docs = documents(locale, split, lines=30)
+        for i, doc in enumerate(docs[:pages_per_lang]):
+            for sev in severities:
+                image = workdir / f'{split}-{lang}-{i}-s{sev}.png'
+                if not image.exists():
+                    render_page(doc, lang, image, rng, severity=sev)
+                name = f'{lang}-{i}-s{sev}'
+                hocr = image.with_suffix('.hocr')
+                jobs.append(OcrJob(name, lang, image, hocr, 'text', doc))
     with ProcessPoolExecutor() as pool:
         jobs = list(pool.map(_run_tesseract, jobs))
     return [j for j in jobs if j.hocr.exists()]

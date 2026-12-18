@@ -6,14 +6,16 @@
 from __future__ import annotations
 
 import random
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from functools import cache
 from pathlib import Path
 
 import corpus
 
-from ocrmypdf._plausibility._scorer import Scorer
+from ocrmypdf._plausibility._scorer import LINE_CLASSES, Scorer, line_tokens
 from ocrmypdf._plausibility._signals import tokenize
 
 OCR_DIR = Path('/tmp/claude-1000/s/581136842218/scratchpad/plaus/ocr')
@@ -116,4 +118,50 @@ def ocr_docs(split: str) -> Iterator[Doc]:
     for job, page in corpus.iter_ocr_pages(jobs):
         kind = 'ocr_text' if job.label == 'text' else 'ocr_photo'
         locale = next((k for k, v in corpus.LOCALES.items() if v == job.lang), job.lang)
-        yield Doc(kind, locale, (job.lang,), page=page)
+        original = job.lines if job.label == 'text' else None
+        yield Doc(kind, locale, (job.lang,), page=page, original=original)
+
+
+DEGRADED_DIR = OCR_DIR.with_name('degraded')
+SEVERITIES = (1, 2, 3)
+WORD_SCRIPTS = tuple(
+    lang for lang in corpus.LOCALES.values() if lang not in corpus.CJK_FONT_INDEX
+)
+
+
+def degraded_docs(split: str, pages_per_lang: int = 6) -> Iterator[Doc]:
+    """Text pages OCR'd from poor scans; the rendered text is the truth."""
+    jobs = corpus.build_degraded_ocr(DEGRADED_DIR, split, pages_per_lang, SEVERITIES)
+    for job, page in corpus.iter_ocr_pages(jobs):
+        locale = next(k for k, v in corpus.LOCALES.items() if v == job.lang)
+        severity = job.name.rsplit('-s', 1)[1]
+        yield Doc(
+            f'scan_s{severity}', locale, (job.lang,), page=page, original=job.lines
+        )
+
+
+def ocr_word_accuracy(doc: Doc) -> float | None:
+    """The true share of OCR words that match the rendered text.
+
+    OCR words are aligned to the words rendered on the page; a word counts
+    as correct only if it is in an aligned run of identical words. Pages in
+    scripts written without spaces between words have no word truth.
+    """
+    assert doc.page is not None and doc.original is not None
+    if doc.langs[0] not in WORD_SCRIPTS:
+        return None
+
+    def norm(s: str) -> str:
+        return unicodedata.normalize('NFKC', s)
+
+    # render_page draws at most 70 characters of each line
+    truth = [norm(t.text) for line in doc.original for t in tokenize(line[:70])]
+    ocr = [
+        norm(t.text)
+        for line in doc.page.iter_by_class(*LINE_CLASSES)  # type: ignore[attr-defined]
+        for t in tokenize(line_tokens(line))
+    ]
+    if not ocr:
+        return None
+    matcher = SequenceMatcher(None, truth, ocr, autojunk=False)
+    return sum(b.size for b in matcher.get_matching_blocks()) / len(ocr)
