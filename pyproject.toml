@@ -195,6 +195,7 @@ dev = [
   "reportlab>=4.4.4",
   "cyclopts>=4.5.1",
   "pygithub>=2.9.1",
+  "ocrmypdf[watcher]", # mypy checks ocrmypdf.watcher
 ]
 test = [
   # Core testing framework
@@ -207,6 +208,7 @@ test = [
   "numpy>=2", # RapidOCR plugin tests exercise numpy code without rapidocr
   "python-xmp-toolkit==2.0.1", # also requires apt-get install libexempi3
   "reportlab>=3.6.8",
+  "ocrmypdf[watcher]", # watcher is part of the package and tested
   # Type stubs for testing
   "types-humanfriendly",
   # Extended test capabilities (merged from extended_test)
