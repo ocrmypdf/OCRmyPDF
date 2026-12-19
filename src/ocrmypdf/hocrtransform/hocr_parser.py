@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2010 Jonathan Brinley
 # SPDX-FileCopyrightText: 2013-2014 Julien Pfefferkorn
 # SPDX-FileCopyrightText: 2023-2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Belal Embaby
 # SPDX-License-Identifier: MIT
 
 """Parser for hOCR format files.
@@ -50,6 +51,9 @@ class HocrParser:
     ocrx_word, etc.) and a title attribute containing properties like bbox,
     baseline, and confidence scores.
     """
+
+    # HTML class tokens are separated by ASCII whitespace only.
+    _class_separator = re.compile(r'[ \t\n\f\r]+')
 
     # Regex patterns for parsing hOCR title attributes
     _bbox_pattern = re.compile(
@@ -156,6 +160,17 @@ class HocrParser:
         root_tag = self._tree.getroot().tag
         matches = re.match(r'({.*})html', root_tag)
         self._xmlns = matches.group(1) if matches else ''
+
+        # hOCR 1.2 section 2.2.1 allows other HTML classes alongside one OCR
+        # class. Normalize it once for the exact class matches in our XPaths.
+        for elem in self._tree.iterfind('.//*[@class]'):
+            value = elem.attrib['class']
+            if not self._class_separator.search(value):
+                continue
+            classes = self._class_separator.split(value)
+            ocr_classes = [c for c in classes if c.startswith(('ocr_', 'ocrx_'))]
+            if len(ocr_classes) == 1:
+                elem.set('class', ocr_classes[0])
 
     def parse(self) -> OcrElement:
         """Parse the hOCR file and return an OcrElement tree.

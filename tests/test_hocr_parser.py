@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Belal Embaby
 # SPDX-License-Identifier: MPL-2.0
 
 """Unit tests for HocrParser class."""
@@ -224,6 +225,31 @@ class TestHocrParserBasic:
         assert len(words) == 2
         assert words[0].text == "Hello"
         assert words[1].text == "World"
+
+    @pytest.mark.parametrize(
+        ('ocr_class', 'classes', 'expected'),
+        [
+            ('ocr_page', 'scanned ocr_page', ['Hello', 'World']),
+            ('ocr_par', 'ocr_par highlighted', ['Hello', 'World']),
+            ('ocr_line', 'first ocr_line selected', ['Hello', 'World']),
+            ('ocrx_word', 'ocrx_word corrected', ['Hello', 'World']),
+            ('ocrx_word', ' ocrx_word ', ['Hello', 'World']),
+            ('ocrx_word', 'first&#9;ocrx_word', ['Hello', 'World']),
+            ('ocrx_word', 'not&#160;ocrx_word', ['World']),
+            ('ocrx_word', 'not_ocrx_word', ['World']),
+            ('ocrx_word', 'ocrx_word ocr_line', ['World']),
+        ],
+    )
+    def test_html_class_tokens(self, simple_hocr, ocr_class, classes, expected):
+        content = simple_hocr.read_text(encoding='utf-8')
+        content = content.replace(f"class='{ocr_class}'", f"class='{classes}'", 1)
+        simple_hocr.write_text(content, encoding='utf-8')
+
+        page = HocrParser(simple_hocr).parse()
+
+        assert len(page.paragraphs) == 1
+        assert len(page.lines) == 1
+        assert [word.text for word in page.words] == expected
 
     def test_parse_word_confidence(self, simple_hocr):
         parser = HocrParser(simple_hocr)
