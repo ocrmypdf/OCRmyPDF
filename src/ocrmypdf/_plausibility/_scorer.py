@@ -47,6 +47,22 @@ MARK_CALIBRATION_PATH = Path(__file__).with_name('calibration_marks.json')
 WORD_CONFIDENCE_CALIBRATION_PATH = Path(__file__).with_name(
     'calibration_word_confidence.json'
 )
+RAPIDOCR_MARK_CALIBRATION_PATH = Path(__file__).with_name(
+    'calibration_marks_rapidocr.json'
+)
+RAPIDOCR_WORD_CONFIDENCE_CALIBRATION_PATH = Path(__file__).with_name(
+    'calibration_word_confidence_rapidocr.json'
+)
+
+# Each OCR engine's confidence means something different, so the mark and
+# word confidence calibrations are fitted per engine: (marks, words).
+CONFIDENCE_CALIBRATION_PATHS: dict[str, tuple[Path, Path]] = {
+    'tesseract': (MARK_CALIBRATION_PATH, WORD_CONFIDENCE_CALIBRATION_PATH),
+    'rapidocr': (
+        RAPIDOCR_MARK_CALIBRATION_PATH,
+        RAPIDOCR_WORD_CONFIDENCE_CALIBRATION_PATH,
+    ),
+}
 
 # Languages whose words, as OCR splits them, have shown no evidence of word
 # accuracy: Tesseract adds and drops spaces between CJK words, and these word
@@ -93,12 +109,15 @@ class Scorer:
             single letters, whose spelling says little, to log-likelihood
             ratios of a correct reading against an OCR error, from the OCR
             engine's confidence and their shape; tokens without a
-            confidence are not judged. By default the packaged one, fitted
-            to Tesseract, if there is one; None leaves them unjudged.
+            confidence are not judged. By default the packaged one fitted
+            to ``engine``, if there is one; None leaves them unjudged.
         word_confidence_calibration: Maps the OCR engine's confidence in a
             word to a log-likelihood ratio of a correct reading, added to
-            what the word's spelling shows. By default the packaged one,
-            fitted to Tesseract, if there is one; None ignores confidence.
+            what the word's spelling shows. By default the packaged one
+            fitted to ``engine``, if there is one; None ignores confidence.
+        engine: The OCR engine whose confidences the tokens carry, which
+            chooses the default mark and word confidence calibrations. An
+            engine with none packaged has its confidence ignored.
     """
 
     def __init__(
@@ -111,6 +130,7 @@ class Scorer:
         misread_calibration: CalibrationSet | Calibration | None | str = 'default',
         mark_calibration: Calibration | None | str = 'default',
         word_confidence_calibration: Calibration | None | str = 'default',
+        engine: str = 'tesseract',
     ):
         if models is None:
             languages = list(languages or ('eng',))
@@ -139,20 +159,15 @@ class Scorer:
             misread_calibration = CalibrationSet(misread_calibration)
         assert not isinstance(misread_calibration, str | Calibration)
         self.misread_calibration = misread_calibration
+        self.engine = engine
+        mark_path, word_path = CONFIDENCE_CALIBRATION_PATHS.get(engine, (None, None))
         if mark_calibration == 'default':
-            mark_calibration = (
-                Calibration.load(MARK_CALIBRATION_PATH)
-                if MARK_CALIBRATION_PATH.exists() and misread_calibration is not None
-                else None
-            )
+            mark_calibration = _load_if_judging(mark_path, misread_calibration)
         assert not isinstance(mark_calibration, str)
         self.mark_calibration = mark_calibration
         if word_confidence_calibration == 'default':
-            word_confidence_calibration = (
-                Calibration.load(WORD_CONFIDENCE_CALIBRATION_PATH)
-                if WORD_CONFIDENCE_CALIBRATION_PATH.exists()
-                and misread_calibration is not None
-                else None
+            word_confidence_calibration = _load_if_judging(
+                word_path, misread_calibration
             )
         assert not isinstance(word_confidence_calibration, str)
         self.word_confidence_calibration = word_confidence_calibration
@@ -293,6 +308,15 @@ class Scorer:
             (line, self.evidence(line_tokens(line)))
             for line in page.iter_by_class(*LINE_CLASSES)
         ]
+
+
+def _load_if_judging(
+    path: Path | None, misread_calibration: CalibrationSet | None
+) -> Calibration | None:
+    """A packaged calibration, if it exists and misreads are judged at all."""
+    if path is None or not path.exists() or misread_calibration is None:
+        return None
+    return Calibration.load(path)
 
 
 def _tabled_llr(cal: Calibration | None, raw: Mapping[str, float]) -> float:

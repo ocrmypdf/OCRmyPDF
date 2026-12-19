@@ -24,8 +24,10 @@ LATIN = ('en', 'fr', 'de', 'es', 'pt_BR')
 
 
 @cache
-def scorer_for(langs: tuple[str, ...], calibration='default') -> Scorer:
-    return Scorer(langs, calibration=calibration)
+def scorer_for(
+    langs: tuple[str, ...], calibration='default', engine: str = 'tesseract'
+) -> Scorer:
+    return Scorer(langs, calibration=calibration, engine=engine)
 
 
 @dataclass
@@ -114,8 +116,8 @@ def word_accuracy(doc: Doc) -> float:
     return 1.0 - sum(flags) / max(1, len(flags))
 
 
-def ocr_docs(split: str) -> Iterator[Doc]:
-    jobs = corpus.build_ocr(OCR_DIR, split, pages_per_lang=6)
+def ocr_docs(split: str, engine: str = 'tesseract') -> Iterator[Doc]:
+    jobs = corpus.build_ocr(OCR_DIR, split, pages_per_lang=6, engine=engine)
     for job, page in corpus.iter_ocr_pages(jobs):
         kind = 'ocr_text' if job.label == 'text' else 'ocr_photo'
         locale = next((k for k, v in corpus.LOCALES.items() if v == job.lang), job.lang)
@@ -131,10 +133,15 @@ WORD_SCRIPTS = tuple(
 
 
 def degraded_docs(
-    split: str, pages_per_lang: int = 6, severities: tuple[int, ...] = SEVERITIES
+    split: str,
+    pages_per_lang: int = 6,
+    severities: tuple[int, ...] = SEVERITIES,
+    engine: str = 'tesseract',
 ) -> Iterator[Doc]:
     """Text pages OCR'd from poor scans; the rendered text is the truth."""
-    jobs = corpus.build_degraded_ocr(DEGRADED_DIR, split, pages_per_lang, severities)
+    jobs = corpus.build_degraded_ocr(
+        DEGRADED_DIR, split, pages_per_lang, severities, engine=engine
+    )
     for job, page in corpus.iter_ocr_pages(jobs):
         locale = next(k for k, v in corpus.LOCALES.items() if v == job.lang)
         severity = job.name.rsplit('-s', 1)[1]
@@ -148,10 +155,15 @@ TABLE_SEVERITIES = (0, 1, 2, 3)
 
 
 def table_docs(
-    split: str, pages_per_lang: int = 8, severities: tuple[int, ...] = TABLE_SEVERITIES
+    split: str,
+    pages_per_lang: int = 8,
+    severities: tuple[int, ...] = TABLE_SEVERITIES,
+    engine: str = 'tesseract',
 ) -> Iterator[Doc]:
     """Ruled tables of figures among prose, OCR'd; the drawn text is the truth."""
-    jobs = corpus.build_table_ocr(TABLE_DIR, split, pages_per_lang, severities)
+    jobs = corpus.build_table_ocr(
+        TABLE_DIR, split, pages_per_lang, severities, engine=engine
+    )
     for job, page in corpus.iter_ocr_pages(jobs):
         locale = next(k for k, v in corpus.LOCALES.items() if v == job.lang)
         severity = job.name.rsplit('-t', 1)[1]

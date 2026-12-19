@@ -5,10 +5,16 @@
 
 Run from the repository root:
     uv run python misc/plausibility/calibrate.py
+
+The OCR engine's confidence means something different for each engine, so
+the mark and word confidence calibrations are fitted per engine, from that
+engine's OCR of the same training pages:
+    uv run python misc/plausibility/calibrate.py --engine rapidocr
 """
 
 from __future__ import annotations
 
+import argparse
 import math
 import random
 import sys
@@ -26,10 +32,9 @@ from ocrmypdf._plausibility._calibration import (  # noqa: E402
 from ocrmypdf._plausibility._scorer import (  # noqa: E402
     BIN_SPECS,
     CALIBRATION_PATH,
+    CONFIDENCE_CALIBRATION_PATHS,
     LINE_CLASSES,
-    MARK_CALIBRATION_PATH,
     MISREAD_CALIBRATION_PATH,
-    WORD_CONFIDENCE_CALIBRATION_PATH,
     Scorer,
     judges_misread,
     line_tokens,
@@ -110,16 +115,16 @@ def fit_misread():
 MARK_SIGNALS = ('shape', 'confidence', 'geometry')
 
 
-def fit_marks() -> None:
+def fit_marks(engine: str = 'tesseract') -> None:
     """Fit how numbers, symbols and single letters show OCR errors.
 
-    Their spelling says little, so the evidence is mostly Tesseract's
-    confidence, which synthetic misreads cannot supply: the truth is real
-    Tesseract output on rendered pages, including ruled tables of figures,
-    whose rules and borders OCR reads as stray marks.
+    Their spelling says little, so the evidence is mostly the OCR engine's
+    confidence, which synthetic misreads cannot supply: the truth is the
+    engine's real output on rendered pages, including ruled tables of
+    figures, whose rules and borders OCR reads as stray marks.
     """
     correct, wrong = [], []
-    for doc in _real_ocr_train_docs():
+    for doc in _real_ocr_train_docs(engine):
         truth = harness.ocr_word_truth(doc)
         if not truth:
             continue
@@ -132,18 +137,18 @@ def fit_marks() -> None:
                 (correct if ok else wrong).append(
                     {k: v for k, v in raw.items() if k in MARK_SIGNALS}
                 )
-    print(f"mark calibration: correct {len(correct)} wrong {len(wrong)}")
+    print(f"mark calibration, {engine}: correct {len(correct)} wrong {len(wrong)}")
     specs = {k: BIN_SPECS[k] for k in MARK_SIGNALS}
     cal = Calibration.fit(correct, wrong, specs)
-    cal.save(MARK_CALIBRATION_PATH)
+    cal.save(CONFIDENCE_CALIBRATION_PATHS[engine][0])
     _print_tables(cal)
 
 
-def _real_ocr_train_docs() -> list[harness.Doc]:
+def _real_ocr_train_docs(engine: str = 'tesseract') -> list[harness.Doc]:
     return [
-        *harness.table_docs('train'),
-        *harness.degraded_docs('train'),
-        *(d for d in harness.ocr_docs('train') if d.kind == 'ocr_text'),
+        *harness.table_docs('train', engine=engine),
+        *harness.degraded_docs('train', engine=engine),
+        *(d for d in harness.ocr_docs('train', engine) if d.kind == 'ocr_text'),
     ]
 
 
@@ -175,15 +180,15 @@ def _offset_logistic(rows: list[tuple[float, float, int]]) -> tuple[float, float
     return b, k
 
 
-def fit_word_confidence() -> None:
-    """Fit how much Tesseract's confidence in a word adds to its spelling.
+def fit_word_confidence(engine: str = 'tesseract') -> None:
+    """Fit how much the OCR engine's confidence in a word adds to its spelling.
 
     The table is the ratio of confidences of correct and wrong words in real
     OCR of rendered pages; its weight is fitted with the spelling evidence
     held fixed, so it counts only what spelling does not already show.
     """
     correct, wrong, rows = [], [], []
-    for doc in _real_ocr_train_docs():
+    for doc in _real_ocr_train_docs(engine):
         truth = harness.ocr_word_truth(doc)
         if not truth:
             continue
@@ -201,7 +206,7 @@ def fit_word_confidence() -> None:
                     continue  # spelling abstains: no language writes it
                 (correct if ok else wrong).append({'confidence': raw['confidence']})
                 rows.append((offset, raw['confidence'], int(ok)))
-    print(f"word confidence: correct {len(correct)} wrong {len(wrong)}")
+    print(f"word confidence, {engine}: correct {len(correct)} wrong {len(wrong)}")
     cal = Calibration.fit(
         correct, wrong, {'confidence': BIN_SPECS['confidence']}, fit_weights=False
     )
@@ -209,7 +214,7 @@ def fit_word_confidence() -> None:
     b, k = _offset_logistic([(o, table(x), y) for o, x, y in rows])
     print(f"weight over spelling {b:.3f}, intercept {k:.3f}")
     cal.weights = {'confidence': b}
-    cal.save(WORD_CONFIDENCE_CALIBRATION_PATH)
+    cal.save(CONFIDENCE_CALIBRATION_PATHS[engine][1])
     _print_tables(cal)
 
 
@@ -252,12 +257,39 @@ def main():
     fit_word_confidence()
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    part = parser.add_mutually_exclusive_group()
+    part.add_argument('--misread', action='store_true', help="misread tables only")
+    part.add_argument('--marks', action='store_true', help="mark tables only")
+    part.add_argument(
+        '--word-confidence', action='store_true', help="word confidence only"
+    )
+    parser.add_argument(
+        '--engine',
+        choices=sorted(CONFIDENCE_CALIBRATION_PATHS),
+        default='tesseract',
+        help=(
+            "OCR engine whose confidence tables to fit; for engines other than "
+            "Tesseract, only those (default: %(default)s)"
+        ),
+    )
+    args = parser.parse_args()
+    if args.misread and args.engine != 'tesseract':
+        parser.error("the misread tables do not depend on the OCR engine")
+    return args
+
+
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--misread']:
+    args = _parse_args()
+    if args.misread:
         fit_misread()
-    elif sys.argv[1:] == ['--marks']:
-        fit_marks()
-    elif sys.argv[1:] == ['--word-confidence']:
-        fit_word_confidence()
+    elif args.marks:
+        fit_marks(args.engine)
+    elif args.word_confidence:
+        fit_word_confidence(args.engine)
+    elif args.engine != 'tesseract':
+        fit_marks(args.engine)
+        fit_word_confidence(args.engine)
     else:
         main()

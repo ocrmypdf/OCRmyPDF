@@ -510,7 +510,44 @@ def _run_tesseract(job: OcrJob) -> OcrJob:
     return job
 
 
-def build_ocr(workdir: Path, split: str, pages_per_lang: int = 4) -> list[OcrJob]:
+ENGINES = ('tesseract', 'rapidocr')
+
+
+def _ocr_runner(engine: str) -> Callable[[OcrJob], OcrJob]:
+    if engine == 'tesseract':
+        return _run_tesseract
+    if engine == 'rapidocr':
+        import rapidocr_run
+
+        return rapidocr_run.run_rapidocr
+    raise ValueError(f"unknown OCR engine {engine!r}")
+
+
+def _hocr_path(path: Path, engine: str) -> Path:
+    """Where an engine's hOCR goes: Tesseract's beside the images.
+
+    Other engines' go in a sibling directory named for the engine, so that
+    every engine reads the same images.
+    """
+    if engine == 'tesseract':
+        return path
+    return path.parent.with_name(f'{path.parent.name}_{engine}') / path.name
+
+
+def _run_jobs(jobs: list[OcrJob], engine: str) -> list[OcrJob]:
+    """OCR the jobs not yet OCR'd, in parallel; keep those with hOCR."""
+    todo = [j for j in jobs if not j.hocr.exists()]
+    if todo:
+        # RapidOCR's engines use far more memory than Tesseract
+        workers = None if engine == 'tesseract' else 16
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(_ocr_runner(engine), todo))
+    return [j for j in jobs if j.hocr.exists()]
+
+
+def build_ocr(
+    workdir: Path, split: str, pages_per_lang: int = 4, engine: str = 'tesseract'
+) -> list[OcrJob]:
     """Render, degrade and OCR text pages, and OCR photographs."""
     workdir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(f'ocr{split}')
@@ -521,22 +558,21 @@ def build_ocr(workdir: Path, split: str, pages_per_lang: int = 4) -> list[OcrJob
             image = workdir / f'{split}-{lang}-{i}.png'
             if not image.exists():
                 render_page(doc, lang, image, rng)
-            jobs.append(
-                OcrJob(
-                    f'{lang}-{i}', lang, image, image.with_suffix('.hocr'), 'text', doc
-                )
-            )
+            hocr = _hocr_path(image.with_suffix('.hocr'), engine)
+            jobs.append(OcrJob(f'{lang}-{i}', lang, image, hocr, 'text', doc))
     text_pages = [j for j in jobs if j.label == 'text']
     for image, lang in garbage_images(workdir, split, text_pages):
-        hocr = workdir / f'{split}-{image.stem}-{lang}.hocr'
+        hocr = _hocr_path(workdir / f'{split}-{image.stem}-{lang}.hocr', engine)
         jobs.append(OcrJob(image.stem, lang, image, hocr, 'garbage'))
-    with ProcessPoolExecutor() as pool:
-        jobs = list(pool.map(_run_tesseract, jobs))
-    return [j for j in jobs if j.hocr.exists()]
+    return _run_jobs(jobs, engine)
 
 
 def build_degraded_ocr(
-    workdir: Path, split: str, pages_per_lang: int, severities=(1, 2, 3)
+    workdir: Path,
+    split: str,
+    pages_per_lang: int,
+    severities=(1, 2, 3),
+    engine: str = 'tesseract',
 ) -> list[OcrJob]:
     """Text pages rendered as poor scans and OCR'd, for word accuracy truth."""
     workdir.mkdir(parents=True, exist_ok=True)
@@ -550,18 +586,20 @@ def build_degraded_ocr(
                 if not image.exists():
                     render_page(doc, lang, image, rng, severity=sev)
                 name = f'{lang}-{i}-s{sev}'
-                hocr = image.with_suffix('.hocr')
+                hocr = _hocr_path(image.with_suffix('.hocr'), engine)
                 jobs.append(OcrJob(name, lang, image, hocr, 'text', doc))
-    with ProcessPoolExecutor() as pool:
-        jobs = list(pool.map(_run_tesseract, jobs))
-    return [j for j in jobs if j.hocr.exists()]
+    return _run_jobs(jobs, engine)
 
 
 TABLE_LANGS = ('eng', 'fra', 'deu', 'spa', 'rus')
 
 
 def build_table_ocr(
-    workdir: Path, split: str, pages_per_lang: int, severities=(0, 1, 2, 3)
+    workdir: Path,
+    split: str,
+    pages_per_lang: int,
+    severities=(0, 1, 2, 3),
+    engine: str = 'tesseract',
 ) -> list[OcrJob]:
     """Ruled tables of figures among prose, scanned and OCR'd."""
     workdir.mkdir(parents=True, exist_ok=True)
@@ -578,11 +616,9 @@ def build_table_ocr(
                     prose, table_rows(prose, rng), lang, image, rng, sev
                 )
                 name = f'{lang}-{i}-t{sev}'
-                hocr = image.with_suffix('.hocr')
+                hocr = _hocr_path(image.with_suffix('.hocr'), engine)
                 jobs.append(OcrJob(name, lang, image, hocr, 'text', drawn))
-    with ProcessPoolExecutor() as pool:
-        jobs = list(pool.map(_run_tesseract, jobs))
-    return [j for j in jobs if j.hocr.exists()]
+    return _run_jobs(jobs, engine)
 
 
 def iter_ocr_pages(jobs: list[OcrJob]) -> Iterator[tuple[OcrJob, object]]:

@@ -18,7 +18,10 @@ from ocrmypdf._plausibility._calibration import (
     CalibrationSet,
     Table,
 )
-from ocrmypdf._plausibility._scorer import Scorer
+from ocrmypdf._plausibility._scorer import (
+    CONFIDENCE_CALIBRATION_PATHS,
+    Scorer,
+)
 from ocrmypdf._plausibility._signals import Token
 from ocrmypdf.hocrtransform import HocrParser
 
@@ -299,3 +302,72 @@ def test_numbers_and_marks_without_confidence_say_nothing():
     for text in ('|', '431', '$4,228.08', 'a'):
         token = Token(text)
         assert scorer._misread_llr(token, scorer.raw_scores(token)) == 0.0
+
+
+def _tables(cal: Calibration | None) -> dict | None:
+    return cal.to_dict() if cal is not None else None
+
+
+@pytest.mark.parametrize('engine', ['tesseract', 'rapidocr'])
+def test_confidence_calibrations_follow_the_engine(engine):
+    """Each OCR engine's confidence means something different."""
+    marks_path, words_path = CONFIDENCE_CALIBRATION_PATHS[engine]
+    scorer = Scorer(['eng'], engine=engine)
+    assert _tables(scorer.mark_calibration) == Calibration.load(marks_path).to_dict()
+    assert (
+        _tables(scorer.word_confidence_calibration)
+        == Calibration.load(words_path).to_dict()
+    )
+
+
+def test_tesseract_is_the_default_engine():
+    default, tesseract = Scorer(['eng']), Scorer(['eng'], engine='tesseract')
+    assert _tables(default.mark_calibration) == _tables(tesseract.mark_calibration)
+    assert _tables(default.word_confidence_calibration) == _tables(
+        tesseract.word_confidence_calibration
+    )
+
+
+def test_rapidocr_confidence_is_not_read_as_tesseract_confidence():
+    tesseract, rapidocr = Scorer(['eng']), Scorer(['eng'], engine='rapidocr')
+    assert _tables(rapidocr.mark_calibration) != _tables(tesseract.mark_calibration)
+    assert _tables(rapidocr.word_confidence_calibration) != _tables(
+        tesseract.word_confidence_calibration
+    )
+
+
+def test_unknown_engine_confidence_is_ignored():
+    """Without a calibration for the engine, its confidence says nothing.
+
+    Numbers and marks are then unjudged, and words judged by spelling alone.
+    """
+    scorer = Scorer(['eng'], engine='some-other-ocr')
+    assert scorer.mark_calibration is None
+    assert scorer.word_confidence_calibration is None
+    spelling = Scorer(['eng'], word_confidence_calibration=None)
+    for text in ('|', '431', 'committee', 'cece'):
+        for conf in (0.1, 0.95):
+            token = Token(text, confidence=conf)
+            raw = scorer.raw_scores(token)
+            if text in ('|', '431'):
+                assert scorer._misread_llr(token, raw) == 0.0
+            else:
+                assert scorer._misread_llr(token, raw) == spelling._misread_llr(
+                    token, raw
+                )
+
+
+def test_explicit_confidence_calibrations_override_the_engine():
+    marks = _confidence_only(-3.0, 2.0)
+    word_conf = _confidence_only(-2.0, 1.0)
+    scorer = Scorer(
+        ['eng'],
+        engine='some-other-ocr',
+        mark_calibration=marks,
+        word_confidence_calibration=word_conf,
+    )
+    assert scorer.mark_calibration is marks
+    assert scorer.word_confidence_calibration is word_conf
+    scorer = Scorer(['eng'], engine='rapidocr', mark_calibration=None)
+    assert scorer.mark_calibration is None
+    assert scorer.word_confidence_calibration is not None
