@@ -125,7 +125,7 @@ def _ink_from_components(space: str, comps: list[float]) -> Ink:
     if space == 'cmyk' and len(comps) == 4:
         c, m, y, k = comps
         if c <= eps and m <= eps and y <= eps:
-            return Ink.mono if k <= eps else Ink.gray
+            return Ink.mono if k >= 1 - eps else Ink.gray
         return Ink.color
     return Ink.color  # conservative-to-color
 
