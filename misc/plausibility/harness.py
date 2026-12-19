@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import random
 import unicodedata
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -142,12 +143,52 @@ def degraded_docs(
         )
 
 
+TABLE_DIR = OCR_DIR.with_name('tables')
+TABLE_SEVERITIES = (0, 1, 2, 3)
+
+
+def table_docs(
+    split: str, pages_per_lang: int = 8, severities: tuple[int, ...] = TABLE_SEVERITIES
+) -> Iterator[Doc]:
+    """Ruled tables of figures among prose, OCR'd; the drawn text is the truth."""
+    jobs = corpus.build_table_ocr(TABLE_DIR, split, pages_per_lang, severities)
+    for job, page in corpus.iter_ocr_pages(jobs):
+        locale = next(k for k, v in corpus.LOCALES.items() if v == job.lang)
+        severity = job.name.rsplit('-t', 1)[1]
+        yield Doc(
+            f'table_t{severity}', locale, (job.lang,), page=page, original=job.lines
+        )
+
+
+def correct_words(truth: list[str], ocr: list[str], unordered: bool) -> list[bool]:
+    """Which OCR words match the true text.
+
+    Words are aligned in order first. When ``unordered``, as for tables and
+    columns that OCR may read in another order, a word left over is also
+    correct if the truth has an unmatched copy of it.
+    """
+    matcher = SequenceMatcher(None, truth, ocr, autojunk=False)
+    correct = [False] * len(ocr)
+    matched_truth = [False] * len(truth)
+    for block in matcher.get_matching_blocks():
+        correct[block.b : block.b + block.size] = [True] * block.size
+        matched_truth[block.a : block.a + block.size] = [True] * block.size
+    if unordered:
+        spare = Counter(w for w, m in zip(truth, matched_truth, strict=True) if not m)
+        for i, word in enumerate(ocr):
+            if not correct[i] and spare[word] > 0:
+                spare[word] -= 1
+                correct[i] = True
+    return correct
+
+
 def ocr_word_truth(doc: Doc) -> list[list[tuple[Token, bool]]] | None:
     """Each OCR line's words, and whether each matches the rendered text.
 
     OCR words are aligned to the words rendered on the page; a word counts
-    as correct only if it is in an aligned run of identical words. Pages in
-    scripts written without spaces between words have no word truth.
+    as correct only if it is in an aligned run of identical words, or, in a
+    table, if it matches a word no aligned run took. Pages in scripts written
+    without spaces between words have no word truth.
     """
     assert doc.page is not None and doc.original is not None
     if doc.langs[0] not in WORD_SCRIPTS:
@@ -163,11 +204,7 @@ def ocr_word_truth(doc: Doc) -> list[list[tuple[Token, bool]]] | None:
         for line in doc.page.iter_by_class(*LINE_CLASSES)  # type: ignore[attr-defined]
     ]
     ocr = [norm(t.text) for line in lines for t in line]
-    matcher = SequenceMatcher(None, truth, ocr, autojunk=False)
-    correct = [False] * len(ocr)
-    for block in matcher.get_matching_blocks():
-        correct[block.b : block.b + block.size] = [True] * block.size
-    flags = iter(correct)
+    flags = iter(correct_words(truth, ocr, unordered=doc.kind.startswith('table')))
     return [[(t, next(flags)) for t in line] for line in lines]
 
 

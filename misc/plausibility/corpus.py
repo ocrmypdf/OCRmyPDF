@@ -303,7 +303,7 @@ def render_page(
     lines: list[str], lang: str, out: Path, rng: random.Random, severity: int = 0
 ) -> None:
     """Render text as a degraded scan; a higher severity degrades it more."""
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    from PIL import Image, ImageDraw, ImageFont
 
     if lang in CJK_FONT_INDEX:
         font_path, index = FONTS['cjk'], CJK_FONT_INDEX[lang]
@@ -328,6 +328,13 @@ def render_page(
         y += int(size * 1.6)
         if y > 2100:
             break
+    _degrade(img, rng, severity).save(out)
+
+
+def _degrade(img, rng: random.Random, severity: int):
+    """Scan an image: mildly at severity 0, as a poor scan at 1 to 3."""
+    from PIL import Image, ImageFilter
+
     if severity == 0:
         if rng.random() < 0.7:
             img = img.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.2)))
@@ -346,7 +353,87 @@ def render_page(
         img = Image.blend(img, noise, 0.2)
         cut = rng.randint(150, 200)
         img = img.point(lambda v: 255 if v > cut else 0)
-    img.save(out)
+    return img
+
+
+def table_rows(prose: list[str], rng: random.Random) -> list[list[str]]:
+    """A header of words, then rows of a ledger, as cells."""
+    words = [w for line in prose for w in line.split() if w.isalpha()] or ['Total']
+    rows = [line.split() for line in numeric_document(rng, rng.randint(10, 20))]
+    width = min(len(r) for r in rows)
+    rows = [r[:width] for r in rows]
+    header = [rng.choice(words)[:12] for _ in range(width)]
+    return [header, *rows]
+
+
+def render_table_page(
+    prose: list[str],
+    rows: list[list[str]],
+    lang: str,
+    out: Path,
+    rng: random.Random,
+    severity: int = 0,
+) -> list[str]:
+    """Render prose around a ruled table, as a scan; return the lines drawn.
+
+    Rules, boxes and margin bars are what turn into stray marks in OCR.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    font_path = FONTS.get(lang) or rng.choice([FONTS['default'], FONTS['serif']])
+    size = rng.choice([22, 26, 30])
+    font = ImageFont.truetype(font_path, size)
+    img = Image.new('L', (1700, 2200), 255)
+    draw = ImageDraw.Draw(img)
+    rule = rng.randint(1, 4)
+    pad = int(size * rng.uniform(0.3, 0.8))
+    pitch = int(size * 1.6)
+    drawn: list[str] = []
+    y = 150
+    before = rng.randint(2, 6)
+    for line in prose[:before]:
+        draw.text((150, y), line[:60], fill=0, font=font)
+        drawn.append(line[:60])
+        y += pitch
+    y += pitch
+    col_w = [
+        int(max(font.getlength(r[c]) for r in rows)) + 2 * pad
+        for c in range(len(rows[0]))
+    ]
+    xs = [150]
+    for w in col_w:
+        xs.append(xs[-1] + w)
+    style = rng.choice(['grid', 'rows', 'box', 'header'])
+    top = y
+    row_h = size + 2 * pad
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            draw.text((xs[c] + pad, y + pad), cell, fill=0, font=font)
+        drawn.append(' '.join(row))
+        if style in ('grid', 'rows') or (style == 'header' and r == 0):
+            draw.line([(xs[0], y + row_h), (xs[-1], y + row_h)], fill=0, width=rule)
+        y += row_h
+        if y > 1900:
+            break
+    if style in ('grid', 'box', 'rows'):
+        draw.rectangle([xs[0], top, xs[-1], y], outline=0, width=rule)
+    if style == 'grid':
+        for x in xs[1:-1]:
+            draw.line([(x, top), (x, y)], fill=0, width=rule)
+    y += pitch
+    for line in prose[before:]:
+        if y > 2050:
+            break
+        draw.text((150, y), line[:60], fill=0, font=font)
+        drawn.append(line[:60])
+        y += pitch
+    if rng.random() < 0.4:  # page border
+        draw.rectangle([80, 80, 1620, 2120], outline=0, width=rng.randint(1, 5))
+    if rng.random() < 0.3:  # change bar in the margin
+        y0 = rng.randint(150, 1500)
+        draw.line([(110, y0), (110, y0 + rng.randint(100, 500))], fill=0, width=4)
+    _degrade(img, rng, severity).save(out)
+    return drawn
 
 
 def _line_art(out: Path, rng: random.Random) -> None:
@@ -465,6 +552,34 @@ def build_degraded_ocr(
                 name = f'{lang}-{i}-s{sev}'
                 hocr = image.with_suffix('.hocr')
                 jobs.append(OcrJob(name, lang, image, hocr, 'text', doc))
+    with ProcessPoolExecutor() as pool:
+        jobs = list(pool.map(_run_tesseract, jobs))
+    return [j for j in jobs if j.hocr.exists()]
+
+
+TABLE_LANGS = ('eng', 'fra', 'deu', 'spa', 'rus')
+
+
+def build_table_ocr(
+    workdir: Path, split: str, pages_per_lang: int, severities=(0, 1, 2, 3)
+) -> list[OcrJob]:
+    """Ruled tables of figures among prose, scanned and OCR'd."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    jobs: list[OcrJob] = []
+    for locale, lang in LOCALES.items():
+        if lang not in TABLE_LANGS:
+            continue
+        docs = documents(locale, split, lines=12, seed=1)
+        for i, prose in enumerate(docs[:pages_per_lang]):
+            for sev in severities:
+                rng = random.Random(f'table{split}{lang}{i}{sev}')
+                image = workdir / f'{split}-{lang}-{i}-t{sev}.png'
+                drawn = render_table_page(
+                    prose, table_rows(prose, rng), lang, image, rng, sev
+                )
+                name = f'{lang}-{i}-t{sev}'
+                hocr = image.with_suffix('.hocr')
+                jobs.append(OcrJob(name, lang, image, hocr, 'text', drawn))
     with ProcessPoolExecutor() as pool:
         jobs = list(pool.map(_run_tesseract, jobs))
     return [j for j in jobs if j.hocr.exists()]

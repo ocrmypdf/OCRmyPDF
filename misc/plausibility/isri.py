@@ -18,12 +18,13 @@ import argparse
 import subprocess
 import sys
 import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from difflib import SequenceMatcher
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+
+from harness import correct_words  # noqa: E402
 
 from ocrmypdf._plausibility._scorer import (  # noqa: E402
     LINE_CLASSES,
@@ -37,7 +38,8 @@ from ocrmypdf.hocrtransform import HocrParser  # noqa: E402
 LANGS = {'spn': 'spa'}  # sets not in English
 
 
-# The transcriptions use plain quotes and hyphens; Tesseract prefers typographic
+# The transcriptions use plain quotes, hyphens and a double hyphen for a dash;
+# Tesseract prefers typographic
 _PLAIN = str.maketrans(
     {
         '\u2018': "'",
@@ -45,7 +47,7 @@ _PLAIN = str.maketrans(
         '\u201c': '"',
         '\u201d': '"',
         '\u2013': '-',
-        '\u2014': '-',
+        '\u2014': '--',
     }
 )
 
@@ -96,27 +98,6 @@ def _zoned_lines(hocr: Path, zones):
     return [line for _, _, line in sorted(keyed, key=lambda k: k[:2])]
 
 
-def _correct_words(truth: list[str], ocr: list[str]) -> list[bool]:
-    """Which OCR words match the transcription.
-
-    Words are aligned in order first. Tables and columns may be transcribed
-    in another order than OCR reads them, so a word left over is also correct
-    if the transcription has an unmatched copy of it.
-    """
-    matcher = SequenceMatcher(None, truth, ocr, autojunk=False)
-    correct = [False] * len(ocr)
-    matched_truth = [False] * len(truth)
-    for block in matcher.get_matching_blocks():
-        correct[block.b : block.b + block.size] = [True] * block.size
-        matched_truth[block.a : block.a + block.size] = [True] * block.size
-    spare = Counter(w for w, m in zip(truth, matched_truth, strict=True) if not m)
-    for i, word in enumerate(ocr):
-        if not correct[i] and spare[word] > 0:
-            spare[word] -= 1
-            correct[i] = True
-    return correct
-
-
 def evaluate_page(scorer: Scorer, hocr: Path, truth_txt: Path, uzn: Path):
     lines = [list(tokenize(line_tokens(ln))) for ln in _zoned_lines(hocr, _zones(uzn))]
     ocr = [t for line in lines for t in line]
@@ -125,7 +106,7 @@ def evaluate_page(scorer: Scorer, hocr: Path, truth_txt: Path, uzn: Path):
     text = truth_txt.read_text(encoding='latin-1')  # ISO 8859-1
     truth = [_norm(t.text) for row in text.splitlines() for t in tokenize(row)]
     words = [_norm(t.text) for t in ocr]
-    correct = _correct_words(truth, words)
+    correct = correct_words(truth, words, unordered=True)
     words = [ok for t, ok in zip(ocr, correct, strict=True) if judges_misread(t)]
     ev = scorer.empty()
     for line in lines:

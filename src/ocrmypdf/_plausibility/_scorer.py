@@ -43,6 +43,10 @@ BIN_SPECS: dict[str, BinSpec] = {
 
 CALIBRATION_PATH = Path(__file__).with_name('calibration.json')
 MISREAD_CALIBRATION_PATH = Path(__file__).with_name('calibration_misread.json')
+MARK_CALIBRATION_PATH = Path(__file__).with_name('calibration_marks.json')
+WORD_CONFIDENCE_CALIBRATION_PATH = Path(__file__).with_name(
+    'calibration_word_confidence.json'
+)
 
 # Languages whose words, as OCR splits them, have shown no evidence of word
 # accuracy: Tesseract adds and drops spaces between CJK words, and these word
@@ -85,6 +89,16 @@ class Scorer:
             of a genuine word against a misread one, for estimating word
             accuracy, per language or pooled. By default the packaged one, if
             there is one; None takes misreads for garbage.
+        mark_calibration: Maps raw signal scores of numbers, symbols and
+            single letters, whose spelling says little, to log-likelihood
+            ratios of a correct reading against an OCR error, from the OCR
+            engine's confidence and their shape; tokens without a
+            confidence are not judged. By default the packaged one, fitted
+            to Tesseract, if there is one; None leaves them unjudged.
+        word_confidence_calibration: Maps the OCR engine's confidence in a
+            word to a log-likelihood ratio of a correct reading, added to
+            what the word's spelling shows. By default the packaged one,
+            fitted to Tesseract, if there is one; None ignores confidence.
     """
 
     def __init__(
@@ -95,6 +109,8 @@ class Scorer:
         weights: Mapping[str, float] | None = None,
         calibration: Calibration | None | str = 'default',
         misread_calibration: CalibrationSet | Calibration | None | str = 'default',
+        mark_calibration: Calibration | None | str = 'default',
+        word_confidence_calibration: Calibration | None | str = 'default',
     ):
         if models is None:
             languages = list(languages or ('eng',))
@@ -123,6 +139,23 @@ class Scorer:
             misread_calibration = CalibrationSet(misread_calibration)
         assert not isinstance(misread_calibration, str | Calibration)
         self.misread_calibration = misread_calibration
+        if mark_calibration == 'default':
+            mark_calibration = (
+                Calibration.load(MARK_CALIBRATION_PATH)
+                if MARK_CALIBRATION_PATH.exists() and misread_calibration is not None
+                else None
+            )
+        assert not isinstance(mark_calibration, str)
+        self.mark_calibration = mark_calibration
+        if word_confidence_calibration == 'default':
+            word_confidence_calibration = (
+                Calibration.load(WORD_CONFIDENCE_CALIBRATION_PATH)
+                if WORD_CONFIDENCE_CALIBRATION_PATH.exists()
+                and misread_calibration is not None
+                else None
+            )
+        assert not isinstance(word_confidence_calibration, str)
+        self.word_confidence_calibration = word_confidence_calibration
         if weights is None:
             weights = calibration.weights if calibration else DEFAULT_WEIGHTS
         self.weights = dict(weights)
@@ -161,14 +194,15 @@ class Scorer:
     def _misread_llr(self, token: Token, raw: Mapping[str, float]) -> float:
         """Combined log-likelihood ratio of a genuine word against a misread.
 
-        Only words are judged; a number or symbol says nothing either way,
-        nor does a word in a script no loaded language uses. Nor does a run
-        of CJK, where one misread character among many barely
-        changes how plausible the run looks.
+        Words are judged by their spelling, but a word in a script no loaded
+        language uses says nothing either way. Nor does a run of CJK, where
+        one misread character among many barely changes how plausible the
+        run looks. Numbers, symbols and single letters are judged by the
+        mark calibration, if there is one.
         """
         assert self.misread_calibration is not None
         if not judges_misread(token):
-            return 0.0
+            return self._mark_llr(token, raw)
         core = _strip_wrapping(token.text) or token.text
         if not any(m.coverage(core) >= 0.9 for m, _ in self.models):
             return 0.0  # no loaded language writes it; a misread is a guess
@@ -176,7 +210,9 @@ class Scorer:
         if lang in NO_MISREAD_EVIDENCE:
             return 0.0
         cal = self.misread_calibration.for_language(lang)
-        return sum(cal.weights.get(s, 1.0) * v for s, v in cal.apply(raw).items())
+        return _tabled_llr(cal, raw) + _tabled_llr(
+            self.word_confidence_calibration, raw
+        )
 
     def _misread_language(self, token: Token) -> str | None:
         """The language a word most plausibly belongs to.
@@ -203,6 +239,16 @@ class Scorer:
             if llr is not None and llr > best_llr:
                 best, best_llr = lang, llr
         return best
+
+    def _mark_llr(self, token: Token, raw: Mapping[str, float]) -> float:
+        """Log-likelihood ratio of a correct reading of a number or symbol.
+
+        Judged only with the OCR engine's confidence: the calibration was
+        learned from OCR noise, and shape alone misjudges clean text.
+        """
+        if token.confidence is None or any(script_of(c) == 'CJK' for c in token.text):
+            return 0.0
+        return _tabled_llr(self.mark_calibration, raw)
 
     def raw_scores(self, token: Token) -> dict[str, float]:
         """Each signal's uncalibrated score for one token."""
@@ -247,6 +293,17 @@ class Scorer:
             (line, self.evidence(line_tokens(line)))
             for line in page.iter_by_class(*LINE_CLASSES)
         ]
+
+
+def _tabled_llr(cal: Calibration | None, raw: Mapping[str, float]) -> float:
+    """Weighted sum of the calibrated signals that ``cal`` has tables for."""
+    if cal is None:
+        return 0.0
+    return sum(
+        cal.weights.get(s, 1.0) * cal.tables[s](v)
+        for s, v in raw.items()
+        if s in cal.tables
+    )
 
 
 def judges_misread(token: Token) -> bool:

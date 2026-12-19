@@ -198,3 +198,104 @@ def test_no_misread_judgement_for_languages_without_word_evidence():
     token = Token('patternz')
     assert zh_en._misread_language(token) == 'eng'
     assert zh_en._misread_llr(token, zh_en.raw_scores(token)) != 0.0
+
+
+def _confidence_only(llr_low: float, llr_high: float) -> Calibration:
+    """Confidence under 0.5 counts llr_low, from 0.5 llr_high; nothing else."""
+    spec = BinSpec(0.0, 1.0, 0.5)
+    return Calibration(
+        {'confidence': Table(spec, [llr_low, llr_high, llr_high])},
+        {'confidence': 1.0, 'shape': 0.0, 'hygiene': 0.0},
+    )
+
+
+def test_numbers_and_marks_judged_by_the_mark_calibration():
+    """Numbers and marks are judged by the OCR engine's confidence.
+
+    Their spelling is too short or too numeric to show a misread.
+    """
+    marks = _confidence_only(-3.0, 2.0)
+    scorer = Scorer(['eng'], mark_calibration=marks)
+    for text in ('|', '$2,9275', 'i', '1,234.56'):
+        doubtful = Token(text, confidence=0.1)
+        assert scorer._misread_llr(doubtful, {'confidence': 0.1}) == -3.0
+        sure = Token(text, confidence=0.95)
+        assert scorer._misread_llr(sure, {'confidence': 0.95}) == 2.0
+
+
+def test_mark_calibration_leaves_words_and_cjk_alone():
+    marks = _confidence_only(-3.0, 2.0)
+    scorer = Scorer(['eng'], mark_calibration=marks)
+    word = Token('committee', confidence=0.1)
+    assert scorer._misread_llr(word, scorer.raw_scores(word)) != -3.0
+    cjk = Token('中文', confidence=0.1)
+    assert scorer._misread_llr(cjk, scorer.raw_scores(cjk)) == 0.0
+
+
+def test_without_mark_calibration_numbers_and_marks_say_nothing():
+    scorer = Scorer(['eng'], mark_calibration=None)
+    token = Token('|', confidence=0.1)
+    assert scorer._misread_llr(token, scorer.raw_scores(token)) == 0.0
+
+
+def test_doubtful_stray_marks_lower_word_accuracy(scorer):
+    """Low-confidence marks read from rules and borders are OCR errors."""
+    words = [Token(w, confidence=0.95) for w in ENGLISH.split()]
+    clean = scorer.empty()
+    marked = scorer.empty()
+    for i in range(0, len(words), 8):
+        line = words[i : i + 8]
+        clean = clean + scorer.evidence(line)
+        marks = [Token('|', confidence=0.3), Token(':', confidence=0.25)]
+        marked = marked + scorer.evidence([marks[0], *line, marks[1]])
+    assert clean.accuracy().mean - marked.accuracy().mean > 0.05
+
+
+def test_confident_figures_do_not_lower_word_accuracy(scorer):
+    figures = ['12,500.00', '15.03.2024', '$4,228.08', '35.3%', '431']
+    words = [Token(w, confidence=0.95) for w in ENGLISH.split()]
+    plain = scorer.empty()
+    tabled = scorer.empty()
+    for i in range(0, len(words), 8):
+        line = words[i : i + 8]
+        plain = plain + scorer.evidence(line)
+        nums = [Token(f, confidence=0.95) for f in figures]
+        tabled = tabled + scorer.evidence([*line, *nums])
+    assert tabled.accuracy().mean > plain.accuracy().mean - 0.02
+
+
+def test_word_confidence_adds_to_spelling():
+    """The OCR engine's confidence in a word adds to what its spelling shows."""
+    word_conf = _confidence_only(-2.0, 1.0)
+    scorer = Scorer(['eng'], word_confidence_calibration=word_conf)
+    plain = Scorer(['eng'], word_confidence_calibration=None)
+    for text in ('committee', 'cece'):
+        for conf, delta in ((0.1, -2.0), (0.95, 1.0)):
+            token = Token(text, confidence=conf)
+            raw = scorer.raw_scores(token)
+            spelling = plain._misread_llr(token, raw)
+            assert scorer._misread_llr(token, raw) == pytest.approx(spelling + delta)
+    token = Token('committee')
+    raw = scorer.raw_scores(token)
+    assert scorer._misread_llr(token, raw) == plain._misread_llr(token, raw)
+
+
+def test_spelling_ignores_signals_the_misread_calibration_lacks():
+    """Confidence and box size count only through their own calibrations."""
+    scorer = Scorer(['eng'], word_confidence_calibration=None)
+    bare = Token('committee')
+    measured = Token('committee', confidence=0.1, width=200, line_height=30)
+    assert scorer._misread_llr(measured, scorer.raw_scores(measured)) == (
+        scorer._misread_llr(bare, scorer.raw_scores(bare))
+    )
+
+
+def test_numbers_and_marks_without_confidence_say_nothing():
+    """Without OCR confidence, shape alone is not judged.
+
+    Its tables were learned from OCR noise, not from clean text layers.
+    """
+    scorer = Scorer(['eng'])
+    for text in ('|', '431', '$4,228.08', 'a'):
+        token = Token(text)
+        assert scorer._misread_llr(token, scorer.raw_scores(token)) == 0.0

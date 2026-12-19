@@ -9,6 +9,7 @@ Run from the repository root:
 
 from __future__ import annotations
 
+import math
 import random
 import sys
 from collections import defaultdict
@@ -26,10 +27,14 @@ from ocrmypdf._plausibility._scorer import (  # noqa: E402
     BIN_SPECS,
     CALIBRATION_PATH,
     LINE_CLASSES,
+    MARK_CALIBRATION_PATH,
     MISREAD_CALIBRATION_PATH,
+    WORD_CONFIDENCE_CALIBRATION_PATH,
+    Scorer,
+    judges_misread,
     line_tokens,
 )
-from ocrmypdf._plausibility._signals import tokenize  # noqa: E402
+from ocrmypdf._plausibility._signals import script_of, tokenize  # noqa: E402
 
 CAP = 3000  # tokens per (kind, locale), so no one source dominates
 MISREAD_PER_LOCALE = 200
@@ -102,6 +107,112 @@ def fit_misread():
     CalibrationSet(pooled, by_language).save(MISREAD_CALIBRATION_PATH)
 
 
+MARK_SIGNALS = ('shape', 'confidence', 'geometry')
+
+
+def fit_marks() -> None:
+    """Fit how numbers, symbols and single letters show OCR errors.
+
+    Their spelling says little, so the evidence is mostly Tesseract's
+    confidence, which synthetic misreads cannot supply: the truth is real
+    Tesseract output on rendered pages, including ruled tables of figures,
+    whose rules and borders OCR reads as stray marks.
+    """
+    correct, wrong = [], []
+    for doc in _real_ocr_train_docs():
+        truth = harness.ocr_word_truth(doc)
+        if not truth:
+            continue
+        scorer = harness.scorer_for(doc.langs, calibration=None)
+        for line in truth:
+            for t, ok in line:
+                if judges_misread(t) or any(script_of(c) == 'CJK' for c in t.text):
+                    continue
+                raw = scorer.raw_scores(t)
+                (correct if ok else wrong).append(
+                    {k: v for k, v in raw.items() if k in MARK_SIGNALS}
+                )
+    print(f"mark calibration: correct {len(correct)} wrong {len(wrong)}")
+    specs = {k: BIN_SPECS[k] for k in MARK_SIGNALS}
+    cal = Calibration.fit(correct, wrong, specs)
+    cal.save(MARK_CALIBRATION_PATH)
+    _print_tables(cal)
+
+
+def _real_ocr_train_docs() -> list[harness.Doc]:
+    return [
+        *harness.table_docs('train'),
+        *harness.degraded_docs('train'),
+        *(d for d in harness.ocr_docs('train') if d.kind == 'ocr_text'),
+    ]
+
+
+def _offset_logistic(rows: list[tuple[float, float, int]]) -> tuple[float, float]:
+    """Fit P(correct) = sigmoid(offset + b * x + k) by Newton's method.
+
+    Returns (b, k). The offset's own coefficient is held at one.
+    """
+    b = k = 0.0
+    for _ in range(50):
+        g_b = g_k = h_bb = h_bk = h_kk = 0.0
+        for offset, x, y in rows:
+            z = max(-30.0, min(30.0, offset + b * x + k))
+            p = 1.0 / (1.0 + math.exp(-z))
+            w = p * (1.0 - p)
+            g_b += (y - p) * x
+            g_k += y - p
+            h_bb += w * x * x
+            h_bk += w * x
+            h_kk += w
+        det = h_bb * h_kk - h_bk * h_bk
+        if det <= 0:
+            break
+        db = (h_kk * g_b - h_bk * g_k) / det
+        dk = (h_bb * g_k - h_bk * g_b) / det
+        b, k = b + db, k + dk
+        if abs(db) < 1e-6 and abs(dk) < 1e-6:
+            break
+    return b, k
+
+
+def fit_word_confidence() -> None:
+    """Fit how much Tesseract's confidence in a word adds to its spelling.
+
+    The table is the ratio of confidences of correct and wrong words in real
+    OCR of rendered pages; its weight is fitted with the spelling evidence
+    held fixed, so it counts only what spelling does not already show.
+    """
+    correct, wrong, rows = [], [], []
+    for doc in _real_ocr_train_docs():
+        truth = harness.ocr_word_truth(doc)
+        if not truth:
+            continue
+        scorer = harness.scorer_for(doc.langs, calibration=None)
+        spelling = Scorer(
+            list(doc.langs), mark_calibration=None, word_confidence_calibration=None
+        )
+        for line in truth:
+            for t, ok in line:
+                if t.confidence is None or not judges_misread(t):
+                    continue
+                raw = scorer.raw_scores(t)
+                offset = spelling._misread_llr(t, raw)
+                if offset == 0.0:
+                    continue  # spelling abstains: no language writes it
+                (correct if ok else wrong).append({'confidence': raw['confidence']})
+                rows.append((offset, raw['confidence'], int(ok)))
+    print(f"word confidence: correct {len(correct)} wrong {len(wrong)}")
+    cal = Calibration.fit(
+        correct, wrong, {'confidence': BIN_SPECS['confidence']}, fit_weights=False
+    )
+    table = cal.tables['confidence']
+    b, k = _offset_logistic([(o, table(x), y) for o, x, y in rows])
+    print(f"weight over spelling {b:.3f}, intercept {k:.3f}")
+    cal.weights = {'confidence': b}
+    cal.save(WORD_CONFIDENCE_CALIBRATION_PATH)
+    _print_tables(cal)
+
+
 def main():
     groups: dict[tuple[int, str, str], list[dict]] = defaultdict(list)
     for doc in harness.text_docs('train', per_locale=40):
@@ -137,10 +248,16 @@ def main():
     cal.save(CALIBRATION_PATH)
     _print_tables(cal)
     fit_misread()
+    fit_marks()
+    fit_word_confidence()
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--misread']:
         fit_misread()
+    elif sys.argv[1:] == ['--marks']:
+        fit_marks()
+    elif sys.argv[1:] == ['--word-confidence']:
+        fit_word_confidence()
     else:
         main()

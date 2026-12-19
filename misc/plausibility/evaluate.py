@@ -148,9 +148,11 @@ def main():
 
     # Word accuracy against the text rendered on OCR'd pages, clean and poor
     scan_rows: dict[str, list[tuple[float, float, float]]] = defaultdict(list)
-    for doc in [d for d in docs if d.kind == 'ocr_text'] + list(
-        harness.degraded_docs('test')
-    ):
+    for doc in [
+        *(d for d in docs if d.kind == 'ocr_text'),
+        *harness.degraded_docs('test'),
+        *harness.table_docs('test'),
+    ]:
         if (truth := harness.ocr_word_accuracy(doc)) is None:
             continue
         scorer = harness.scorer_for(doc.langs)
