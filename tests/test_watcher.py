@@ -498,6 +498,7 @@ def test_watcher_aborts_when_output_under_input(tmp_path, watcher_log):
     assert proc.wait(timeout=30) == 9
 
 
+@pytest.mark.skipif(os.name == 'nt', reason="POSIX permission bits")
 def test_watcher_rejects_world_writable_settings_file(data_dirs, watcher_log, tmp_path):
     input_dir, output_dir, processed_dir, work_dir = data_dirs
     settings = tmp_path / 'settings.json'
