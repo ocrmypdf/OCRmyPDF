@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
@@ -213,7 +214,18 @@ def load_language(lang: str) -> tuple[NgramModel, Lexicon]:
     words = extract_wordlist(lang)
     model = NgramModel.from_words(words)
     cache.mkdir(parents=True, exist_ok=True)
-    model.save(model_path)
-    with gzip.open(words_path, 'wt', encoding='utf-8') as f:
-        f.write('\n'.join(words))
+    # Write each file whole under a temporary name, then rename it, so that a
+    # process reading the cache never sees a partly written one
+    tag = f'.{os.getpid()}.{threading.get_ident()}.partial'
+    model_partial = model_path.with_name(model_path.name + tag)
+    words_partial = words_path.with_name(words_path.name + tag)
+    try:
+        model.save(model_partial)
+        with gzip.open(words_partial, 'wt', encoding='utf-8') as f:
+            f.write('\n'.join(words))
+        words_partial.replace(words_path)
+        model_partial.replace(model_path)
+    finally:
+        model_partial.unlink(missing_ok=True)
+        words_partial.unlink(missing_ok=True)
     return model, Lexicon(words)

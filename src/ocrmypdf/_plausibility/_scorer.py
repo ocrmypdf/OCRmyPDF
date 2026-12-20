@@ -130,7 +130,7 @@ class Scorer:
         misread_calibration: CalibrationSet | Calibration | None | str = 'default',
         mark_calibration: Calibration | None | str = 'default',
         word_confidence_calibration: Calibration | None | str = 'default',
-        engine: str = 'tesseract',
+        engine: str | None = 'tesseract',
     ):
         if models is None:
             languages = list(languages or ('eng',))
@@ -160,7 +160,8 @@ class Scorer:
         assert not isinstance(misread_calibration, str | Calibration)
         self.misread_calibration = misread_calibration
         self.engine = engine
-        mark_path, word_path = CONFIDENCE_CALIBRATION_PATHS.get(engine, (None, None))
+        paths = CONFIDENCE_CALIBRATION_PATHS.get(engine) if engine else None
+        mark_path, word_path = paths or (None, None)
         if mark_calibration == 'default':
             mark_calibration = _load_if_judging(mark_path, misread_calibration)
         assert not isinstance(mark_calibration, str)

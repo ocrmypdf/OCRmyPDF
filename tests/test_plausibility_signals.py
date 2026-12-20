@@ -212,3 +212,39 @@ class TestNgram:
         model.save(path)
         loaded = NgramModel.load(path)
         assert loaded.llr('thinking') == pytest.approx(model.llr('thinking'))
+
+
+class TestLanguageCache:
+    WORDS = ['house', 'garden', 'window', 'river']
+
+    @pytest.fixture
+    def cache(self, tmp_path, monkeypatch):
+        from ocrmypdf._plausibility import _ngram
+
+        monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+        monkeypatch.setattr(_ngram, 'extract_wordlist', lambda lang: self.WORDS)
+        _ngram.load_language.cache_clear()
+        yield tmp_path / 'ocrmypdf' / 'plausibility'
+        _ngram.load_language.cache_clear()
+
+    def test_builds_and_caches(self, cache):
+        from ocrmypdf._plausibility._ngram import load_language
+
+        _model, lexicon = load_language('xyz')
+        assert 'garden' in lexicon
+        assert sorted(p.name for p in cache.iterdir()) == [
+            'xyz.ngram.json.gz',
+            'xyz.words.txt.gz',
+        ]
+
+    def test_interrupted_write_leaves_no_model(self, cache, monkeypatch):
+        from ocrmypdf._plausibility import _ngram
+
+        def save_partly(self, path):
+            path.write_bytes(b'\x1f\x8b')
+            raise OSError("disk full")
+
+        monkeypatch.setattr(_ngram.NgramModel, 'save', save_partly)
+        with pytest.raises(OSError):
+            _ngram.load_language('xyz')
+        assert not (cache / 'xyz.ngram.json.gz').exists()

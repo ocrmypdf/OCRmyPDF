@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 if TYPE_CHECKING:
+    from ocrmypdf._plausibility import Evidence
     from ocrmypdf.hocrtransform import OcrElement
 
 import PIL
@@ -110,6 +111,9 @@ class PageResult(NamedTuple):
 
     ocr_tree: OcrElement | None = None
     """Direct OcrElement tree (when using generate_ocr() API)."""
+
+    plausibility: Evidence | None = None
+    """Evidence on whether the page's OCR is plausible text."""
 
 
 class HOCRResultEncoder(json.JSONEncoder):

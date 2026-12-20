@@ -564,6 +564,41 @@ class Evidence:
             _cell_quantile(weights, _ACC_EDGES, 1.0 - tail),
         )
 
+    def overall_accuracy(self, *, credibility: float = 0.9) -> Estimate:
+        """The share of correct words over all lines.
+
+        The fraction of text lines, as :meth:`rule` estimates it, times word
+        accuracy, as :meth:`accuracy` estimates it, with their posteriors
+        taken as independent. This counts both garbage lines and misread
+        words against the OCR, so it is the figure to report to users.
+
+        Args:
+            credibility: Mass of the equal-tailed credible interval.
+        """
+        theta = self.posterior()
+        phi = [sum(row) for row in self._read.joint(JEFFREYS)]
+        cells = sorted(
+            (t * p, wt * wp)
+            for t, wt in zip(_GRID, theta, strict=True)
+            if wt > 1e-12
+            for p, wp in zip(_ACC_GRID, phi, strict=True)
+            if wp > 1e-12
+        )
+        total = sum(w for _, w in cells)
+        mean = sum(v * w for v, w in cells) / total
+        tail = (1.0 - credibility) / 2.0
+        low = high = cells[-1][0]
+        seen = 0.0
+        found_low = False
+        for value, weight in cells:
+            seen += weight / total
+            if not found_low and seen >= tail:
+                low, found_low = value, True
+            if seen >= 1.0 - tail:
+                high = value
+                break
+        return Estimate(mean, low, high)
+
     def classify(
         self,
         context: Evidence | None = None,

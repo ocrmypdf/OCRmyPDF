@@ -528,6 +528,20 @@ class OcrEngine(ABC):
         return False
 
     @staticmethod
+    def confidence_profile() -> str | None:
+        """Name the scale on which this engine reports word confidence.
+
+        OCRmyPDF judges the plausibility of each page's OCR to estimate its
+        accuracy, and uses word confidences where it knows what they mean on
+        this engine. Engines that share a profile report confidence alike.
+
+        Returns:
+            ``'tesseract'`` or ``'rapidocr'`` for a built-in profile, or None,
+            the default, to have confidence ignored.
+        """
+        return None
+
+    @staticmethod
     def generate_ocr(
         input_file: Path,
         options: OcrOptions,

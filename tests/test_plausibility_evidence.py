@@ -381,3 +381,24 @@ class TestMisreadEvidence:
                     misread=[3.0] * good + [-3.0] * bad,
                 )
         assert (a + b).accuracy() == together.accuracy()
+
+
+class TestOverallAccuracy:
+    """The share of correct words over all lines: text lines times accuracy."""
+
+    def test_mean_is_text_fraction_times_word_accuracy(self):
+        ev = Evidence()
+        for _ in range(20):
+            ev.add_line([{'s': 4.0}] * 8, misread=[4.0] * 7 + [-4.0])
+        for _ in range(5):
+            ev.add_line([{'s': -4.0}] * 8, misread=[-4.0] * 8)
+        overall = ev.overall_accuracy()
+        expected = ev.rule().mean * ev.accuracy().mean
+        assert overall.mean == pytest.approx(expected, abs=1e-6)
+        assert overall.low < overall.mean < overall.high
+
+    def test_garbage_scores_low(self):
+        ev = Evidence()
+        for _ in range(20):
+            ev.add_line([{'s': -4.0}] * 8, misread=[-4.0] * 8)
+        assert ev.overall_accuracy().high < 0.2
