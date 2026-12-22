@@ -11,7 +11,7 @@ import pytest
 from ocrmypdf._exec import tesseract
 from ocrmypdf._metadata import _set_language
 from ocrmypdf.exceptions import MissingDependencyError
-from ocrmypdf.languages import iso_639_2_from_3
+from ocrmypdf.languages import bcp47_from_tesseract, iso_639_2_from_3
 
 from .conftest import check_ocrmypdf, is_macos, run_ocrmypdf_api
 
@@ -118,5 +118,31 @@ def test_set_language_does_not_overwrite():
 
 def test_set_language_unknown():
     pdf = pikepdf.new()
-    _set_language(pdf, ['chi_sim'])
+    _set_language(pdf, ['klz'])
     assert pikepdf.Name.Lang not in pdf.Root
+
+
+@pytest.mark.parametrize(
+    'lang, expected',
+    [
+        ('deu', 'de'),
+        ('chi_sim', 'zh-Hans'),
+        ('chi_tra', 'zh-Hant'),
+        ('srp_latn', 'sr-Latn'),
+        ('uzb_cyrl', 'uz-Cyrl'),
+        ('deu_latf', 'de-Latf'),
+        ('jpn_vert', 'ja'),
+        ('spa_old', 'es'),
+        ('osd', ''),
+        ('klz_latn', ''),
+        ('', ''),
+    ],
+)
+def test_bcp47_from_tesseract(lang, expected):
+    assert bcp47_from_tesseract(lang) == expected
+
+
+def test_set_language_suffixed_code():
+    pdf = pikepdf.new()
+    _set_language(pdf, ['chi_sim', 'eng'])
+    assert pdf.Root.Lang == 'zh-Hans'

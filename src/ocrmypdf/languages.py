@@ -865,3 +865,31 @@ def iso_639_2_from_3(iso3: str) -> str:
     if data is None:
         return ""
     return data.alpha_2 or iso3
+
+
+# Tesseract names some language packs with a suffix after the ISO 639 code.
+# Where the suffix names a script, it maps to a BCP 47 script subtag. Other
+# suffixes, such as ``vert`` (vertical text) or ``old`` (historical spelling),
+# have no BCP 47 equivalent, so only the base language is kept.
+_TESSERACT_SCRIPT_SUFFIXES = {
+    'sim': 'Hans',
+    'tra': 'Hant',
+    'latn': 'Latn',
+    'cyrl': 'Cyrl',
+    'latf': 'Latf',
+    'frak': 'Latf',
+}
+
+
+def bcp47_from_tesseract(lang: str) -> str:
+    """Convert a Tesseract language code to a BCP 47 language tag.
+
+    Handles plain ISO 639 codes such as ``deu``, as well as Tesseract's
+    suffixed codes such as ``chi_sim`` (``zh-Hans``) or ``jpn_vert`` (``ja``).
+    Returns an empty string if the language is not recognized.
+    """
+    base, _, suffix = lang.partition('_')
+    tag = iso_639_2_from_3(base)
+    if tag and suffix in _TESSERACT_SCRIPT_SUFFIXES:
+        tag = f'{tag}-{_TESSERACT_SCRIPT_SUFFIXES[suffix]}'
+    return tag
