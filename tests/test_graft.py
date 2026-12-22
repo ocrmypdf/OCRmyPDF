@@ -336,6 +336,31 @@ def test_strip_hidden_text_object_with_malformed_td(operand):
     assert _stripped(b'BT 3 Tr 0 %s TD (h) Tj ET' % operand) == b'3 Tr'
 
 
+@pytest.mark.parametrize(
+    'operand',
+    [b'', b'/X', b'(3)', b'true', b'3.5', b'3.0', b'0.0', b'8', b'-1', b'3 3', b'3 0'],
+)
+def test_strip_keeps_text_after_malformed_tr(operand):
+    """Text after a Tr that is not a valid mode is kept, not an error.
+
+    Viewers disagree on what such a Tr does, so the text after it may be
+    visible, and the Tr itself must stay where it is.
+    """
+    reference = pikepdf.Pdf.new()
+    for before in (b'0', b'3'):
+        content = b'BT %s Tr %s Tr (t) Tj ET' % (before, operand)
+        assert _stripped(content) == pikepdf.unparse_content_stream(
+            pikepdf.parse_content_stream(pikepdf.Stream(reference, content))
+        )
+
+
+def test_strip_malformed_tr_does_not_replace_earlier_tr():
+    """A malformed Tr does not make an earlier valid Tr redundant."""
+    assert _stripped(b'BT 3 Tr (h) Tj ET BT /X Tr ET BT (h2) Tj ET') == (
+        b'3 Tr\n/X Tr\nBT\n(h2) Tj\nET'
+    )
+
+
 def test_strip_hidden_text_objects_leave_one_state_around_colour():
     """Colour and other overwritten state does not pile up once per word."""
     words = b''.join(

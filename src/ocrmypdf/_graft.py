@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from pikepdf import (
     Dictionary,
+    Integer,
     Name,
     NamePath,
     Object,
@@ -325,6 +326,33 @@ def _strip_invisible_text_from_form_xobjects(
     return stripped.vestigial
 
 
+_OP_TR = Operator('Tr')
+
+# The rendering mode after a malformed Tr. It is not 3, so text shown in it is
+# kept.
+_UNKNOWN_RENDER_MODE = -1
+
+
+def _tr_mode(operands: Collection[object]) -> int:
+    """Return the mode that a Tr sets, or _UNKNOWN_RENDER_MODE.
+
+    Viewers disagree about a Tr whose operand is missing, not an integer or
+    out of range, and about one with extra operands: some ignore it, some use
+    mode 0, some use the last operand. A real number is not an integer even
+    when it is whole, such as 3.0, which Poppler ignores. Text shown after
+    such a Tr may be visible in some viewer, so its mode is unknown.
+    """
+    if len(operands) != 1:
+        return _UNKNOWN_RENDER_MODE
+    (operand,) = operands
+    # A plain int under pikepdf's default (implicit) conversion mode, or a
+    # pikepdf.Integer under explicit conversion mode
+    if isinstance(operand, bool) or not isinstance(operand, (int, Integer)):
+        return _UNKNOWN_RENDER_MODE
+    mode = int(operand)
+    return mode if 0 <= mode <= 7 else _UNKNOWN_RENDER_MODE
+
+
 def _negated_number(operand: object) -> Decimal | None:
     """Return the negative of a numeric operand exactly, or None if not a number."""
     try:
@@ -418,6 +446,11 @@ def _append_state(stream: list[_ContentOperation], op: _ContentOperation):
     kind.
     """
     operands, operator = op
+    if operator == _OP_TR and _tr_mode(operands) == _UNKNOWN_RENDER_MODE:
+        # Viewers disagree on what a malformed Tr does, so it does not make
+        # an earlier Tr redundant.
+        stream.append(op)
+        return
     if operator in _STATE_RUN_OPERATORS:
         if operator in _STROKING_COLOUR_OPERATORS:
             same_kind = _STROKING_COLOUR_OPERATORS
@@ -471,10 +504,9 @@ def _strip_invisible_text_from_content(
     for instruction in parse_content_stream(obj, ''):
         operands, operator = instruction.operands, instruction.operator
         if operator == Operator('Tr'):
-            # operands[0] is already a plain int under pikepdf's default
-            # (implicit) conversion mode, or a pikepdf.Object under explicit
-            # conversion mode; int() handles both.
-            render_mode = int(operands[0])
+            # A malformed Tr leaves the mode unknown, and text shown in an
+            # unknown mode is kept
+            render_mode = _tr_mode(operands)
 
         if operator == Operator('q'):
             render_mode_stack.append(render_mode)

@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-MISC = Path(__file__).parent.parent / 'misc'
-WEBSERVICE = MISC / 'webservice.py'
+EXAMPLES = Path(__file__).parent.parent / 'examples'
+WEBSERVICE = EXAMPLES / 'webservice.py'
 
 
 def test_webservice_launches_from_any_directory(tmp_path, monkeypatch):
@@ -43,5 +43,5 @@ def test_webservice_launches_from_any_directory(tmp_path, monkeypatch):
     assert args[1:4] == ['-m', 'streamlit', 'run']
     script = Path(args[4])
     assert script.is_absolute()
-    assert script == (MISC / '_webservice.py').resolve()
+    assert script == (EXAMPLES / '_webservice.py').resolve()
     assert args[5:] == ['--server.port', '5000']

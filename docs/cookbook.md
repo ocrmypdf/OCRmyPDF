@@ -102,18 +102,33 @@ ocrmypdf --sidecar output.txt input.pdf output.pdf
 :::{note}
 The sidecar file contains the **OCR text** found by OCRmyPDF. If the
 document contains pages that already have text, that text will not
-appear in the sidecar. If the option `--pages` is used, only those pages
-on which OCR was performed will be included in the sidecar. If certain
-pages were skipped because of options like `--skip-big` or
-`--tesseract-timeout`, those pages will not be in the sidecar.
+appear in the sidecar. Pages skipped because of `--pages`, `--skip-big`
+or `--tesseract-timeout` contribute no OCR text, but the sidecar can
+still contain skip markers.
 
-If you don\'t want to generate the output PDF, use `--output-type=none`
-to avoid generating one. Set the output filename to `-` (i.e. redirect
-to stdout).
+For example, with `--pages 1` on a three-page scan, the text of page 1
+is followed by a form feed (`\f`) and `[OCR skipped on page(s) 2-3]`.
+Consecutive skipped pages can share one marker, so splitting the file
+on form feeds does not always give one entry per page.
 
 To extract all text from a PDF, whether generated from OCR or otherwise,
 use a program like Poppler\'s `pdftotext` or `pdfgrep`.
 :::
+
+### Produce OCR text without a PDF
+
+Use `--output-type=none` with an explicit `--sidecar` filename. The
+command still requires an output argument. On Linux and macOS, use
+`/dev/null` for that argument:
+
+```bash
+ocrmypdf --sidecar output.txt --output-type=none input.pdf /dev/null
+```
+
+Only the sidecar is saved. If you use `-` as the output argument instead,
+redirect stdout away from the terminal; OCRmyPDF checks for a terminal
+even when PDF output is disabled. The sidecar contains newly recognized
+OCR text, not text that was already present in the input PDF.
 
 ### OCR images, not PDFs
 

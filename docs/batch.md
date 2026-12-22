@@ -73,9 +73,9 @@ done
 This user contributed script also provides an example of batch
 processing.
 
-:::{literalinclude} ../misc/batch.py
+:::{literalinclude} ../examples/batch.py
 ---
-caption: misc/batch.py
+caption: examples/batch.py
 ---
 :::
 
@@ -92,9 +92,9 @@ Synology products. It is not known if it will work on ARM-based Synology
 products. Further adjustments might be needed to deal with the
 Synology\'s relatively limited CPU and RAM.
 
-:::{literalinclude} ../misc/synology.py
+:::{literalinclude} ../examples/synology.py
 ---
-caption: misc/synology.py - Sample script for Synology DiskStations
+caption: examples/synology.py - Sample script for Synology DiskStations
 ---
 :::
 
@@ -107,14 +107,19 @@ and all inquiries are appreciated.
 Hot (watched) folders
 ---------------------
 
-### Watched folders with watcher.py
+### Watched folders with the OCRmyPDF watcher
 
-OCRmyPDF has a folder watcher called watcher.py, which is currently
-included in source distributions but not part of the main program. It
-may be used natively or may run in a Docker container. Native instances
-tend to give better performance. watcher.py works on all platforms.
+OCRmyPDF includes a folder watcher, `ocrmypdf.watcher`. It needs some extra
+packages, which are installed with the `watcher` extra. It may be used
+natively or may run in a Docker container. Native instances tend to give
+better performance. The watcher works on all platforms.
 
-Users may need to customize the script to meet their requirements.
+:::{versionchanged} 17.16
+The watcher is now part of the `ocrmypdf` package; run it with
+`python3 -m ocrmypdf.watcher`. The old script, `misc/watcher.py`, and
+`/app/watcher.py` in the Docker image, still work but are deprecated and
+will be removed in a future release.
+:::
 
 :::{code} bash
 # Using uv (recommended)
@@ -126,10 +131,10 @@ pip3 install ocrmypdf[watcher]
 env OCR_INPUT_DIRECTORY=/mnt/input-pdfs \
     OCR_OUTPUT_DIRECTORY=/mnt/output-pdfs \
     OCR_OUTPUT_STRUCTURE=YEAR_MONTH \
-    python3 watcher.py
+    python3 -m ocrmypdf.watcher
 :::
 
-:::{list-table} watcher.py environment variables
+:::{list-table} Watcher environment variables
 ---
 header-rows: 1
 ---
@@ -196,9 +201,11 @@ client, e.g. with `Set-SmbClientConfiguration`; the watcher deliberately
 does not attempt server-side workarounds for a client-side cache.
 :::
 
+(watcher-security)=
+
 ### Watcher security model
 
-`watcher.py` treats the input, output and archive directories as *data
+The watcher treats the input, output and archive directories as *data
 only* — they may be writable by less-privileged users, but code must never
 live in or be executed from them (a "Harvard architecture"). To enforce this,
 the watcher validates its configuration at startup and refuses to run
@@ -241,7 +248,7 @@ docker run \
     --env PYTHONUNBUFFERED=1 \
     --interactive --tty --entrypoint python3 \
     jbarlow83/ocrmypdf \
-    /app/watcher.py
+    -m ocrmypdf.watcher
 :::
 
 :::{note}
@@ -297,9 +304,9 @@ polling in that case.
 A configuration manager such as Docker Compose could be used to ensure
 that the service is always available.
 
-:::{literalinclude} ../misc/docker-compose.example.yml
+:::{literalinclude} ../examples/docker-compose.example.yml
 ---
-caption: misc/docker-compose.example.yml
+caption: examples/docker-compose.example.yml
 ---
 :::
 

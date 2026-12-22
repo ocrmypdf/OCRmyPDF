@@ -371,7 +371,8 @@ def test_fill_ink_tolerates_malformed_color_operands(body):
         ('rgb', [0.263, 0.263, 0.263], 'gray'),
         ('rgb', [0.8, 0.2, 0.2], 'color'),
         ('rgb', [1.0, 1.0, 1.0], 'gray'),
-        ('cmyk', [0.0, 0.0, 0.0, 0.0], 'mono'),  # white
+        ('cmyk', [0.0, 0.0, 0.0, 1.0], 'mono'),
+        ('cmyk', [0.0, 0.0, 0.0, 0.0], 'gray'),  # white -> gray (harmless)
         ('cmyk', [0.0, 0.0, 0.0, 0.5], 'gray'),
         ('cmyk', [0.5, 0.1, 0.0, 0.0], 'color'),
         ('unknown', [0.5], 'color'),  # conservative fallback

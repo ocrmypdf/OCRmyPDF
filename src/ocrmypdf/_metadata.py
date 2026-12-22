@@ -20,7 +20,7 @@ from pikepdf.models.metadata import PdfMetadata, decode_pdf_date, encode_pdf_dat
 from ocrmypdf._defaults import PROGRAM_NAME
 from ocrmypdf._jobcontext import PdfContext
 from ocrmypdf._version import __version__ as OCRMYPF_VERSION
-from ocrmypdf.languages import iso_639_2_from_3
+from ocrmypdf.languages import bcp47_from_tesseract
 
 log = logging.getLogger(__name__)
 
@@ -331,13 +331,10 @@ def _set_language(pdf: Pdf, languages: list[str]):
     """Set the language of the PDF."""
     if Name.Lang in pdf.Root or not languages:
         return  # Already set or can't change
-    primary_language_iso639_3 = languages[0]
-    if not primary_language_iso639_3:
+    lang_tag = bcp47_from_tesseract(languages[0])
+    if not lang_tag:
         return
-    iso639_2 = iso_639_2_from_3(primary_language_iso639_3)
-    if not iso639_2:
-        return
-    pdf.Root.Lang = iso639_2
+    pdf.Root.Lang = lang_tag
 
 
 class PikepdfProgress:

@@ -57,6 +57,9 @@ if you are using Docker on macOS or Windows, where you may need to
 manually assign more resources. On Linux, all resources will be
 available automatically.
 
+If you process PDFs you did not create, limit the container's memory, CPU
+and network access as described in {ref}`untrusted-pdfs`.
+
 The underlying operating system and other details in Docker images are
 considered implementation details and **subject to change at minor
 releases**. If you are modifying the image, you should pin the version

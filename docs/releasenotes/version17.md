@@ -3,6 +3,40 @@
 
 # v17
 
+## v17.16.0
+
+**Changes**
+
+- The folder watcher is now part of the package, as `ocrmypdf.watcher`. Run
+  it with `python3 -m ocrmypdf.watcher`, after installing the `watcher`
+  extra. Unlike the other helper scripts, it is supported. Importing it no
+  longer loads `.env` into the environment; only running it does.
+- Added a security policy, and documentation on processing untrusted PDFs.
+  The example Docker Compose file now limits memory, CPU and processes, and
+  runs without network access.
+- The `misc/` folder was reorganized. Examples meant to be copied and
+  adapted (`batch.py`, `synology.py`, `example_plugin.py`, the web service
+  and the Docker Compose file) are now in `examples/`. Maintainer tools are
+  in `scripts/`. Shell completions and Flatpak metadata stay in `misc/`.
+
+**Deprecations**
+
+- `misc/watcher.py`, and `/app/watcher.py` in the Docker image, still work
+  but warn that they are deprecated. They will be removed in a future
+  release. Use `python3 -m ocrmypdf.watcher`.
+
+## v17.15.2
+
+**Fixes**
+
+- Source archives that GitHub generates for a release tag no longer change
+  checksum after the release. `.git_archival.txt` recorded the branches
+  pointing at the tagged commit, so the archive of an unchanged tag changed
+  when `main` moved on. The file served only Git-derived versioning, which
+  OCRmyPDF no longer uses, and has been removed. Archives of earlier tags
+  stay stable once no branch points at the tagged commit. Thanks to
+  @gringus for the diagnosis and @aixensosuke for the first patch (#1809).
+
 ## v17.15.1
 
 **Fixes**

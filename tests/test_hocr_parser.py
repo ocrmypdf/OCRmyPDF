@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Belal Embaby
 # SPDX-License-Identifier: MPL-2.0
 
 """Unit tests for HocrParser class."""
@@ -224,6 +225,31 @@ class TestHocrParserBasic:
         assert len(words) == 2
         assert words[0].text == "Hello"
         assert words[1].text == "World"
+
+    @pytest.mark.parametrize(
+        ('ocr_class', 'classes', 'expected'),
+        [
+            ('ocr_page', 'scanned ocr_page', ['Hello', 'World']),
+            ('ocr_par', 'ocr_par highlighted', ['Hello', 'World']),
+            ('ocr_line', 'first ocr_line selected', ['Hello', 'World']),
+            ('ocrx_word', 'ocrx_word corrected', ['Hello', 'World']),
+            ('ocrx_word', ' ocrx_word ', ['Hello', 'World']),
+            ('ocrx_word', 'first&#9;ocrx_word', ['Hello', 'World']),
+            ('ocrx_word', 'not&#160;ocrx_word', ['World']),
+            ('ocrx_word', 'not_ocrx_word', ['World']),
+            ('ocrx_word', 'ocrx_word ocr_line', ['World']),
+        ],
+    )
+    def test_html_class_tokens(self, simple_hocr, ocr_class, classes, expected):
+        content = simple_hocr.read_text(encoding='utf-8')
+        content = content.replace(f"class='{ocr_class}'", f"class='{classes}'", 1)
+        simple_hocr.write_text(content, encoding='utf-8')
+
+        page = HocrParser(simple_hocr).parse()
+
+        assert len(page.paragraphs) == 1
+        assert len(page.lines) == 1
+        assert [word.text for word in page.words] == expected
 
     def test_parse_word_confidence(self, simple_hocr):
         parser = HocrParser(simple_hocr)
@@ -565,6 +591,36 @@ class TestHocrParserEdgeCases:
         assert len(page.children) == 2
         assert page.children[0].text == "Direct"
         assert page.children[1].text == "Word"
+
+    def test_lines_directly_under_page(self, tmp_path):
+        """Test fallback for lines directly under page (no paragraph structure)."""
+        content = dedent("""\
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html>
+            <body>
+                <div class='ocr_page' title='bbox 0 0 1000 500'>
+                    <span class='ocr_line' title='bbox 100 100 300 150; baseline 0 -5'>
+                        <span class='ocrx_word' title='bbox 100 100 200 150'>Direct</span>
+                        <span class='ocrx_word' title='bbox 210 100 300 150'>Line</span>
+                    </span>
+                    <span class='ocr_header' title='bbox 100 200 300 250'>
+                        <span class='ocrx_word' title='bbox 100 200 300 250'>Header</span>
+                    </span>
+                </div>
+            </body>
+            </html>
+        """)
+        hocr_file = tmp_path / "direct_lines.hocr"
+        hocr_file.write_text(content, encoding='utf-8')
+
+        page = HocrParser(hocr_file).parse()
+
+        assert [child.ocr_class for child in page.children] == [
+            OcrClass.LINE,
+            OcrClass.HEADER,
+        ]
+        assert page.children[0].baseline is not None
+        assert [word.text for word in page.words] == ["Direct", "Line", "Header"]
 
     def test_no_namespace(self, tmp_path):
         """Test parsing hOCR without XHTML namespace."""
