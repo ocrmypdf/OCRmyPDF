@@ -284,7 +284,10 @@ def execute_ocrmypdf(
         else:
             log.info('OCR is done')
     else:
-        log.info('OCR is done')
+        log.error(
+            f'OCRmyPDF finished with exit code {int(exit_code)} '
+            f'({ocrmypdf.ExitCode(exit_code).name}). Keeping: {file_path}'
+        )
 
 
 def ocrmypdf_kwargs(json_settings: dict[str, Any], deskew: bool | None) -> dict:
