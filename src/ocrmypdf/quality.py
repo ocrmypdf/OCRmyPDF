@@ -1,16 +1,65 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-License-Identifier: MPL-2.0
 
-"""Utilities to measure OCR quality."""
+"""Measure the plausibility of OCR output and existing text layers.
+
+:class:`Scorer` turns text, or OCR output with its measurements, into
+:class:`Evidence`, which estimates the fraction of lines that are plausible
+text, with a credible interval, at any scale from a line to a document.
+:func:`assess` is the shortcut for a block of text.
+
+This API is provisional: it may change in minor releases until it settles.
+"""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+import warnings
+from collections.abc import Iterable, Sequence
+
+from ocrmypdf._plausibility import (
+    JEFFREYS,
+    UNIFORM,
+    BetaPrior,
+    Classification,
+    Evidence,
+    Ruling,
+    Verdict,
+)
+from ocrmypdf._plausibility._scorer import Scorer
+
+__all__ = [
+    'JEFFREYS',
+    'UNIFORM',
+    'BetaPrior',
+    'Classification',
+    'Evidence',
+    'OcrQualityDictionary',
+    'Ruling',
+    'Scorer',
+    'Verdict',
+    'assess',
+]
+
+
+def assess(text: str, languages: Sequence[str] = ('eng',)) -> Ruling:
+    """Rule on whether text, one line per line, is plausible.
+
+    Args:
+        text: The text, with its line breaks. Each line is one observation,
+            so text without line breaks is too little to rule on.
+        languages: Tesseract language codes of the text. Their word lists,
+            from the installed tessdata, model what words look like.
+    """
+    return Scorer(languages).evidence(text).rule()
 
 
 class OcrQualityDictionary:
-    """Manages a dictionary for simple OCR quality checks."""
+    """Manages a dictionary for simple OCR quality checks.
+
+    .. deprecated:: 17.16
+        Use :class:`Scorer` or :func:`assess`.
+    """
 
     def __init__(self, *, wordlist: Iterable[str]):
         """Construct a dictionary from a list of words.
@@ -18,6 +67,12 @@ class OcrQualityDictionary:
         Words for which capitalization is important should be capitalized in the
         dictionary. Words that contain spaces or other punctuation will never match.
         """
+        warnings.warn(
+            "OcrQualityDictionary is deprecated; use ocrmypdf.quality.Scorer "
+            "or ocrmypdf.quality.assess",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.dictionary = set(wordlist)
 
     def measure_words_matched(self, ocr_text: str) -> float:
