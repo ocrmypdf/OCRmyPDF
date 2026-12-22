@@ -245,13 +245,7 @@ def execute_ocrmypdf(
         f'OCRmyPDF input_file={file_path} output_file={output_path} '
         f'kwargs: {ocrmypdf_kwargs}'
     )
-    exit_code = ocrmypdf.ocr(
-        ocrmypdf.OcrOptions(
-            input_file=file_path,
-            output_file=output_path,
-            **ocrmypdf_kwargs,
-        )
-    )
+    exit_code = ocrmypdf.ocr(file_path, output_path, **ocrmypdf_kwargs)
     if exit_code == 0:
         if on_success_delete:
             log.info(f'OCR is done. Deleting: {file_path}')

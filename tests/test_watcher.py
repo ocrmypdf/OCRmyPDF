@@ -629,6 +629,27 @@ def test_watcher_survives_ocr_exception(data_dirs, watcher_log, resources):
     proc.wait()
 
 
+def test_watcher_json_settings_take_ocr_arguments(data_dirs, watcher_log, resources):
+    input_dir, output_dir, processed_dir, work_dir = data_dirs
+
+    # "language" is an argument of ocrmypdf.ocr(), not a field of OcrOptions.
+    proc = _spawn_watcher(
+        input_dir,
+        output_dir,
+        processed_dir,
+        work_dir,
+        watcher_log,
+        env_extra={'OCR_JSON_SETTINGS': json.dumps({'language': 'eng'})},
+    )
+    _wait_for_watch_live(input_dir, watcher_log)
+
+    shutil.copy(resources / 'trivial.pdf', input_dir / 'trivial.pdf')
+    _wait_for_file(output_dir / 'trivial.pdf', watcher_log)
+
+    proc.terminate()
+    proc.wait()
+
+
 def test_import_does_not_load_dotenv(tmp_path):
     # Importing the module must not read .env into the environment; only
     # running the watcher does.
