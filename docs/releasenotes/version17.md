@@ -19,6 +19,42 @@
   and the Docker Compose file) are now in `examples/`. Maintainer tools are
   in `scripts/`. Shell completions and Flatpak metadata stay in `misc/`.
 
+**Fixes**
+
+- `--jobs 0` now uses all CPU cores, as omitting `--jobs` does. Previously it
+  failed with "Not multithreadable". Thanks @RavSinghChandan.
+- Stencil masks and text filled with CMYK black (`0 0 0 1 k`) are now
+  classified as black ink, not gray. Before, such pages were treated as
+  needing grayscale, while CMYK white was treated as black. Thanks
+  @adityajai119.
+- With the pypdfium rasterizer, `--rotate-pages` now rotates relative to a
+  page's existing `/Rotate`, instead of replacing it. Pages that already had
+  a rotation could be rendered for OCR at the wrong orientation. Thanks
+  @adityajai119.
+- The output PDF's `/Lang` is now set for Tesseract languages with a script
+  suffix, such as `chi_sim` (`zh-Hans`), `srp_latn` (`sr-Latn`) and
+  `chi_sim_vert`. Before, these produced no `/Lang`. Thanks
+  @joeljoseph150699.
+- `--redo-ocr` and `--mode strip` no longer abort on a content stream with a
+  malformed `Tr` operator. Thanks @marco8154.
+- `--pages` no longer fails with "Object of type set is not JSON
+  serializable" when pages are processed by worker processes
+  (`use_threads=False` in the API). Thanks @farisbasha.
+- The debug log, written with `-v1` or `--keep-temporary-files`, is now
+  UTF-8. On Windows, lines with non-ASCII characters, such as the rotation
+  arrows, caused logging errors. Thanks @PohpeDJH.
+- When an argument parser from `get_parser()` is reused, OCR languages given
+  with `-l` no longer carry over into later parses. Thanks @Chorispora.
+- hOCR text is no longer dropped when a page has no `ocr_par` elements, or
+  has words without `ocr_line` elements. Such pages, written by some OCR
+  engines other than Tesseract, got an empty text layer. Thanks
+  @1AbdullahButt.
+- hOCR words whose `class` attribute lists other HTML classes alongside
+  `ocrx_word`, as the hOCR specification allows, are no longer dropped.
+  Thanks @Bembaby.
+- Documentation updates on sidecar files. Thanks @luxiaoyu070 and
+  @ketpatil77.
+
 **Deprecations**
 
 - `misc/watcher.py`, and `/app/watcher.py` in the Docker image, still work
