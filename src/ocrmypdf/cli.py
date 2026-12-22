@@ -48,7 +48,12 @@ def numeric(basetype: Callable[[Any], T], min_: T | None = None, max_: T | None 
 
     def _numeric(s: str) -> T:
         value = basetype(s)
-        if (min_ is not None and value < min_) or (max_ is not None and value > max_):
+        # NaN compares false with every bound, so it would pass the range test
+        if (
+            value != value
+            or (min_ is not None and value < min_)
+            or (max_ is not None and value > max_)
+        ):
             raise argparse.ArgumentTypeError(
                 f"{s!r} not in valid range {(min_, max_)!r}"
             )
