@@ -246,7 +246,7 @@ Online documentation is located at:
         '--jobs',
         metavar='N',
         type=numeric(int, 0, 256),
-        help="Use up to N CPU cores simultaneously (default: use all).",
+        help="Use up to N CPU cores simultaneously (default, or 0: use all).",
     )
     jobcontrol.add_argument(
         '-q', '--quiet', action='store_true', help="Suppress INFO messages"
