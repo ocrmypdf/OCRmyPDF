@@ -18,12 +18,15 @@ Every installed ``.traineddata`` file carries a word list for its language.
 
 from __future__ import annotations
 
+import getpass
 import gzip
 import json
+import logging
 import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -32,6 +35,8 @@ from collections import Counter
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 _BOS = '\x02'
 _EOS = '\x03'
@@ -156,9 +161,76 @@ class Lexicon:
         return _normalize(word) in self.words
 
 
-def _cache_dir() -> Path:
-    base = os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache'
-    return Path(base) / 'ocrmypdf' / 'plausibility'
+def _user_cache() -> Path:
+    """Where models are cached for this user."""
+    from ocrmypdf.rapidocr.models import _user_cache_dir
+
+    return _user_cache_dir() / 'plausibility'
+
+
+def _temp_cache() -> Path:
+    """Where models are cached when the user's cache is not writable.
+
+    A directory of this user's own in the system's temporary directory, as
+    for a service account without a home directory.
+    """
+    owner = str(os.getuid()) if hasattr(os, 'getuid') else getpass.getuser()
+    return Path(tempfile.gettempdir()) / f'ocrmypdf-{owner}' / 'plausibility'
+
+
+def _private(path: Path, *, create: bool) -> bool:
+    """Whether a directory in the temporary directory is this user's alone.
+
+    Anyone can create directories there, so one that another user could
+    write to is not trusted with models.
+    """
+    parent = path.parent
+    try:
+        if create:
+            parent.mkdir(mode=0o700, exist_ok=True)
+        st = parent.lstat()
+    except OSError:
+        return False
+    if not hasattr(os, 'getuid'):
+        return parent.is_dir()
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    )
+
+
+def _cache_dirs(*, create: bool = False) -> list[Path]:
+    """Directories to cache models in, in order of preference."""
+    dirs = [_user_cache()]
+    temp = _temp_cache()
+    if _private(temp, create=create):
+        dirs.append(temp)
+    return dirs
+
+
+def _paths(cache: Path, lang: str) -> tuple[Path, Path]:
+    return cache / f'{lang}.ngram.json.gz', cache / f'{lang}.words.txt.gz'
+
+
+def _save(cache: Path, lang: str, model: NgramModel, words: list[str]) -> None:
+    """Save a model to a cache directory."""
+    model_path, words_path = _paths(cache, lang)
+    cache.mkdir(parents=True, exist_ok=True)
+    # Write each file whole under a temporary name, then rename it, so that a
+    # process reading the cache never sees a partly written one
+    tag = f'.{os.getpid()}.{threading.get_ident()}.partial'
+    model_partial = model_path.with_name(model_path.name + tag)
+    words_partial = words_path.with_name(words_path.name + tag)
+    try:
+        model.save(model_partial)
+        with gzip.open(words_partial, 'wt', encoding='utf-8') as f:
+            f.write('\n'.join(words))
+        words_partial.replace(words_path)
+        model_partial.replace(model_path)
+    finally:
+        model_partial.unlink(missing_ok=True)
+        words_partial.unlink(missing_ok=True)
 
 
 def tessdata_dir() -> Path:
@@ -203,29 +275,32 @@ def extract_wordlist(lang: str, tessdata: Path | None = None) -> list[str]:
 
 @cache
 def load_language(lang: str) -> tuple[NgramModel, Lexicon]:
-    """The n-gram model and lexicon for an installed Tesseract language."""
-    cache = _cache_dir()
-    model_path = cache / f'{lang}.ngram.json.gz'
-    words_path = cache / f'{lang}.words.txt.gz'
-    if model_path.exists() and words_path.exists():
-        with gzip.open(words_path, 'rt', encoding='utf-8') as f:
-            words = f.read().split()
-        return NgramModel.load(model_path), Lexicon(words)
+    """The n-gram model and lexicon for an installed Tesseract language.
+
+    Built from the language's word list the first time, which takes a few
+    seconds, and cached.
+    """
+    for cache_dir in _cache_dirs():
+        model_path, words_path = _paths(cache_dir, lang)
+        if model_path.exists() and words_path.exists():
+            with gzip.open(words_path, 'rt', encoding='utf-8') as f:
+                words = f.read().split()
+            return NgramModel.load(model_path), Lexicon(words)
+    log.info("Building OCR plausibility model for language %s", lang)
     words = extract_wordlist(lang)
     model = NgramModel.from_words(words)
-    cache.mkdir(parents=True, exist_ok=True)
-    # Write each file whole under a temporary name, then rename it, so that a
-    # process reading the cache never sees a partly written one
-    tag = f'.{os.getpid()}.{threading.get_ident()}.partial'
-    model_partial = model_path.with_name(model_path.name + tag)
-    words_partial = words_path.with_name(words_path.name + tag)
-    try:
-        model.save(model_partial)
-        with gzip.open(words_partial, 'wt', encoding='utf-8') as f:
-            f.write('\n'.join(words))
-        words_partial.replace(words_path)
-        model_partial.replace(model_path)
-    finally:
-        model_partial.unlink(missing_ok=True)
-        words_partial.unlink(missing_ok=True)
+    for cache_dir in _cache_dirs(create=True):
+        try:
+            _save(cache_dir, lang, model, words)
+        except OSError as e:
+            log.debug("Could not cache the model in %s: %s", cache_dir, e)
+            continue
+        log.debug("Cached the model for language %s in %s", lang, cache_dir)
+        break
+    else:
+        log.info(
+            "Could not save the OCR plausibility model for language %s; "
+            "it will be built again next time",
+            lang,
+        )
     return model, Lexicon(words)

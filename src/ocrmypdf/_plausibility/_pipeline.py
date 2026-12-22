@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import operator
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from functools import lru_cache, reduce
 from typing import TYPE_CHECKING
 
@@ -38,7 +38,17 @@ def scorer_for(languages: tuple[str, ...], engine: str | None) -> Scorer | None:
         usable.append(lang)
     if not models:
         return None
-    return Scorer(usable, models=models, engine=engine)
+    scorer = Scorer(usable, models=models, engine=engine)
+    if scorer.word_confidence_calibration is None:
+        confidence = "ignored, as the OCR engine has no confidence profile"
+    else:
+        confidence = f"judged on the {engine} profile"
+    log.debug(
+        "Judging OCR plausibility in %s; word confidence %s",
+        '+'.join(usable),
+        confidence,
+    )
+    return scorer
 
 
 def page_evidence(
@@ -87,25 +97,42 @@ def report(pages: Mapping[int, Evidence]) -> None:
             ev.accuracy(),
         )
     overall = document.overall_accuracy()
-    low, mean, high = (
-        round(100 * x) for x in (overall.low, overall.mean, overall.high)
+    log.debug(
+        "Estimated OCR accuracy: mean %.1f%%, 90%% credible interval %.0f%% to "
+        "%.0f%%, over %d %s",
+        100 * overall.mean,
+        100 * overall.low,
+        100 * overall.high,
+        len(pages),
+        'page' if len(pages) == 1 else 'pages',
     )
+    low, high = round(100 * overall.low), round(100 * overall.high)
     if low == high:
-        log.info("Estimated OCR accuracy: %d%% of words correct", mean)
+        log.info("Estimated OCR accuracy: %d%% of words correct", low)
     else:
-        log.info(
-            "Estimated OCR accuracy: %d%% of words correct "
-            "(90%% credible interval %d%% to %d%%)",
-            mean,
-            low,
-            high,
-        )
-    not_text = [n + 1 for n, ev in sorted(pages.items()) if _is_not_text(ev)]
+        log.info("Estimated OCR accuracy: %d-%d%% of words correct", low, high)
+    not_text = [n + 1 for n, ev in pages.items() if _is_not_text(ev)]
     if not_text:
         log.info(
-            "OCR found little plausible text on page(s) %s",
-            ', '.join(str(n) for n in not_text),
+            "OCR found little plausible text on %s %s",
+            'page' if len(not_text) == 1 else 'pages',
+            page_ranges(not_text),
         )
+
+
+def page_ranges(pages: Iterable[int]) -> str:
+    """Page numbers, with runs of consecutive pages collapsed to ranges.
+
+    >>> page_ranges([281, 282, 283, 284, 301])
+    '281-284, 301'
+    """
+    runs: list[list[int]] = []
+    for page in sorted(set(pages)):
+        if runs and page == runs[-1][1] + 1:
+            runs[-1][1] = page
+        else:
+            runs.append([page, page])
+    return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
 
 
 def _is_not_text(evidence: Evidence) -> bool:

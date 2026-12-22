@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import logging
+import os
+
 import pytest
 
 from ocrmypdf._plausibility._ngram import NgramModel
@@ -218,33 +221,93 @@ class TestLanguageCache:
     WORDS = ['house', 'garden', 'window', 'river']
 
     @pytest.fixture
-    def cache(self, tmp_path, monkeypatch):
+    def dirs(self, tmp_path, monkeypatch):
+        """The user's cache and the system's temporary directory, for tests."""
+        import tempfile
+
         from ocrmypdf._plausibility import _ngram
 
-        monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+        user = tmp_path / 'user' / 'ocrmypdf' / 'plausibility'
+        temp = tmp_path / 'temp'
+        temp.mkdir()
+        monkeypatch.setattr(_ngram, '_user_cache', lambda: user)
+        monkeypatch.setattr(tempfile, 'tempdir', str(temp))
         monkeypatch.setattr(_ngram, 'extract_wordlist', lambda lang: self.WORDS)
         _ngram.load_language.cache_clear()
-        yield tmp_path / 'ocrmypdf' / 'plausibility'
+        yield user, temp
         _ngram.load_language.cache_clear()
 
-    def test_builds_and_caches(self, cache):
-        from ocrmypdf._plausibility._ngram import load_language
+    @staticmethod
+    def _files(path):
+        return sorted(p.name for p in path.rglob('*') if p.is_file())
 
-        _model, lexicon = load_language('xyz')
+    def test_builds_and_caches(self, dirs, caplog):
+        from ocrmypdf._plausibility import _ngram
+
+        user, temp = dirs
+        with caplog.at_level(logging.INFO, logger=_ngram.log.name):
+            _model, lexicon = _ngram.load_language('xyz')
         assert 'garden' in lexicon
-        assert sorted(p.name for p in cache.iterdir()) == [
-            'xyz.ngram.json.gz',
-            'xyz.words.txt.gz',
+        assert self._files(user) == ['xyz.ngram.json.gz', 'xyz.words.txt.gz']
+        assert not self._files(temp)
+        assert [r.getMessage() for r in caplog.records] == [
+            "Building OCR plausibility model for language xyz"
         ]
 
-    def test_interrupted_write_leaves_no_model(self, cache, monkeypatch):
+    def test_cached_model_is_not_built_again(self, dirs, monkeypatch, caplog):
+        from ocrmypdf._plausibility import _ngram
+
+        _ngram.load_language('xyz')
+        _ngram.load_language.cache_clear()
+
+        def no_build(lang):
+            raise AssertionError("built again")
+
+        monkeypatch.setattr(_ngram, 'extract_wordlist', no_build)
+        with caplog.at_level(logging.INFO, logger=_ngram.log.name):
+            _model, lexicon = _ngram.load_language('xyz')
+        assert 'river' in lexicon
+        assert not caplog.records
+
+    def test_unwritable_user_cache_falls_back_to_temp(self, dirs, monkeypatch):
+        from ocrmypdf._plausibility import _ngram
+
+        user, temp = dirs
+        user.parent.parent.mkdir(parents=True)
+        user.parent.write_text('not a directory')  # unwritable even for root
+        _ngram.load_language('xyz')
+        assert self._files(temp) == ['xyz.ngram.json.gz', 'xyz.words.txt.gz']
+
+        _ngram.load_language.cache_clear()
+        monkeypatch.setattr(_ngram, 'extract_wordlist', None)  # must not build
+        _model, lexicon = _ngram.load_language('xyz')
+        assert 'window' in lexicon
+
+    @pytest.mark.skipif(not hasattr(os, 'getuid'), reason="POSIX ownership")
+    def test_temp_cache_shared_with_others_is_not_used(self, dirs):
+        from ocrmypdf._plausibility import _ngram
+
+        user, temp = dirs
+        user.parent.parent.mkdir(parents=True)
+        user.parent.write_text('not a directory')
+        private = _ngram._temp_cache().parent
+        private.mkdir()
+        private.chmod(0o777)
+        _ngram.load_language('xyz')
+        assert not self._files(temp)
+
+    def test_nowhere_to_save_still_gives_a_model(self, dirs, monkeypatch, caplog):
         from ocrmypdf._plausibility import _ngram
 
         def save_partly(self, path):
             path.write_bytes(b'\x1f\x8b')
             raise OSError("disk full")
 
+        user, temp = dirs
         monkeypatch.setattr(_ngram.NgramModel, 'save', save_partly)
-        with pytest.raises(OSError):
-            _ngram.load_language('xyz')
-        assert not (cache / 'xyz.ngram.json.gz').exists()
+        with caplog.at_level(logging.INFO, logger=_ngram.log.name):
+            _model, lexicon = _ngram.load_language('xyz')
+        assert 'house' in lexicon
+        assert not self._files(user)
+        assert not self._files(temp)
+        assert "will be built again" in caplog.records[-1].getMessage()

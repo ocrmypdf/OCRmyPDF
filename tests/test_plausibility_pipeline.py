@@ -106,13 +106,29 @@ class TestReport:
         messages = [r.getMessage() for r in caplog.records]
         assert any(m.startswith("Estimated OCR accuracy") for m in messages)
 
-    def test_omits_an_interval_narrower_than_a_point(self, caplog, monkeypatch):
-        tight = Estimate(0.881, 0.879, 0.884)
-        monkeypatch.setattr(Evidence, 'overall_accuracy', lambda self: tight)
+    def _info(self, caplog, monkeypatch, estimate):
+        monkeypatch.setattr(Evidence, 'overall_accuracy', lambda self: estimate)
         with caplog.at_level(logging.INFO, logger=plaus.log.name):
             plaus.report({0: self._evidence(ENGLISH)})
-        message = caplog.records[0].getMessage()
-        assert message == "Estimated OCR accuracy: 88% of words correct"
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+
+    def test_gives_the_range(self, caplog, monkeypatch):
+        messages = self._info(caplog, monkeypatch, Estimate(0.915, 0.901, 0.934))
+        assert messages == ["Estimated OCR accuracy: 90-93% of words correct"]
+
+    def test_omits_a_range_narrower_than_a_point(self, caplog, monkeypatch):
+        messages = self._info(caplog, monkeypatch, Estimate(0.881, 0.879, 0.884))
+        assert messages == ["Estimated OCR accuracy: 88% of words correct"]
+
+    def test_details_are_debug(self, caplog, monkeypatch):
+        monkeypatch.setattr(
+            Evidence, 'overall_accuracy', lambda self: Estimate(0.915, 0.901, 0.934)
+        )
+        with caplog.at_level(logging.DEBUG, logger=plaus.log.name):
+            plaus.report({0: self._evidence(ENGLISH)})
+        debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+        assert any("90% credible interval 90% to 93%" in m for m in debug)
+        assert any(m.startswith("Page 1 OCR plausibility") for m in debug)
 
     def test_nothing_to_report(self, caplog):
         with caplog.at_level(logging.DEBUG, logger=plaus.log.name):
@@ -124,8 +140,38 @@ class TestReport:
         pages = {0: self._evidence(ENGLISH * 6), 3: self._evidence(garbage)}
         with caplog.at_level(logging.INFO, logger=plaus.log.name):
             plaus.report(pages)
-        messages = ' '.join(r.getMessage() for r in caplog.records)
-        assert "4" in messages
+        messages = [r.getMessage() for r in caplog.records]
+        assert "OCR found little plausible text on page 4" in messages
+
+    def test_names_runs_of_pages_as_ranges(self, caplog):
+        garbage = self._evidence("xq#zv ~kj%w pf]]r @@hh\n" * 12)
+        pages = {n - 1: garbage for n in (281, 282, 283, 284, 301)}
+        pages[0] = self._evidence(ENGLISH * 6)
+        with caplog.at_level(logging.INFO, logger=plaus.log.name):
+            plaus.report(pages)
+        messages = [r.getMessage() for r in caplog.records]
+        assert "OCR found little plausible text on pages 281-284, 301" in messages
+
+
+@pytest.mark.parametrize(
+    ('pages', 'expected'),
+    [
+        ([281, 282, 283, 284, 301], '281-284, 301'),
+        ([3], '3'),
+        ([1, 3, 5], '1, 3, 5'),
+        ([7, 8], '7-8'),
+        ([5, 1, 2, 3], '1-3, 5'),
+    ],
+)
+def test_page_ranges(pages, expected):
+    assert plaus.page_ranges(pages) == expected
+
+
+def test_scorer_says_how_it_treats_confidence(caplog):
+    plaus.scorer_for.cache_clear()
+    with caplog.at_level(logging.DEBUG, logger=plaus.log.name):
+        plaus.scorer_for(('eng',), None)
+    assert any("ignored" in r.getMessage() for r in caplog.records)
 
 
 def test_pipeline_reports_estimated_accuracy(resources, outpdf, caplog):
