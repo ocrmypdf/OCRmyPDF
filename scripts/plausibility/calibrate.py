@@ -4,12 +4,12 @@
 """Fit the packaged calibration from the training half of the corpus.
 
 Run from the repository root:
-    uv run python misc/plausibility/calibrate.py
+    uv run python scripts/plausibility/calibrate.py
 
 The OCR engine's confidence means something different for each engine, so
 the mark and word confidence calibrations are fitted per engine, from that
 engine's OCR of the same training pages:
-    uv run python misc/plausibility/calibrate.py --engine rapidocr
+    uv run python scripts/plausibility/calibrate.py --engine rapidocr
 """
 
 from __future__ import annotations
@@ -219,6 +219,7 @@ def fit_word_confidence(engine: str = 'tesseract') -> None:
 
 
 def main():
+    """Fit the calibration tables and write them into the package."""
     groups: dict[tuple[int, str, str], list[dict]] = defaultdict(list)
     for doc in harness.text_docs('train', per_locale=40):
         if doc.kind == 'half':

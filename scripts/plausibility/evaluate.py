@@ -4,7 +4,7 @@
 """Evaluate text plausibility on the held-out half of the corpus.
 
 Run from the repository root:
-    uv run python misc/plausibility/evaluate.py
+    uv run python scripts/plausibility/evaluate.py
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ def doc_lines(doc, scorer):
 
 
 def main():
+    """Score the held-out corpus and print the evaluation tables."""
     docs = list(harness.text_docs('test', per_locale=30)) + list(
         harness.ocr_docs('test')
     )

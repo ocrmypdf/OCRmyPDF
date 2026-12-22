@@ -9,7 +9,7 @@ validation only, never for fitting. Download the ``*.3B.tar.gz`` sets from
 the isri-ocr-evaluation-tools-alt project on SourceForge, unpack them into
 one directory, then run from the repository root:
 
-    uv run python misc/plausibility/isri.py DATA_DIR WORK_DIR
+    uv run python scripts/plausibility/isri.py DATA_DIR WORK_DIR
 """
 
 from __future__ import annotations
@@ -99,6 +99,7 @@ def _zoned_lines(hocr: Path, zones):
 
 
 def evaluate_page(scorer: Scorer, hocr: Path, truth_txt: Path, uzn: Path):
+    """Compare estimated and true word accuracy on one page; None if too short."""
     lines = [list(tokenize(line_tokens(ln))) for ln in _zoned_lines(hocr, _zones(uzn))]
     ocr = [t for line in lines for t in line]
     if len(ocr) < 20:
@@ -135,6 +136,7 @@ def _stats(pairs: list[tuple[float, float]]) -> tuple[float, float, float, float
 
 
 def main():
+    """OCR the ISRI pages and report estimated against true accuracy."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('data', type=Path)
     parser.add_argument('work', type=Path)

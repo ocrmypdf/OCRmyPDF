@@ -27,6 +27,7 @@ LATIN = ('en', 'fr', 'de', 'es', 'pt_BR')
 def scorer_for(
     langs: tuple[str, ...], calibration='default', engine: str = 'tesseract'
 ) -> Scorer:
+    """Return a cached scorer for these languages, calibration and engine."""
     return Scorer(langs, calibration=calibration, engine=engine)
 
 
@@ -44,6 +45,7 @@ class Doc:
 
     @property
     def label(self) -> int:
+        """1 if the document is genuine text, 0 if it is damaged or noise."""
         return 0 if self.kind in corpus.DAMAGES or self.kind == 'ocr_photo' else 1
 
 
@@ -117,6 +119,7 @@ def word_accuracy(doc: Doc) -> float:
 
 
 def ocr_docs(split: str, engine: str = 'tesseract') -> Iterator[Doc]:
+    """Yield the OCR pages of one split as documents, OCRing them if needed."""
     jobs = corpus.build_ocr(OCR_DIR, split, pages_per_lang=6, engine=engine)
     for job, page in corpus.iter_ocr_pages(jobs):
         kind = 'ocr_text' if job.label == 'text' else 'ocr_photo'

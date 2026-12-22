@@ -3,7 +3,7 @@
 
 """Rule on the existing text layer of each page of some PDFs.
 
-    uv run python misc/plausibility/survey.py [-l eng+fra] file.pdf ...
+    uv run python scripts/plausibility/survey.py [-l eng+fra] file.pdf ...
 
 Prints one row per page with text, and a document summary per file.
 """
@@ -19,6 +19,7 @@ from ocrmypdf._plausibility._scorer import Scorer
 
 
 def page_texts(path: Path, max_pages: int):
+    """Yield page number and extracted text for the first pages of a PDF."""
     pdf = pdfium.PdfDocument(path)
     try:
         for i in range(min(len(pdf), max_pages)):
@@ -30,6 +31,7 @@ def page_texts(path: Path, max_pages: int):
 
 
 def main():
+    """Score the text layer of each PDF and print a ruling per page."""
     parser = argparse.ArgumentParser()
     parser.add_argument('-l', '--languages', default='eng')
     parser.add_argument('--max-pages', type=int, default=20)

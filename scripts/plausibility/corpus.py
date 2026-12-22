@@ -291,6 +291,8 @@ PHOTOS = sorted(
 
 @dataclass
 class OcrJob:
+    """A page image to OCR, with the lines rendered on it."""
+
     name: str
     lang: str
     image: Path
@@ -622,6 +624,7 @@ def build_table_ocr(
 
 
 def iter_ocr_pages(jobs: list[OcrJob]) -> Iterator[tuple[OcrJob, object]]:
+    """Yield each job with its parsed hOCR page, skipping pages that fail to parse."""
     from ocrmypdf.hocrtransform import HocrParser
 
     for job in jobs:
