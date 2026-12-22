@@ -361,6 +361,103 @@ def test_strip_malformed_tr_does_not_replace_earlier_tr():
     )
 
 
+@pytest.mark.parametrize(
+    ('content', 'expected'),
+    [
+        pytest.param(b'BT 7 Tr (h) Tj ET', b'7 Tr', id='end-of-stream'),
+        pytest.param(
+            b'q BT 7 Tr (h) Tj ET Q 0 0 9 9 re f',
+            b'q\n7 Tr\nQ\n0 0 9 9 re\nf',
+            id='painting-after-q-restores-clip',
+        ),
+        pytest.param(
+            b'q BT 7 Tr (h) Tj ET q Q Q', b'q\n7 Tr\nq\nQ\nQ', id='nested-empty-q'
+        ),
+        pytest.param(
+            b'BT 7 Tr (a) Tj ET BT (b) Tj ET', b'7 Tr', id='more-clip-text-follows'
+        ),
+        pytest.param(
+            b'BT 7 Tr (a) Tj ET BT 3 Tr (b) Tj ET',
+            b'3 Tr',
+            id='invisible-text-follows',
+        ),
+        pytest.param(
+            b'BT 0 Tr (v) Tj 7 Tr (h) Tj ET',
+            b'BT\n0 Tr\n(v) Tj\n7 Tr\nET',
+            id='visible-text-before-clip-text',
+        ),
+    ],
+)
+def test_strip_clip_text_with_nothing_painted_under_it(content, expected):
+    """Text in mode 7 paints nothing and clips nothing that is drawn, so it goes.
+
+    At ET the glyphs shown in a clipping mode become the clipping path until Q
+    restores the previous one, and a text object that shows no glyphs does not
+    clip (ISO 32000-2, 9.3.6). If nothing is painted while that clip is in
+    effect, removing the text changes nothing on the page.
+    """
+    assert _stripped(content) == expected
+
+
+@pytest.mark.parametrize(
+    'painting',
+    [
+        pytest.param(b'0 0 9 9 re f', id='fill'),
+        pytest.param(b'0 0 9 9 re S', id='stroke'),
+        pytest.param(b'/Im0 Do', id='xobject'),
+        pytest.param(b'/Sh0 sh', id='shading'),
+        pytest.param(b'BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI', id='inline-image'),
+        pytest.param(b'BT 0 Tr (v) Tj ET', id='visible-text'),
+        pytest.param(b'q 0 0 9 9 re f Q', id='nested-fill'),
+    ],
+)
+def test_strip_keeps_clip_text_painted_under(painting):
+    """Text in mode 7 that clips later painting is visible through it, so stays.
+
+    This is how image- or gradient-filled lettering is drawn. Removing the text
+    would remove the clip and paint the whole area instead.
+    """
+    content = b'q BT /F0 24 Tf 7 Tr 72 700 Td (Title) Tj ET ' + painting + b' Q'
+    reference = pikepdf.Pdf.new()
+    assert _stripped(content) == pikepdf.unparse_content_stream(
+        pikepdf.parse_content_stream(pikepdf.Stream(reference, content))
+    )
+
+
+def test_strip_clip_text_layer_in_form_xobject():
+    """A mode 7 OCR text layer in a form is stripped, and the form dropped.
+
+    Drawing a form saves and restores the graphics state around it, so a clip
+    set inside the form does not reach the page content that follows its Do.
+    """
+    pdf = pikepdf.Pdf.new()
+    page = pdf.add_blank_page()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica,
+        )
+    )
+    xobj = pdf.make_stream(b'BT 7 Tr /F0 12 Tf 72 720 Td (old ocr) Tj ET')
+    xobj.Type = pikepdf.Name.XObject
+    xobj.Subtype = pikepdf.Name.Form
+    xobj.BBox = pikepdf.Array([0, 0, 612, 792])
+    xobj.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F0=font))
+    page.obj[pikepdf.Name.Resources] = pikepdf.Dictionary(
+        XObject=pikepdf.Dictionary({'/OCR-old': xobj})
+    )
+    page.Contents = pikepdf.Stream(pdf, b'/OCR-old Do 0 0 9 9 re f')
+
+    ocrmypdf._graft.strip_invisible_text(pdf, page)
+
+    assert b'Tj' not in xobj.read_bytes()
+    assert pikepdf.unparse_content_stream(pikepdf.parse_content_stream(page)) == (
+        b'0 0 9 9 re\nf'
+    )
+    assert '/OCR-old' not in page.obj.Resources.XObject
+
+
 def test_strip_hidden_text_objects_leave_one_state_around_colour():
     """Colour and other overwritten state does not pile up once per word."""
     words = b''.join(
