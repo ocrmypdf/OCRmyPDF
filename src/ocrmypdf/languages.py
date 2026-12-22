@@ -888,8 +888,12 @@ def bcp47_from_tesseract(lang: str) -> str:
     suffixed codes such as ``chi_sim`` (``zh-Hans``) or ``jpn_vert`` (``ja``).
     Returns an empty string if the language is not recognized.
     """
-    base, _, suffix = lang.partition('_')
+    base, *suffixes = lang.split('_')
     tag = iso_639_2_from_3(base)
-    if tag and suffix in _TESSERACT_SCRIPT_SUFFIXES:
-        tag = f'{tag}-{_TESSERACT_SCRIPT_SUFFIXES[suffix]}'
+    if not tag:
+        return tag
+    # A pack can carry more than one suffix, such as chi_sim_vert
+    for suffix in suffixes:
+        if suffix in _TESSERACT_SCRIPT_SUFFIXES:
+            return f'{tag}-{_TESSERACT_SCRIPT_SUFFIXES[suffix]}'
     return tag

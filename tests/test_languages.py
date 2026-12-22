@@ -132,6 +132,8 @@ def test_set_language_unknown():
         ('uzb_cyrl', 'uz-Cyrl'),
         ('deu_latf', 'de-Latf'),
         ('jpn_vert', 'ja'),
+        ('chi_sim_vert', 'zh-Hans'),
+        ('chi_tra_vert', 'zh-Hant'),
         ('spa_old', 'es'),
         ('osd', ''),
         ('klz_latn', ''),
