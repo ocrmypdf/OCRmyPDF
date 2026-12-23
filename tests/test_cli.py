@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from ocrmypdf.cli import get_parser
 
 from .conftest import check_ocrmypdf
@@ -36,3 +38,10 @@ def test_reusing_parser_keeps_languages_separate():
     assert first.languages == ['eng', 'fra', 'spa']
     assert second.languages == ['deu']
     assert default.languages == []
+
+
+@pytest.mark.parametrize('option', ['--skip-big', '--fast-web-view'])
+def test_numeric_option_rejects_nan(option, capsys):
+    with pytest.raises(SystemExit):
+        get_parser().parse_args([option, 'nan', 'a.pdf', 'out.pdf'])
+    assert 'not in valid range' in capsys.readouterr().err
