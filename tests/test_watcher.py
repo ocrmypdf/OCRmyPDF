@@ -552,6 +552,33 @@ def test_watcher_rejects_world_writable_settings_file(data_dirs, watcher_log, tm
     assert proc.wait(timeout=30) == 9
 
 
+def test_watcher_accepts_long_inline_json_settings(data_dirs, watcher_log):
+    input_dir, output_dir, processed_dir, work_dir = data_dirs
+    # Longer than the 255 bytes that most filesystems allow for a filename
+    settings = json.dumps({'keywords': 'scan, ' * 50})
+
+    proc = _spawn_watcher(
+        input_dir,
+        output_dir,
+        processed_dir,
+        work_dir,
+        watcher_log,
+        env_extra={'OCR_JSON_SETTINGS': settings},
+    )
+    try:
+        _wait_for(
+            lambda: (
+                proc.poll() is not None or WATCHING_MESSAGE in _read_log(watcher_log)
+            ),
+            "the watcher to start up or exit",
+            watcher_log,
+        )
+        assert proc.poll() is None, _read_log(watcher_log)
+    finally:
+        proc.terminate()
+        proc.wait()
+
+
 def test_watcher_rejects_plugin_in_data_dir(data_dirs, watcher_log):
     input_dir, output_dir, processed_dir, work_dir = data_dirs
     settings = json.dumps({'plugins': [str(input_dir / 'evil.py')]})
