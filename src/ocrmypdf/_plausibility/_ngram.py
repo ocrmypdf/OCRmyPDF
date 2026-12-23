@@ -13,13 +13,17 @@ frequencies look plausible but whose order does not.
 
 Every installed ``.traineddata`` file carries a word list for its language.
 :func:`load_language` extracts it with Tesseract's ``combine_tessdata`` and
-``dawg2wordlist`` tools, and caches the trained model.
+``dawg2wordlist`` tools, and caches the trained model. The cached files are
+stamped with the size and time of the ``.traineddata`` file they came from,
+so a model is built again when the language data is updated.
 """
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import gzip
+import hashlib
 import json
 import logging
 import math
@@ -43,6 +47,8 @@ _EOS = '\x03'
 _LAMBDAS = (0.6, 0.3, 0.1)  # trigram, bigram, unigram interpolation
 _MIN_COVERAGE = 0.6  # share of letters the model must know to judge a word
 _LETTER_RUN = re.compile(r'[^\W\d_]+')
+# Increase when the model or its cached files change form, to build them again
+_FORMAT = 1
 
 
 def _normalize(word: str) -> str:
@@ -209,13 +215,53 @@ def _cache_dirs(*, create: bool = False) -> list[Path]:
     return dirs
 
 
-def _paths(cache: Path, lang: str) -> tuple[Path, Path]:
-    return cache / f'{lang}.ngram.json.gz', cache / f'{lang}.words.txt.gz'
+def _traineddata(lang: str) -> Path:
+    return tessdata_dir() / f'{lang}.traineddata'
 
 
-def _save(cache: Path, lang: str, model: NgramModel, words: list[str]) -> None:
+def _stamp(lang: str) -> str:
+    """Identify the language data a model is built from, and the model's form.
+
+    Raises:
+        FileNotFoundError: The language is not installed.
+    """
+    traineddata = _traineddata(lang)
+    try:
+        st = traineddata.stat()
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"language {lang} is not installed: there is no {traineddata}"
+        ) from None
+    source = f'{_FORMAT}:{st.st_size}:{int(st.st_mtime)}'
+    return hashlib.blake2b(source.encode(), digest_size=6).hexdigest()
+
+
+def _paths(cache: Path, lang: str, stamp: str) -> tuple[Path, Path]:
+    return (
+        cache / f'{lang}.{stamp}.ngram.json.gz',
+        cache / f'{lang}.{stamp}.words.txt.gz',
+    )
+
+
+def _remove_stale(cache: Path, lang: str, keep: tuple[Path, Path]) -> None:
+    """Remove models of a language built from other language data."""
+    stale = [
+        *cache.glob(f'{lang}.*.ngram.json.gz'),
+        *cache.glob(f'{lang}.*.words.txt.gz'),
+        cache / f'{lang}.ngram.json.gz',  # from before models were stamped
+        cache / f'{lang}.words.txt.gz',
+    ]
+    for path in stale:
+        if path not in keep:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
+def _save(
+    cache: Path, lang: str, stamp: str, model: NgramModel, words: list[str]
+) -> None:
     """Save a model to a cache directory."""
-    model_path, words_path = _paths(cache, lang)
+    model_path, words_path = _paths(cache, lang, stamp)
     cache.mkdir(parents=True, exist_ok=True)
     # Write each file whole under a temporary name, then rename it, so that a
     # process reading the cache never sees a partly written one
@@ -231,6 +277,7 @@ def _save(cache: Path, lang: str, model: NgramModel, words: list[str]) -> None:
     finally:
         model_partial.unlink(missing_ok=True)
         words_partial.unlink(missing_ok=True)
+    _remove_stale(cache, lang, keep=(model_path, words_path))
 
 
 def tessdata_dir() -> Path:
@@ -249,7 +296,7 @@ def tessdata_dir() -> Path:
 
 def extract_wordlist(lang: str, tessdata: Path | None = None) -> list[str]:
     """The word list embedded in ``lang.traineddata``."""
-    traineddata = (tessdata or tessdata_dir()) / f'{lang}.traineddata'
+    traineddata = (tessdata / f'{lang}.traineddata') if tessdata else _traineddata(lang)
     for tool in ('combine_tessdata', 'dawg2wordlist'):
         if not shutil.which(tool):
             raise FileNotFoundError(f"{tool} is not installed")
@@ -260,9 +307,15 @@ def extract_wordlist(lang: str, tessdata: Path | None = None) -> list[str]:
             capture_output=True,
             check=True,
         )
-        unicharset = Path(f'{prefix}.lstm-unicharset')
-        dawg = Path(f'{prefix}.lstm-word-dawg')
-        if not dawg.exists():
+        # The LSTM engine's word list, or else the legacy engine's, which
+        # data from tesseract-ocr/tessdata may carry instead
+        for unicharset, dawg in (
+            (Path(f'{prefix}.lstm-unicharset'), Path(f'{prefix}.lstm-word-dawg')),
+            (Path(f'{prefix}.unicharset'), Path(f'{prefix}.word-dawg')),
+        ):
+            if unicharset.exists() and dawg.exists():
+                break
+        else:
             raise FileNotFoundError(f"{traineddata} has no word list")
         wordlist = Path(tmp) / 'words.txt'
         subprocess.run(
@@ -279,9 +332,14 @@ def load_language(lang: str) -> tuple[NgramModel, Lexicon]:
 
     Built from the language's word list the first time, which takes a few
     seconds, and cached.
+
+    Raises:
+        FileNotFoundError: The language is not installed, has no word list,
+            or Tesseract's tools to read it are missing.
     """
+    stamp = _stamp(lang)
     for cache_dir in _cache_dirs():
-        model_path, words_path = _paths(cache_dir, lang)
+        model_path, words_path = _paths(cache_dir, lang, stamp)
         if model_path.exists() and words_path.exists():
             with gzip.open(words_path, 'rt', encoding='utf-8') as f:
                 words = f.read().split()
@@ -291,7 +349,7 @@ def load_language(lang: str) -> tuple[NgramModel, Lexicon]:
     model = NgramModel.from_words(words)
     for cache_dir in _cache_dirs(create=True):
         try:
-            _save(cache_dir, lang, model, words)
+            _save(cache_dir, lang, stamp, model, words)
         except OSError as e:
             log.debug("Could not cache the model in %s: %s", cache_dir, e)
             continue
@@ -304,3 +362,39 @@ def load_language(lang: str) -> tuple[NgramModel, Lexicon]:
             lang,
         )
     return model, Lexicon(words)
+
+
+def _installed_languages() -> set[str]:
+    from ocrmypdf._exec.tesseract import get_languages
+
+    return get_languages()
+
+
+def build_languages(languages: Iterable[str] | None = None) -> list[str]:
+    """Build and cache the models of these languages, or all installed ones.
+
+    Languages already cached are not built again. When building every
+    installed language, those without a word list, such as ``osd``, are
+    skipped.
+
+    Returns:
+        The languages that have a model.
+
+    Raises:
+        FileNotFoundError: A language named is not installed or has no
+            word list.
+        subprocess.CalledProcessError: Tesseract's tools could not read the
+            word list of a language named.
+    """
+    named = languages is not None
+    built = []
+    for lang in sorted(languages if languages is not None else _installed_languages()):
+        try:
+            load_language(lang)
+        except (FileNotFoundError, subprocess.CalledProcessError) as e:
+            if named:
+                raise
+            log.debug("No plausibility model for language %s: %s", lang, e)
+            continue
+        built.append(lang)
+    return built

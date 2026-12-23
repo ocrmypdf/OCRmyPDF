@@ -8,12 +8,23 @@
 text, with a credible interval, at any scale from a line to a document.
 :func:`assess` is the shortcut for a block of text.
 
+The models of each language are built from Tesseract's word lists the first
+time the language is used, and cached. To build them in advance, as when
+preparing a container image, run::
+
+    python -m ocrmypdf.quality build [LANGUAGE ...]
+
+With no languages named, every installed language with a word list is built.
+
 This API is provisional: it may change in minor releases until it settles.
 """
 
 from __future__ import annotations
 
+import argparse
 import re
+import subprocess
+import sys
 import warnings
 from collections.abc import Iterable, Sequence
 
@@ -26,6 +37,7 @@ from ocrmypdf._plausibility import (
     Ruling,
     Verdict,
 )
+from ocrmypdf._plausibility._ngram import build_languages
 from ocrmypdf._plausibility._scorer import Scorer
 
 __all__ = [
@@ -39,6 +51,7 @@ __all__ = [
     'Scorer',
     'Verdict',
     'assess',
+    'build_languages',
 ]
 
 
@@ -97,3 +110,48 @@ class OcrQualityDictionary:
                 matches += 1
         hit_ratio = matches / len(text_words) if matches > 0 else 0.0
         return hit_ratio
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Build the models of Tesseract languages in advance."""
+    parser = argparse.ArgumentParser(
+        prog='python -m ocrmypdf.quality',
+        description="Prepare OCRmyPDF's estimate of OCR accuracy.",
+    )
+    commands = parser.add_subparsers(dest='command', required=True)
+    build = commands.add_parser(
+        'build',
+        help="build and cache the models of Tesseract languages",
+        description="Build and cache the models of Tesseract languages, so "
+        "that OCR runs need not build them. Languages already cached are "
+        "skipped.",
+    )
+    build.add_argument(
+        'languages',
+        nargs='*',
+        metavar='LANGUAGE',
+        help="Tesseract language codes, such as eng or eng+fra; "
+        "all installed languages if none are given",
+    )
+    args = parser.parse_args(argv)
+    languages = [lang for arg in args.languages for lang in arg.split('+') if lang]
+    try:
+        built = build_languages(languages or None)
+    except FileNotFoundError as e:
+        print(f"Could not build the model: {e}", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as e:
+        print(
+            f"Could not read the word list of {', '.join(languages)}: {e}",
+            file=sys.stderr,
+        )
+        return 1
+    if built:
+        print(f"OCR plausibility models ready for: {', '.join(built)}")
+    else:
+        print("No installed language has a word list to build a model from")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

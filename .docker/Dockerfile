@@ -116,5 +116,13 @@ ENV PATH="/app/.venv/bin:${PATH}"
 # need root inside a running container (e.g. to apt install extra packages).
 USER app
 
+# Build the models behind the estimate of OCR accuracy now, so that runs need
+# not build them on first use. They are cached in the app user's home, where
+# they can be rebuilt if the language data changes, and are made readable to
+# whichever user the container runs as (see --user in docs/docker.md).
+RUN python -m ocrmypdf.quality build \
+  && chmod a+rx /home/app \
+  && chmod -R a+rX /home/app/.cache
+
 ENTRYPOINT ["/app/.venv/bin/ocrmypdf"]
 
