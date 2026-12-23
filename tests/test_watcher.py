@@ -162,6 +162,8 @@ def watcher_module():
         ('con.pdf', '_con.pdf'),
         ('CON', '_CON'),
         ('NuL.tiff', '_NuL.tiff'),
+        ('nul.tar.gz', '_nul.tar.gz'),
+        ('aux.2024.pdf', '_aux.2024.pdf'),
         ('com1.pdf', '_com1.pdf'),
         ('LPT9', '_LPT9'),
         ('contact.pdf', 'contact.pdf'),  # only exact device names are reserved
