@@ -279,6 +279,44 @@ def test_multiple_pngs(resources, outdir):
             assert len(outim.read_raw_bytes()) < len(inim.read_raw_bytes()), n
 
 
+@pytest.mark.parametrize('level', [2, 3])
+def test_optimize_never_makes_an_image_larger(resources, tmp_path, level):
+    """Each image must be kept if recompressing it does not make it smaller.
+
+    pngquant leaves the extracted PNG as it is when it cannot improve on it, and
+    that PNG may be larger than the image in the PDF. masks.pdf has JPEGs that
+    are also deflated, which are smaller in the PDF than when extracted.
+    """
+    infile, outfile = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        for name in ('graph.pdf', 'palette.pdf', 'masks.pdf'):
+            with pikepdf.open(resources / name) as source:
+                pdf.pages.extend(source.pages)
+        pdf.save(infile)
+
+    def quantize_rgb_only(input_file, output_file, *_args):
+        with Image.open(input_file) as im:
+            if im.mode == 'RGB':
+                im.quantize(16).save(output_file)
+
+    with patch.object(pngquant, 'quantize', side_effect=quantize_rgb_only):
+        opt.main(infile, outfile, level=level)
+
+    def image_sizes(path):
+        with pikepdf.open(path) as pdf:
+            return {
+                (pageno, name): len(image.read_raw_bytes())
+                for pageno, page in enumerate(pdf.pages)
+                for name, image in page.get_images().items()
+            }
+
+    before, after = image_sizes(infile), image_sizes(outfile)
+    assert before.keys() == after.keys()
+    assert [key for key in before if after[key] > before[key]] == []
+    # One image that grows used to cost the savings on all of the others.
+    assert outfile.stat().st_size < 0.95 * infile.stat().st_size
+
+
 def test_optimize_off(resources, outpdf):
     check_ocrmypdf(
         resources / 'trivial.pdf',
@@ -945,6 +983,32 @@ def test_one_bit_iccbased_image_is_extracted_for_jbig2(tmp_path):
     assert result.ext.startswith('.prejbig2')
     # The image's own colorspace must be restored after extraction.
     assert image.ColorSpace[0] == Name.ICCBased
+
+
+@pytest.mark.parametrize('growth, expected', [(-1, Name.JBIG2Decode), (1, None)])
+def test_jbig2_made_larger_is_not_used(tmp_path, growth, expected):
+    pdf, image = _pdf_with_one_bit_iccbased_image()
+    image = pdf.make_indirect(image)
+    original = image.read_raw_bytes()
+
+    def convert_single(_cwd, _infile, outfile, _threshold):
+        outfile.write_bytes(b'\x00' * (len(original) + growth))
+
+    options = SimpleNamespace(jobs=1, jbig2_threshold=0.85, progress_bar=False)
+    with patch.object(jbig2enc, 'convert_single', side_effect=convert_single):
+        opt.convert_to_jbig2(
+            pdf,
+            [opt.XrefExt(image.objgen[0], '.prejbig2.png')],
+            tmp_path,
+            options,
+            opt.DEFAULT_EXECUTOR,
+        )
+
+    if expected is None:
+        assert image.Filter == Name.FlateDecode
+        assert image.read_raw_bytes() == original
+    else:
+        assert image.Filter == expected
 
 
 def test_extract_image_filter_with_no_compression_filter():
