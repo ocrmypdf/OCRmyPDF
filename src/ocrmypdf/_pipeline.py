@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 import img2pdf
 import pikepdf
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageCms, ImageColor, ImageDraw, ImageSequence
 
 from ocrmypdf._annots import page_point_mapper
 from ocrmypdf._concurrent import Executor
@@ -150,6 +150,30 @@ VECTOR_PAGE_DPI = 400
 register_heif_opener()
 
 
+def _check_cmyk_icc_profile(im: Image.Image) -> None:
+    """Raise UnsupportedImageFormatError unless the page has a CMYK profile.
+
+    A TIFF page without a profile keeps the one of the page before it in
+    ``im.info``, and img2pdf embeds that one.
+    """
+    page = im.tell() + 1
+    name = "Input CMYK image" if page == 1 else f"CMYK page {page} of the input image"
+    icc_profile = im.info.get('icc_profile')
+    if not icc_profile:
+        raise UnsupportedImageFormatError(f"{name} has no ICC profile, not usable")
+    try:
+        profile = ImageCms.ImageCmsProfile(BytesIO(icc_profile)).profile
+    except OSError as e:
+        raise UnsupportedImageFormatError(
+            f"{name} has an unreadable ICC profile, not usable"
+        ) from e
+    color_space = profile.xcolor_space.strip()
+    if color_space != 'CMYK':
+        raise UnsupportedImageFormatError(
+            f"{name} has an ICC profile for {color_space}, not CMYK, not usable"
+        )
+
+
 def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) -> None:
     """Triage the input image file.
 
@@ -205,13 +229,11 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
                 "The input image has an alpha channel. Remove the alpha channel first."
             )
 
-        if 'iccprofile' not in im.info:
-            if im.mode == 'RGB':
-                log.info("Input image has no ICC profile, assuming sRGB")
-            elif im.mode == 'CMYK':
-                raise UnsupportedImageFormatError(
-                    "Input CMYK image has no ICC profile, not usable"
-                )
+        if im.mode == 'RGB' and not im.info.get('icc_profile'):
+            log.info("Input image has no ICC profile, assuming sRGB")
+        for page in ImageSequence.Iterator(im) if im.format == 'TIFF' else [im]:
+            if page.mode == 'CMYK':
+                _check_cmyk_icc_profile(page)
 
     try:
         log.info("Image seems valid. Try converting to PDF...")
