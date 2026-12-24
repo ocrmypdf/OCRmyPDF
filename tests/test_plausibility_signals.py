@@ -54,6 +54,18 @@ class TestShape:
         assert shape(Token(word)) > 0
 
     @pytest.mark.parametrize(
+        'word',
+        [
+            'コンピューター',  # katakana with the prolonged sound mark
+            'データ',
+            'らーめん',  # the mark is shared with hiragana
+            'ﾃﾞｰﾀ',  # halfwidth katakana
+        ],
+    )
+    def test_prolonged_sound_mark_is_not_a_script_mix(self, word):
+        assert shape(Token(word)) > 0
+
+    @pytest.mark.parametrize(
         'number',
         [
             '1,234.56',
@@ -145,6 +157,10 @@ class TestTokenize:
     def test_merges_adjacent_cjk_tokens(self):
         tokens = [Token('数'), Token('据'), Token('abc'), Token('分'), Token('析')]
         assert [t.text for t in tokenize(tokens)] == ['数据', 'abc', '分析']
+
+    def test_merges_cjk_tokens_with_prolonged_sound_mark(self):
+        tokens = [Token('東京'), Token('の'), Token('スーパー'), Token('abc')]
+        assert [t.text for t in tokenize(tokens)] == ['東京のスーパー', 'abc']
 
     def test_merged_cjk_tokens_combine_measurements(self):
         tokens = [

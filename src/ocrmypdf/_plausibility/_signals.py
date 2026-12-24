@@ -33,7 +33,16 @@ class Token:
 
 # --- scripts ---------------------------------------------------------------
 
-_CJK_SCRIPTS = frozenset({'CJK', 'HIRAGANA', 'KATAKANA', 'HANGUL', 'IDEOGRAPHIC'})
+_CJK_SCRIPTS = frozenset(
+    {
+        'CJK',
+        'HIRAGANA',
+        'KATAKANA',
+        'KATAKANA-HIRAGANA',  # the prolonged sound mark, as in データ
+        'HANGUL',
+        'IDEOGRAPHIC',
+    }
+)
 _NAME_PREFIXES = ('FULLWIDTH', 'HALFWIDTH', 'MATHEMATICAL', 'SMALL', 'CAPITAL')
 
 
