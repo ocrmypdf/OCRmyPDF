@@ -84,7 +84,7 @@ def link_annotations(page: Page) -> list[Dictionary]:
     ]
 
 
-def _page_point_mapper(
+def page_point_mapper(
     mediabox: tuple[float, float, float, float],
     rotation: int,
     new_size: tuple[float, float],
@@ -140,7 +140,7 @@ def transfer_link_annotations(
             user space to the new page.
     """
     new_mediabox = [float(v) for v in page.mediabox]
-    map_point = _page_point_mapper(
+    map_point = page_point_mapper(
         old_mediabox,
         rotation,
         (new_mediabox[2] - new_mediabox[0], new_mediabox[3] - new_mediabox[1]),

@@ -11,7 +11,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from io import BytesIO
@@ -29,6 +29,7 @@ import img2pdf
 import pikepdf
 from PIL import Image, ImageColor, ImageDraw
 
+from ocrmypdf._annots import page_point_mapper
 from ocrmypdf._concurrent import Executor
 from ocrmypdf._exec import unpaper
 from ocrmypdf._forms import refresh_appearances, warn_not_updated
@@ -1041,8 +1042,7 @@ def create_pdf_page_from_image(
     pageinfo = page_context.pageinfo
     pagesize = 72.0 * float(pageinfo.width_inches), 72.0 * float(pageinfo.height_inches)
     effective_rotation = (pageinfo.rotation - orientation_correction) % 360
-    swap_axis = effective_rotation % 180 == 90
-    if swap_axis:
+    if effective_rotation % 180 == 90:
         pagesize = pagesize[1], pagesize[0]
 
     # Create a new single page PDF to hold
@@ -1062,7 +1062,7 @@ def create_pdf_page_from_image(
 
     # img2pdf does not generate boxes correctly, so we fix them
     bio.seek(0)
-    fix_pagepdf_boxes(bio, output_file, page_context, swap_axis=swap_axis)
+    fix_pagepdf_boxes(bio, output_file, page_context, rotation=effective_rotation)
 
     output_file = page_context.plugin_manager.filter_pdf_page(
         page=page_context, image_filename=image, output_pdf=output_file
@@ -1088,30 +1088,18 @@ def ocr_engine_textonly_pdf(
     return OcrEngineOutput(text=output_text, ocr=output_pdf)
 
 
-def _offset_rect(rect: tuple[float, float, float, float], offset: tuple[float, float]):
-    """Offset a rectangle by a given amount."""
-    return (
-        rect[0] + offset[0],
-        rect[1] + offset[1],
-        rect[2] + offset[0],
-        rect[3] + offset[1],
-    )
-
-
 def _adjust_pagebox(
     page: pikepdf.Page,
     media_box: FloatRect,
     name: pikepdf.Name,
     target_box: FloatRect,
-    offset: tuple[float, float],
-    swap_axis: bool,
+    map_point: Callable[[float, float], tuple[float, float]],
 ):
     if media_box == target_box:
         return
-    box = _offset_rect(target_box, offset)
-    if swap_axis:
-        box = box[1], box[0], box[3], box[2]
-    page[name] = box
+    xa, ya = map_point(target_box[0], target_box[1])
+    xb, yb = map_point(target_box[2], target_box[3])
+    page[name] = min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)
     log.debug(f"{str(name)} = {target_box}")
 
 
@@ -1119,7 +1107,7 @@ def fix_pagepdf_boxes(
     infile: Path | BinaryIO,
     out_file: Path,
     page_context: PageContext,
-    swap_axis: bool = False,
+    rotation: int = 0,
 ) -> Path:
     """Fix the bounding boxes in a single page PDF.
 
@@ -1130,8 +1118,7 @@ def fix_pagepdf_boxes(
 
     When correcting page rotation, we create a single page PDF that is correctly
     rotated instead of an incorrectly rotated and then setting page.Rotate on it.
-    If rotation is either 90 or 270 degrees, then this function can be called
-    with swap_axis to swap the X and Y coordinates of all the boxes.
+    The boxes are turned clockwise by rotation degrees along with the content.
 
     We are not concerned with solving degenerate cases where the boxes overlap or
     or express invalid rectangles. We merely pass the boxes, producing a
@@ -1144,9 +1131,8 @@ def fix_pagepdf_boxes(
                 f"mediabox={page_context.pageinfo.mediabox}"
             )
             mediabox = page_context.pageinfo.mediabox
-            offset = -mediabox[0], -mediabox[1]
-            if swap_axis:
-                mediabox = mediabox[1], mediabox[0], mediabox[3], mediabox[2]
+            new_size = float(page.mediabox[2]), float(page.mediabox[3])
+            map_point = page_point_mapper(mediabox, rotation, new_size)
             boxes = ['CropBox', 'TrimBox', 'ArtBox', 'BleedBox']
             for box_name in boxes:
                 _adjust_pagebox(
@@ -1154,8 +1140,7 @@ def fix_pagepdf_boxes(
                     mediabox,
                     pikepdf.Name(f"/{box_name}"),
                     getattr(page_context.pageinfo, box_name.lower()),
-                    offset,
-                    swap_axis,
+                    map_point,
                 )
 
         pdf.save(out_file)

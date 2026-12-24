@@ -140,6 +140,39 @@ def test_crop_box(
         assert [float(x) for x in page.cropbox] == crop_expected
 
 
+@pytest.mark.parametrize(
+    'rotate, crop_expected',
+    [
+        (0, [50, 100, 400, 600]),
+        (90, [100, 212, 600, 562]),
+        (180, [212, 192, 562, 692]),
+        (270, [192, 50, 692, 400]),
+    ],
+)
+def test_crop_box_follows_rotated_page(resources, outdir, rotate, crop_expected):
+    with pikepdf.open(resources / 'ccitt.pdf') as pdf:
+        page = pdf.pages[0]
+        page.MediaBox = page_rect
+        page.CropBox = [50, 100, 400, 600]
+        page.Rotate = rotate
+        pdf.save(outdir / 'cropped.pdf')
+
+    check_ocrmypdf(
+        outdir / 'cropped.pdf',
+        outdir / 'processed.pdf',
+        '--force-ocr',
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+
+    with pikepdf.open(outdir / 'processed.pdf') as pdf:
+        page = pdf.pages[0]
+        assert page.obj.get('/Rotate', 0) == 0
+        assert [float(x) for x in page.cropbox] == pytest.approx(crop_expected)
+
+
 # --- Unit tests for repair_page_boxes (issues #1398, #1526, #1400) ---
 
 
