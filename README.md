@@ -157,6 +157,7 @@ OCRmyPDF provides a plugin interface allowing its capabilities to be extended or
 
 - [OCRmyPDF-AppleOCR](https://github.com/mkyt/ocrmypdf-AppleOCR): replaces the standard Tesseract OCR engine with Apple Vision Framework. Requires macOS.
 - [OCRmyPDF-EasyOCR](https://github.com/ocrmypdf/OCRmyPDF-EasyOCR): replaces the standard Tesseract OCR engine with EasyOCR, a newer OCR engine based on PyTorch. GPU strongly recommended.
+- [OCRmyPDF-HeOCR](https://github.com/HeOCR/heocr/tree/main/integrations/ocrmypdf-heocr): replaces the standard Tesseract OCR engine with HeOCR for Hebrew (`-l heb`), using local CPU models.
 - [OCRmyPDF-PaddleOCR](https://github.com/clefru/ocrmypdf-paddleocr): replaces the standard Tesseract OCR engine with PaddleOCR, a powerful GPU accelerated OCR engine.
 
 [paperless-ngx](https://docs.paperless-ngx.com/) provides integration of OCRmyPDF into a searchable document management system.

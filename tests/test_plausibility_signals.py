@@ -20,6 +20,8 @@ from ocrmypdf._plausibility._signals import (
     tokenize,
 )
 
+from .conftest import needs_word_lists
+
 
 class TestHygiene:
     @pytest.mark.parametrize('word', ['hello', 'Größe', 'naïve', 'данные', '数据'])
@@ -248,6 +250,10 @@ class TestLanguageCache:
         temp.mkdir()
         monkeypatch.setattr(_ngram, '_user_cache', lambda: user)
         monkeypatch.setattr(tempfile, 'tempdir', str(temp))
+        tessdata = tmp_path / 'tessdata'
+        tessdata.mkdir()
+        (tessdata / 'xyz.traineddata').write_bytes(b'traineddata')
+        monkeypatch.setattr(_ngram, 'tessdata_dir', lambda: tessdata)
         monkeypatch.setattr(_ngram, 'extract_wordlist', lambda lang: self.WORDS)
         _ngram.load_language.cache_clear()
         yield user, temp
@@ -257,6 +263,13 @@ class TestLanguageCache:
     def _files(path):
         return sorted(p.name for p in path.rglob('*') if p.is_file())
 
+    @classmethod
+    def _kinds(cls, path):
+        """The cached files of language xyz, without their source stamp."""
+        names = cls._files(path)
+        assert all(n.startswith('xyz.') for n in names), names
+        return sorted(n.split('.', 2)[2] for n in names)
+
     def test_builds_and_caches(self, dirs, caplog):
         from ocrmypdf._plausibility import _ngram
 
@@ -264,7 +277,7 @@ class TestLanguageCache:
         with caplog.at_level(logging.INFO, logger=_ngram.log.name):
             _model, lexicon = _ngram.load_language('xyz')
         assert 'garden' in lexicon
-        assert self._files(user) == ['xyz.ngram.json.gz', 'xyz.words.txt.gz']
+        assert self._kinds(user) == ['ngram.json.gz', 'words.txt.gz']
         assert not self._files(temp)
         assert [r.getMessage() for r in caplog.records] == [
             "Building OCR plausibility model for language xyz"
@@ -292,7 +305,7 @@ class TestLanguageCache:
         user.parent.parent.mkdir(parents=True)
         user.parent.write_text('not a directory')  # unwritable even for root
         _ngram.load_language('xyz')
-        assert self._files(temp) == ['xyz.ngram.json.gz', 'xyz.words.txt.gz']
+        assert self._kinds(temp) == ['ngram.json.gz', 'words.txt.gz']
 
         _ngram.load_language.cache_clear()
         monkeypatch.setattr(_ngram, 'extract_wordlist', None)  # must not build
@@ -327,3 +340,180 @@ class TestLanguageCache:
         assert not self._files(user)
         assert not self._files(temp)
         assert "will be built again" in caplog.records[-1].getMessage()
+
+    def test_changed_tessdata_builds_again(self, dirs, monkeypatch, caplog):
+        from ocrmypdf._plausibility import _ngram
+
+        user, _temp = dirs
+        _ngram.load_language('xyz')
+        before = self._files(user)
+        _ngram.load_language.cache_clear()
+
+        traineddata = _ngram.tessdata_dir() / 'xyz.traineddata'
+        traineddata.write_bytes(b'newer traineddata')  # as a package update would
+        monkeypatch.setattr(_ngram, 'extract_wordlist', lambda lang: ['meadow'])
+        with caplog.at_level(logging.INFO, logger=_ngram.log.name):
+            _model, lexicon = _ngram.load_language('xyz')
+        assert 'meadow' in lexicon
+        assert "Building" in caplog.records[0].getMessage()
+        after = self._files(user)
+        assert len(after) == 2
+        assert not set(before) & set(after)  # the stale model was removed
+
+    def test_unstamped_model_is_replaced(self, dirs):
+        from ocrmypdf._plausibility import _ngram
+
+        user, _temp = dirs
+        user.mkdir(parents=True)
+        (user / 'xyz.ngram.json.gz').write_bytes(b'old')
+        (user / 'xyz.words.txt.gz').write_bytes(b'old')
+        _model, lexicon = _ngram.load_language('xyz')
+        assert 'garden' in lexicon
+        assert self._kinds(user) == ['ngram.json.gz', 'words.txt.gz']
+        assert 'xyz.ngram.json.gz' not in self._files(user)
+
+    def test_build_languages(self, dirs, monkeypatch, capsys):
+        from ocrmypdf._plausibility import _ngram
+
+        user, _temp = dirs
+        tessdata = _ngram.tessdata_dir()
+        (tessdata / 'osd.traineddata').write_bytes(b'osd')
+
+        def wordlist(lang):
+            if lang == 'osd':
+                raise FileNotFoundError("osd.traineddata has no word list")
+            return self.WORDS
+
+        monkeypatch.setattr(_ngram, 'extract_wordlist', wordlist)
+        monkeypatch.setattr(_ngram, '_installed_languages', lambda: {'xyz', 'osd'})
+        assert _ngram.build_languages() == ['xyz']
+        assert self._kinds(user) == ['ngram.json.gz', 'words.txt.gz']
+
+    def test_quality_build_command(self, dirs, monkeypatch, capsys):
+        from ocrmypdf import quality
+
+        user, _temp = dirs
+        assert quality.main(['build', 'xyz']) == 0
+        assert self._kinds(user) == ['ngram.json.gz', 'words.txt.gz']
+        assert 'xyz' in capsys.readouterr().out
+
+    def test_quality_build_command_fails_on_missing_language(self, dirs, capsys):
+        from ocrmypdf import quality
+
+        assert quality.main(['build', 'nosuchlang']) == 1
+        assert 'nosuchlang' in capsys.readouterr().err
+
+    def test_build_languages_skips_unreadable_word_list(self, dirs, monkeypatch):
+        import subprocess
+
+        from ocrmypdf._plausibility import _ngram
+
+        user, _temp = dirs
+        (_ngram.tessdata_dir() / 'bad.traineddata').write_bytes(b'bad')
+
+        def wordlist(lang):
+            if lang == 'bad':
+                raise subprocess.CalledProcessError(1, ['dawg2wordlist'])
+            return self.WORDS
+
+        monkeypatch.setattr(_ngram, 'extract_wordlist', wordlist)
+        monkeypatch.setattr(_ngram, '_installed_languages', lambda: {'xyz', 'bad'})
+        assert _ngram.build_languages() == ['xyz']
+
+    def test_quality_build_command_reports_unreadable_word_list(
+        self, dirs, monkeypatch, capsys
+    ):
+        import subprocess
+
+        from ocrmypdf import quality
+        from ocrmypdf._plausibility import _ngram
+
+        def wordlist(lang):
+            raise subprocess.CalledProcessError(1, ['dawg2wordlist'])
+
+        monkeypatch.setattr(_ngram, 'extract_wordlist', wordlist)
+        assert quality.main(['build', 'xyz']) == 1
+        assert 'xyz' in capsys.readouterr().err
+
+
+@needs_word_lists
+def test_word_list_from_legacy_components(tmp_path):
+    """Language data with only the legacy engine's word list can be read.
+
+    Data from tesseract-ocr/tessdata, as Alpine packages for some languages,
+    has no separate LSTM unicharset.
+    """
+    from ocrmypdf._plausibility import _ngram
+
+    lstm_words = _ngram.extract_wordlist('eng')
+    unpacked = tmp_path / 'unpacked'
+    unpacked.mkdir()
+    traineddata = _ngram.tessdata_dir() / 'eng.traineddata'
+    _ngram._run(
+        ['combine_tessdata', '-u', os.fspath(traineddata), os.fspath(unpacked / 'eng.')]
+    )
+    # Keep the word list and its unicharset only as the legacy components
+    parts = tmp_path / 'parts'
+    parts.mkdir()
+    for src, dst in [
+        ('lstm', 'lstm'),
+        ('version', 'version'),
+        ('lstm-unicharset', 'unicharset'),
+        ('lstm-word-dawg', 'word-dawg'),
+    ]:
+        (parts / f'eng.{dst}').write_bytes((unpacked / f'eng.{src}').read_bytes())
+    _ngram._run(['combine_tessdata', os.fspath(parts / 'eng.')])
+    tessdata = tmp_path / 'tessdata'
+    tessdata.mkdir()
+    (parts / 'eng.traineddata').rename(tessdata / 'eng.traineddata')
+
+    assert _ngram.extract_wordlist('eng', tessdata) == lstm_words
+
+
+class TestTessdataDir:
+    """Where the language data is, as Tesseract 5 and 4 report it."""
+
+    def test_from_list_langs(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        out = f'List of available languages in "{tmp_path}/" (1):\neng\n'
+        monkeypatch.setattr(_ngram, '_list_langs_output', lambda: out)
+        assert _ngram.tessdata_dir() == tmp_path
+
+    def test_tesseract_4_uses_tessdata_prefix(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        (tmp_path / 'eng.traineddata').write_bytes(b'')
+        out = 'List of available languages (1):\neng\n'
+        monkeypatch.setattr(_ngram, '_list_langs_output', lambda: out)
+        monkeypatch.setenv('TESSDATA_PREFIX', str(tmp_path))
+        assert _ngram.tessdata_dir() == tmp_path
+
+    def test_tesseract_4_searches_usual_places(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        empty = tmp_path / 'empty'
+        empty.mkdir()
+        found = tmp_path / 'share' / 'tesseract-ocr' / '4.00' / 'tessdata'
+        found.mkdir(parents=True)
+        (found / 'eng.traineddata').write_bytes(b'')
+        out = 'List of available languages (1):\neng\n'
+        monkeypatch.setattr(_ngram, '_list_langs_output', lambda: out)
+        monkeypatch.delenv('TESSDATA_PREFIX', raising=False)
+        monkeypatch.setattr(
+            _ngram,
+            '_USUAL_TESSDATA',
+            (str(empty), str(tmp_path / 'share' / 'tesseract-ocr' / '*' / 'tessdata')),
+        )
+        assert _ngram.tessdata_dir() == found
+
+    def test_not_found(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        monkeypatch.setattr(
+            _ngram, '_list_langs_output', lambda: 'List of available languages (0):\n'
+        )
+        monkeypatch.delenv('TESSDATA_PREFIX', raising=False)
+        monkeypatch.setattr(_ngram, '_USUAL_TESSDATA', (str(tmp_path),))
+        with pytest.raises(FileNotFoundError):
+            _ngram.tessdata_dir()
