@@ -14,6 +14,8 @@ from pathlib import Path
 import pikepdf
 import pytest
 
+from ocrmypdf import ExitCode
+
 watchfiles = pytest.importorskip('watchfiles')
 
 # The deprecated script kept at its old path for deployments that run it by name.
@@ -308,6 +310,38 @@ def test_deskew_unset_by_default(watcher_module, monkeypatch, env, expected):
     _command, bound, _ = watcher_module.app.parse_args(['in', 'out', 'processed'])
     bound.apply_defaults()
     assert bound.arguments['deskew'] is expected
+
+
+def test_failed_ocr_is_reported(
+    watcher_module, data_dirs, resources, monkeypatch, caplog
+):
+    input_dir, output_dir, archive_dir, _work_dir = data_dirs
+    input_file = input_dir / 'trivial.pdf'
+    shutil.copy(resources / 'trivial.pdf', input_file)
+    monkeypatch.setattr(
+        watcher_module.ocrmypdf,
+        'ocr',
+        lambda options: ExitCode.pdfa_conversion_failed,
+    )
+
+    with caplog.at_level('INFO'):
+        watcher_module.execute_ocrmypdf(
+            file_path=input_file,
+            input_dir=input_dir,
+            archive_dir=archive_dir,
+            output_dir=output_dir,
+            ocrmypdf_kwargs={},
+            on_success_delete=False,
+            on_success_archive=True,
+            poll_new_file_seconds=0,
+            retries_loading_file=0,
+            output_structure=watcher_module.OutputStructure.FLAT,
+            on_conflict=watcher_module.ConflictPolicy.SUFFIX,
+        )
+
+    assert input_file.exists()
+    assert 'exit code 10 (pdfa_conversion_failed)' in caplog.text
+    assert 'OCR is done' not in caplog.text
 
 
 @pytest.mark.parametrize('year_month', [True, False])
