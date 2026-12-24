@@ -7,6 +7,22 @@
 
 **Changes**
 
+- OCRmyPDF now estimates the accuracy of its OCR, and reports it at the end
+  of a run, such as "Estimated OCR accuracy: 90-93% of words correct". It
+  also names pages where the OCR found little plausible text. The estimate
+  judges how much the OCR output looks like text people write, in the
+  languages given with `-l`, and works without a GPU or a network
+  connection. See {ref}`accuracy`.
+- The models behind the estimate are built from Tesseract's word lists the
+  first time each language is used, which takes a few seconds, and cached.
+  `python -m ocrmypdf.quality build` builds them in advance. The Docker
+  images include the models of their languages. The Snap keeps its models in
+  `~/snap/ocrmypdf/common/.cache`.
+- `ocrmypdf.quality` now offers the estimate to Python programs, as a
+  provisional API: `Scorer`, `Evidence` and `assess()`.
+  `OcrQualityDictionary` is deprecated.
+- OCR engine plugins can declare `OcrEngine.confidence_profile()`, to say
+  which calibration of word confidence the estimate should use.
 - The folder watcher is now part of the package, as `ocrmypdf.watcher`. Run
   it with `python3 -m ocrmypdf.watcher`, after installing the `watcher`
   extra. Unlike the other helper scripts, it is supported. Importing it no
@@ -21,6 +37,9 @@
 
 **Fixes**
 
+- RapidOCR now gives each word the confidence of its own characters. Before,
+  word *n* of a line got the confidence of the line's *n*th character, so the
+  word confidences in its hOCR output were wrong.
 - `--jobs 0` now uses all CPU cores, as omitting `--jobs` does. Previously it
   failed with "Not multithreadable". Thanks @RavSinghChandan.
 - Stencil masks and text filled with CMYK black (`0 0 0 1 k`) are now
