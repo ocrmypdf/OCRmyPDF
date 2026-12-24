@@ -193,7 +193,15 @@ USER root
 # Example: add Italian
 RUN apt-get update && apt-get install -y tesseract-ocr-ita
 USER app
+# Build the model OCRmyPDF uses to estimate OCR accuracy in Italian
+RUN python -m ocrmypdf.quality build ita
 :::
+
+The last step builds the model behind the {ref}`estimate of OCR accuracy
+<accuracy>` for the added language, as the image does for its own languages.
+Without it, the model is built the first time the language is used, and
+cached in the `app` user's home. A container running as another user cannot
+save it there, so it builds the model again on each run.
 
 To install language packs (training data) such as the
 [tessdata\_best](https://github.com/tesseract-ocr/tessdata_best) suite

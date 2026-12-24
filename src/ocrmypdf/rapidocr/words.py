@@ -136,3 +136,44 @@ def _align_word_results(
         else:
             aligned.append(None)
     return aligned
+
+
+def word_confidences(
+    text: str, words: Sequence[Sequence[str]], confs: Sequence[float], per_char: bool
+) -> list[float]:
+    """The confidence of each word RapidOCR made of a line.
+
+    RapidOCR scores each character of a line, but gives its words the first
+    of those scores in turn, not their own; this takes each word's own.
+
+    Args:
+        text: The line as recognized, spaces included.
+        words: RapidOCR's words, as lists of their characters, in order;
+            together they are the line's characters other than spaces.
+        confs: Each character's score, indexed by position in ``text``.
+        per_char: Whether RapidOCR returns each character as a word, as it
+            does for lines with CJK.
+
+    Returns:
+        For each word, or for each character if ``per_char``, the mean score
+        of its characters.
+
+    Raises:
+        ValueError: The words are not the line's characters.
+    """
+    if len(confs) != len(text):
+        raise ValueError(f"{len(confs)} scores for {len(text)} characters")
+    positions = iter(i for i, c in enumerate(text) if not c.isspace())
+    out: list[float] = []
+    for word in words:
+        scores = []
+        for char in word:
+            i = next(positions, None)
+            if i is None or text[i] != char:
+                raise ValueError(f"word {''.join(word)!r} is not in {text!r}")
+            scores.append(float(confs[i]))
+        if per_char:
+            out.extend(scores)
+        elif scores:
+            out.append(sum(scores) / len(scores))
+    return out

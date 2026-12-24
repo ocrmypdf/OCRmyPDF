@@ -28,6 +28,7 @@ jbig2
 :maxdepth: 2
 
 cookbook
+accuracy
 optimizer
 docker
 advanced

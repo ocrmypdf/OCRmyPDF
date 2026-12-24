@@ -171,7 +171,7 @@ header-rows: 1
 * - OCR\_DESKEW
   - Apply deskew to crooked input PDFs
 * - OCR\_JSON\_SETTINGS
-  - A JSON string specifying any other arguments for `ocrmypdf.ocr`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`.
+  - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`. Set languages with `languages`, which takes a list: `{"languages": ["deu", "eng"]}`.
 * - OCR\_POLL\_NEW\_FILE\_SECONDS
   - Polling interval
 * - OCR\_LOGLEVEL
@@ -292,8 +292,8 @@ it to a OCRed PDF in `/output/`, and move the processed original to
   - This will force `STDOUT` to be unbuffered and allow you to see messages in docker logs
 * - `--env OCR_LOGLEVEL='DEBUG'`
   - Level of log messages
-* - `--env OCR_JSON_SETTINGS={"language":"deu+eng", "rotate_pages": true}`
-  - A JSON string specifying any other arguments for `ocrmypdf.ocr`
+* - `--env OCR_JSON_SETTINGS='{"languages": ["deu", "eng"], "rotate_pages": true}'`
+  - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`
 :::
 
 This service uses native operating system filesystem notifications to detect

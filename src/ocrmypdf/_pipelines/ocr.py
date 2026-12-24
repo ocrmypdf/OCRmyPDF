@@ -44,6 +44,8 @@ from ocrmypdf._pipelines._common import (
     setup_pipeline,
     worker_init,
 )
+from ocrmypdf._plausibility import Evidence
+from ocrmypdf._plausibility import _pipeline as plausibility
 from ocrmypdf._plugin_manager import OcrmypdfPluginManager, plugin_lock
 from ocrmypdf._progressbar import ProgressBar
 from ocrmypdf._validation import (
@@ -91,6 +93,20 @@ def _exec_page_sync(page_context: PageContext) -> PageResult:
         text=engine_output.text,
         orientation_correction=images.orientation_correction,
         ocr_tree=engine_output.ocr_tree,
+        plausibility=_page_plausibility(page_context, engine_output),
+    )
+
+
+def _page_plausibility(
+    page_context: PageContext, engine_output: OcrEngineOutput
+) -> Evidence | None:
+    """Evidence on whether the page's OCR is plausible text, if it can be had."""
+    options = page_context.options
+    if options.ocr_engine == 'none':
+        return None
+    engine = page_context.plugin_manager.get_ocr_engine(options=options)
+    return plausibility.page_evidence(
+        engine_output, options.languages, engine.confidence_profile()
     )
 
 
@@ -102,7 +118,13 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
     if max_workers > 1:
         log.info("Starting processing with %d workers concurrently", max_workers)
 
+    if options.ocr_engine != 'none':
+        # Build any missing language models here, once, before workers need them
+        engine = context.plugin_manager.get_ocr_engine(options=options)
+        plausibility.scorer_for(tuple(options.languages), engine.confidence_profile())
+
     sidecars: list[Path | None] = [None] * len(context.pdfinfo)
+    page_plausibility: dict[int, Evidence] = {}
     ocrgraft = OcrGrafter(context)
 
     def update_page(result: PageResult, pbar: ProgressBar):
@@ -110,6 +132,8 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
         try:
             set_thread_pageno(result.pageno + 1)
             sidecars[result.pageno] = result.text
+            if result.plausibility is not None:
+                page_plausibility[result.pageno] = result.plausibility
             pbar.update(0.5)
             ocrgraft.graft_page(
                 pageno=result.pageno,
@@ -136,6 +160,7 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
         task_arguments=context.get_page_context_args(),
         task_finished=update_page,
     )
+    plausibility.report(page_plausibility)
 
     # Output sidecar text
     if options.sidecar:
