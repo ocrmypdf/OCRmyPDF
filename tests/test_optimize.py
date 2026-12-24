@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 import img2pdf
 import pikepdf
+import pypdfium2
 import pytest
 from packaging.version import Version
 from pikepdf import Array, Dictionary, Name
@@ -315,6 +316,57 @@ def test_optimize_never_makes_an_image_larger(resources, tmp_path, level):
     assert [key for key in before if after[key] > before[key]] == []
     # One image that grows used to cost the savings on all of the others.
     assert outfile.stat().st_size < 0.95 * infile.stat().st_size
+
+
+@pytest.mark.parametrize('indexed', [False, True])
+def test_color_key_mask_still_matches(tmp_path, indexed):
+    """The transparent color of an image must stay transparent.
+
+    A color key mask is a range of sample values. Quantizing renumbers the
+    samples, so the mask would make other pixels transparent, or none.
+    """
+    infile, outfile = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    palette = b''.join(bytes([n // 2, n // 3, n // 4]) for n in range(255))
+    palette += b'\xff\xff\xff'
+    im = Image.effect_noise((200, 200), 100).point(lambda v: min(v, 254))
+    im.paste(255, (50, 50, 150, 150))
+    im.putpalette(palette)
+    if indexed:
+        color_key = [255, 255]
+        colorspace = Array([Name.Indexed, Name.DeviceRGB, 255, palette])
+    else:
+        im = im.convert('RGB')
+        color_key = [255] * 6
+        colorspace = Name.DeviceRGB
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 200))
+        image = pdf.make_stream(
+            im.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            Width=200,
+            Height=200,
+            BitsPerComponent=8,
+            ColorSpace=colorspace,
+            Mask=Array(color_key),
+        )
+        page.Resources = Dictionary(XObject=Dictionary(Im=image))
+        page.Contents = pdf.make_stream(
+            b'0 1 0 rg 0 0 200 200 re f q 200 0 0 200 0 0 cm /Im Do Q'
+        )
+        pdf.save(infile)
+
+    def quantize(input_file, output_file, *_args):
+        with Image.open(input_file) as im:
+            im.convert('RGB').quantize(16).save(output_file)
+
+    with patch.object(pngquant, 'quantize', side_effect=quantize):
+        opt.main(infile, outfile, level=3)
+
+    with pypdfium2.PdfDocument(outfile) as pdf:
+        rendered = pdf[0].render().to_pil().convert('RGB')
+    assert rendered.getpixel((100, 100)) == (0, 255, 0)
+    assert rendered.getpixel((10, 10)) != (0, 255, 0)
 
 
 def test_optimize_off(resources, outpdf):
