@@ -10,7 +10,7 @@ from io import BytesIO
 from os import fspath
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import img2pdf
 import pikepdf
@@ -1009,6 +1009,20 @@ def test_jbig2_made_larger_is_not_used(tmp_path, growth, expected):
         assert image.read_raw_bytes() == original
     else:
         assert image.Filter == expected
+
+
+def test_is_larger_does_not_read_the_original_image(tmp_path):
+    pdf, image = _pdf_with_one_bit_iccbased_image()
+    pdf.Root.TestImage = pdf.make_indirect(image)
+    pdf.save(tmp_path / 'saved.pdf')
+    with pikepdf.open(tmp_path / 'saved.pdf') as saved:
+        original = saved.Root.TestImage
+        size = len(original.read_raw_bytes())
+        spy = Mock(wraps=original)
+
+        assert opt._is_larger(b'\x00' * (size + 1), spy)
+        assert not opt._is_larger(b'\x00' * size, spy)
+        spy.read_raw_bytes.assert_not_called()
 
 
 def test_extract_image_filter_with_no_compression_filter():

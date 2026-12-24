@@ -549,7 +549,10 @@ def _is_larger(compdata: bytes, image: Object) -> bool:
     The extracted file can be much larger: a JPEG that was also deflated, or an
     image that Pillow had to decode and save as a PNG.
     """
-    return len(compdata) > len(image.read_raw_bytes())
+    size = image.get_int(Name.Length, 0, coerce=True)
+    if size <= 0:  # /Length is not set on a stream that was never saved
+        size = len(image.read_raw_bytes())
+    return len(compdata) > size
 
 
 def _produce_jbig2_images(
