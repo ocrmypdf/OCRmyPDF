@@ -712,13 +712,18 @@ def calculate_raster_dpi(page_context: PageContext) -> RasterDpi:
     return RasterDpi(canvas=canvas_dpi, page=page_dpi)
 
 
-def _select_raster_device(pageinfo: PageInfo) -> GhostscriptRasterDevice:
+def _select_raster_device(
+    pageinfo: PageInfo, visible: bool = False
+) -> GhostscriptRasterDevice:
     """Choose the minimum raster device that preserves the page's color depth.
 
     The device escalates from 1-bit mono through grayscale, indexed, and full
     color as required by the page's images, image masks, and vector content.
     Image masks are painted with the current fill color, so a mask painted in
     gray or color escalates the device even though the mask itself is 1-bit.
+
+    If the raster will be the visible page, it must also keep the color of text
+    and annotations.
     """
     colorspaces = [
         GhostscriptRasterDevice.PNGMONOD,
@@ -752,6 +757,12 @@ def _select_raster_device(pageinfo: PageInfo) -> GhostscriptRasterDevice:
         log.debug(f"Page has vector content, using {GhostscriptRasterDevice.PNG16M}")
         device_idx = at_least(GhostscriptRasterDevice.PNG16M)
 
+    if visible:
+        if pageinfo.has_drawn_annotations or Ink.color in pageinfo.visible_text_inks:
+            device_idx = at_least(GhostscriptRasterDevice.PNG16M)
+        elif Ink.gray in pageinfo.visible_text_inks:
+            device_idx = at_least(GhostscriptRasterDevice.PNGGRAY)
+
     return colorspaces[device_idx]
 
 
@@ -782,7 +793,9 @@ def rasterize(
     output_file = page_context.get_path(f'rasterize{output_tag}.png')
     pageinfo = page_context.pageinfo
 
-    device = _select_raster_device(pageinfo)
+    device = _select_raster_device(
+        pageinfo, visible=not page_context.options.lossless_reconstruction
+    )
 
     log.debug(
         f"Rasterize with {device}, rotation {correction}, mediabox {pageinfo.mediabox}"
@@ -872,6 +885,15 @@ def create_ocr_image(image: Path, page_context: PageContext) -> Path:
     im: Image.Image
     with Image.open(image) as im:
         log.debug('resolution %r', im.info['dpi'])
+
+        if (
+            im.mode == 'RGB'
+            and _select_raster_device(page_context.pageinfo)
+            != GhostscriptRasterDevice.PNG16M
+        ):
+            # Only text or annotations are in color. Tesseract misses words
+            # under a colored highlight, but reads them in grayscale.
+            im = im.convert('L')
 
         if options.max_ocr_image_mpixels:
             # Bound the memory this page costs from here on. Everything
