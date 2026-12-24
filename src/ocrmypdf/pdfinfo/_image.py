@@ -456,7 +456,7 @@ def _process_content_streams(
     if contentsinfo.found_vector:
         yield VectorMarker()
     if contentsinfo.found_visible_text:
-        yield VisibleTextMarker()
+        yield VisibleTextMarker(contentsinfo.visible_text_inks)
     elif contentsinfo.found_text:
         yield TextMarker()
     yield from _find_inline_images(contentsinfo)

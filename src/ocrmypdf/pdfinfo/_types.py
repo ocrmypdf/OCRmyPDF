@@ -40,11 +40,11 @@ class Encoding(Enum):
 
 
 class Ink(Enum):
-    """Classification of the fill color used to paint a stencil image mask.
+    """Classification of the fill color used to paint a stencil image mask or text.
 
     A stencil (image mask) is painted with the current fill color, so the
     color depth needed to rasterize it for OCR depends on that fill color,
-    not on the mask's 1-bit data.
+    not on the mask's 1-bit data. Text is painted the same way.
     """
 
     # pylint: disable=invalid-name

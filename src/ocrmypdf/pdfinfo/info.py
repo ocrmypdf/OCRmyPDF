@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 elajeff
 # SPDX-License-Identifier: MPL-2.0
 """Extract information about the content of a PDF."""
 
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from pdfminer.layout import LTPage, LTTextBox
-from pikepdf import Name, NamePath, Page, Pdf
+from pikepdf import Dictionary, Name, NamePath, Page, Pdf
 
 from ocrmypdf._concurrent import Executor, SerialExecutor
 from ocrmypdf._pageboxes import coerce_box
@@ -30,7 +31,7 @@ from ocrmypdf.pdfinfo._contentstream import (
     VisibleTextMarker,
 )
 from ocrmypdf.pdfinfo._image import ImageInfo, _process_content_streams
-from ocrmypdf.pdfinfo._types import FloatRect
+from ocrmypdf.pdfinfo._types import FloatRect, Ink
 from ocrmypdf.pdfinfo._worker import _pdf_pageinfo_concurrent
 from ocrmypdf.pdfinfo.layout import (
     LTStateAwareChar,
@@ -55,6 +56,15 @@ def has_acroform(pdf: Pdf) -> bool:
     return (
         bool(pdf.Root.get_list(NamePath.AcroForm.Fields))
         or NamePath.AcroForm.XFA in pdf.Root
+    )
+
+
+def _has_drawn_annotations(page: Page) -> bool:
+    """Return True if the page has annotations other than links and pop-ups."""
+    return any(
+        isinstance(annot, Dictionary)
+        and annot.get(Name.Subtype) not in (Name.Link, Name.Popup)
+        for annot in page.obj.get_list(Name.Annots, [])
     )
 
 
@@ -112,7 +122,8 @@ class PageInfo:
     """Information about type of contents on each page in a PDF."""
 
     _has_text: bool | None
-    _has_visible_text: bool | None
+    _visible_text_inks: set[Ink]
+    _has_drawn_annotations: bool
     _has_vector: bool | None
     _images: list[ImageInfo] = []
 
@@ -178,10 +189,11 @@ class PageInfo:
 
         userunit_shorthand = (userunit, 0, 0, userunit, 0, 0)
 
+        self._visible_text_inks = set()
+        self._has_drawn_annotations = check_this_page and _has_drawn_annotations(page)
         if check_this_page:
             self._has_vector = False
             self._has_text = False
-            self._has_visible_text = False
             self._images = []
             for info in _process_content_streams(
                 pdf=pdf, container=page.obj, shorthand=userunit_shorthand
@@ -191,7 +203,7 @@ class PageInfo:
                 elif isinstance(info, TextMarker):
                     self._has_text = True
                     if isinstance(info, VisibleTextMarker):
-                        self._has_visible_text = True
+                        self._visible_text_inks |= info.inks
                 elif isinstance(info, ImageInfo):
                     self._images.append(info)
                 else:
@@ -199,7 +211,6 @@ class PageInfo:
         else:
             self._has_vector = None  # i.e. "no information"
             self._has_text = None
-            self._has_visible_text = None
             self._images = []
 
         self._dpi = None
@@ -229,7 +240,20 @@ class PageInfo:
         such as an OCR text layer over a scanned image, is not visible.
         Such text still counts towards :attr:`has_text`.
         """
-        return bool(self._has_visible_text)
+        return bool(self._visible_text_inks)
+
+    @property
+    def visible_text_inks(self) -> set[Ink]:
+        """Return the inks that paint visible text, empty if none or unknown."""
+        return self._visible_text_inks
+
+    @property
+    def has_drawn_annotations(self) -> bool:
+        """Return True if page has stamps, highlights, form fields or similar.
+
+        Links and pop-ups do not count. False if not or unknown.
+        """
+        return self._has_drawn_annotations
 
     @property
     def has_corrupt_text(self) -> bool:

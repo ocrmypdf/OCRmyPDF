@@ -50,7 +50,9 @@ def make_context(tmp_path, *, textareas=(), mode=ProcessingMode.skip, filter_ocr
             max_ocr_image_mpixels=None,
         ),
         pageinfo=SimpleNamespace(
-            get_textareas=lambda visible, corrupt: iter(textareas)
+            images=[],
+            has_vector=True,
+            get_textareas=lambda visible, corrupt: iter(textareas),
         ),
         plugin_manager=SimpleNamespace(filter_ocr_image=filter_ocr_image),
         get_path=lambda name: tmp_path / name,
@@ -65,6 +67,14 @@ def test_passes_the_raster_through_when_nothing_changes(tmp_path, raster):
 
     assert is_passed_through(out), "should reuse the raster, not re-encode it"
     assert out.read_bytes() == raster.read_bytes()
+
+
+def test_grayscale_when_only_text_or_annotations_are_in_color(tmp_path, raster):
+    ctx = make_context(tmp_path, filter_ocr_image=lambda page, image: None)
+    ctx.pageinfo.has_vector = False
+
+    with Image.open(create_ocr_image(raster, ctx)) as im:
+        assert im.mode == 'L'
 
 
 def test_reencodes_when_a_text_area_is_masked(tmp_path, raster):

@@ -299,6 +299,31 @@ def test_select_device_black_mask_stays_mono(tmp_path):
     assert _select_raster_device(pageinfo) == GhostscriptRasterDevice.PNGMONOD
 
 
+@pytest.mark.parametrize(
+    'content, annotation, device',
+    [
+        (b'BT 0 g (Hi) Tj ET', None, GhostscriptRasterDevice.PNGMONOD),
+        (b'BT 0.5 g (Hi) Tj ET', None, GhostscriptRasterDevice.PNGGRAY),
+        (b'BT 0.8 0.2 0.2 rg (Hi) Tj ET', None, GhostscriptRasterDevice.PNG16M),
+        (b'BT 0.8 0.2 0.2 rg 3 Tr (Hi) Tj ET', None, GhostscriptRasterDevice.PNGMONOD),
+        (b'', '/Highlight', GhostscriptRasterDevice.PNG16M),
+        (b'', '/Link', GhostscriptRasterDevice.PNGMONOD),
+    ],
+)
+def test_select_device_visible_page(tmp_path, content, annotation, device):
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(72, 72))
+    pdf.pages[0].Contents = pikepdf.Stream(pdf, content)
+    if annotation:
+        annot = pikepdf.Dictionary(Subtype=pikepdf.Name(annotation))
+        pdf.pages[0].Annots = pikepdf.Array([annot])
+    pdf.save(tmp_path / 'page.pdf')
+    pageinfo = pdfinfo.PdfInfo(tmp_path / 'page.pdf')[0]
+    assert _select_raster_device(pageinfo, visible=True) == device
+    # The page is kept as it is, so its raster is only used for OCR
+    assert _select_raster_device(pageinfo) == GhostscriptRasterDevice.PNGMONOD
+
+
 # should_linearize is duplicated in _pipeline and _metadata; test both copies so
 # they cannot drift apart.
 @pytest.mark.parametrize('module', [_pipeline, _metadata], ids=['pipeline', 'metadata'])
