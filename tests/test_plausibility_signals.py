@@ -427,22 +427,14 @@ def test_word_list_from_legacy_components(tmp_path):
     Data from tesseract-ocr/tessdata, as Alpine packages for some languages,
     has no separate LSTM unicharset.
     """
-    import subprocess
-
     from ocrmypdf._plausibility import _ngram
 
     lstm_words = _ngram.extract_wordlist('eng')
     unpacked = tmp_path / 'unpacked'
     unpacked.mkdir()
-    subprocess.run(
-        [
-            'combine_tessdata',
-            '-u',
-            _ngram.tessdata_dir() / 'eng.traineddata',
-            unpacked / 'eng.',
-        ],
-        check=True,
-        capture_output=True,
+    traineddata = _ngram.tessdata_dir() / 'eng.traineddata'
+    _ngram._run(
+        ['combine_tessdata', '-u', os.fspath(traineddata), os.fspath(unpacked / 'eng.')]
     )
     # Keep the word list and its unicharset only as the legacy components
     parts = tmp_path / 'parts'
@@ -454,9 +446,7 @@ def test_word_list_from_legacy_components(tmp_path):
         ('lstm-word-dawg', 'word-dawg'),
     ]:
         (parts / f'eng.{dst}').write_bytes((unpacked / f'eng.{src}').read_bytes())
-    subprocess.run(
-        ['combine_tessdata', parts / 'eng.'], check=True, capture_output=True
-    )
+    _ngram._run(['combine_tessdata', os.fspath(parts / 'eng.')])
     tessdata = tmp_path / 'tessdata'
     tessdata.mkdir()
     (parts / 'eng.traineddata').rename(tessdata / 'eng.traineddata')
