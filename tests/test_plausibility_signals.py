@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 
 import pytest
 
@@ -20,6 +19,8 @@ from ocrmypdf._plausibility._signals import (
     shape,
     tokenize,
 )
+
+from .conftest import needs_word_lists
 
 
 class TestHygiene:
@@ -419,34 +420,21 @@ class TestLanguageCache:
         assert 'xyz' in capsys.readouterr().err
 
 
-@pytest.mark.skipif(
-    not all(
-        shutil.which(t) for t in ('tesseract', 'combine_tessdata', 'dawg2wordlist')
-    ),
-    reason="needs Tesseract's word list tools",
-)
+@needs_word_lists
 def test_word_list_from_legacy_components(tmp_path):
     """Language data with only the legacy engine's word list can be read.
 
     Data from tesseract-ocr/tessdata, as Alpine packages for some languages,
     has no separate LSTM unicharset.
     """
-    import subprocess
-
     from ocrmypdf._plausibility import _ngram
 
     lstm_words = _ngram.extract_wordlist('eng')
     unpacked = tmp_path / 'unpacked'
     unpacked.mkdir()
-    subprocess.run(
-        [
-            'combine_tessdata',
-            '-u',
-            _ngram.tessdata_dir() / 'eng.traineddata',
-            unpacked / 'eng.',
-        ],
-        check=True,
-        capture_output=True,
+    traineddata = _ngram.tessdata_dir() / 'eng.traineddata'
+    _ngram._run(
+        ['combine_tessdata', '-u', os.fspath(traineddata), os.fspath(unpacked / 'eng.')]
     )
     # Keep the word list and its unicharset only as the legacy components
     parts = tmp_path / 'parts'
@@ -458,11 +446,58 @@ def test_word_list_from_legacy_components(tmp_path):
         ('lstm-word-dawg', 'word-dawg'),
     ]:
         (parts / f'eng.{dst}').write_bytes((unpacked / f'eng.{src}').read_bytes())
-    subprocess.run(
-        ['combine_tessdata', parts / 'eng.'], check=True, capture_output=True
-    )
+    _ngram._run(['combine_tessdata', os.fspath(parts / 'eng.')])
     tessdata = tmp_path / 'tessdata'
     tessdata.mkdir()
     (parts / 'eng.traineddata').rename(tessdata / 'eng.traineddata')
 
     assert _ngram.extract_wordlist('eng', tessdata) == lstm_words
+
+
+class TestTessdataDir:
+    """Where the language data is, as Tesseract 5 and 4 report it."""
+
+    def test_from_list_langs(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        out = f'List of available languages in "{tmp_path}/" (1):\neng\n'
+        monkeypatch.setattr(_ngram, '_list_langs_output', lambda: out)
+        assert _ngram.tessdata_dir() == tmp_path
+
+    def test_tesseract_4_uses_tessdata_prefix(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        (tmp_path / 'eng.traineddata').write_bytes(b'')
+        out = 'List of available languages (1):\neng\n'
+        monkeypatch.setattr(_ngram, '_list_langs_output', lambda: out)
+        monkeypatch.setenv('TESSDATA_PREFIX', str(tmp_path))
+        assert _ngram.tessdata_dir() == tmp_path
+
+    def test_tesseract_4_searches_usual_places(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        empty = tmp_path / 'empty'
+        empty.mkdir()
+        found = tmp_path / 'share' / 'tesseract-ocr' / '4.00' / 'tessdata'
+        found.mkdir(parents=True)
+        (found / 'eng.traineddata').write_bytes(b'')
+        out = 'List of available languages (1):\neng\n'
+        monkeypatch.setattr(_ngram, '_list_langs_output', lambda: out)
+        monkeypatch.delenv('TESSDATA_PREFIX', raising=False)
+        monkeypatch.setattr(
+            _ngram,
+            '_USUAL_TESSDATA',
+            (str(empty), str(tmp_path / 'share' / 'tesseract-ocr' / '*' / 'tessdata')),
+        )
+        assert _ngram.tessdata_dir() == found
+
+    def test_not_found(self, monkeypatch, tmp_path):
+        from ocrmypdf._plausibility import _ngram
+
+        monkeypatch.setattr(
+            _ngram, '_list_langs_output', lambda: 'List of available languages (0):\n'
+        )
+        monkeypatch.delenv('TESSDATA_PREFIX', raising=False)
+        monkeypatch.setattr(_ngram, '_USUAL_TESSDATA', (str(tmp_path),))
+        with pytest.raises(FileNotFoundError):
+            _ngram.tessdata_dir()
