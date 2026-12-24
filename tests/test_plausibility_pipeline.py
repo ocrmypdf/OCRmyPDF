@@ -17,7 +17,7 @@ from ocrmypdf.builtin_plugins.null_ocr import NullOcrEngine
 from ocrmypdf.builtin_plugins.tesseract_ocr import TesseractOcrEngine
 from ocrmypdf.hocrtransform import HocrParser
 
-from .conftest import run_ocrmypdf_api
+from .conftest import needs_word_lists, run_ocrmypdf_api
 
 ENGLISH = (
     "The committee met on Tuesday to review the budget for the coming year.\n"
@@ -40,6 +40,7 @@ class TestConfidenceProfile:
         assert NullOcrEngine.confidence_profile() is None
 
 
+@needs_word_lists
 class TestScorerFor:
     def test_skips_languages_without_a_model(self):
         scorer = plaus.scorer_for(('eng', 'no_such_language'), 'tesseract')
@@ -54,6 +55,7 @@ class TestScorerFor:
         assert plaus.scorer_for(('eng',), None).mark_calibration is None
 
 
+@needs_word_lists
 class TestPageEvidence:
     def test_from_hocr(self, resources, text_file):
         output = OcrEngineOutput(text=text_file, ocr=resources / 'latin.hocr')
@@ -93,6 +95,7 @@ class TestPageEvidence:
         assert plaus.page_evidence(output, ('eng',), 'tesseract') is None
 
 
+@needs_word_lists
 class TestReport:
     def _evidence(self, text: str) -> Evidence:
         scorer = plaus.scorer_for(('eng',), 'tesseract')
@@ -167,6 +170,7 @@ def test_page_ranges(pages, expected):
     assert plaus.page_ranges(pages) == expected
 
 
+@needs_word_lists
 def test_scorer_says_how_it_treats_confidence(caplog):
     plaus.scorer_for.cache_clear()
     with caplog.at_level(logging.DEBUG, logger=plaus.log.name):
@@ -174,6 +178,7 @@ def test_scorer_says_how_it_treats_confidence(caplog):
     assert any("ignored" in r.getMessage() for r in caplog.records)
 
 
+@needs_word_lists
 def test_pipeline_reports_estimated_accuracy(resources, outpdf, caplog):
     with caplog.at_level(logging.INFO):
         run_ocrmypdf_api(
