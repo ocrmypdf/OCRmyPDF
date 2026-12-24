@@ -32,6 +32,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unicodedata
@@ -280,33 +281,79 @@ def _save(
     _remove_stale(cache, lang, keep=(model_path, words_path))
 
 
+# Where Tesseract 4, which does not report it, usually keeps its language data
+_USUAL_TESSDATA = (
+    '/usr/share/tesseract-ocr/*/tessdata',
+    '/usr/share/tessdata',
+    '/usr/local/share/tessdata',
+    '/usr/local/share/tesseract-ocr/*/tessdata',
+)
+
+
+def _run(args: list) -> subprocess.CompletedProcess:
+    """Run a Tesseract program, found as OCRmyPDF finds it, as on Windows."""
+    from ocrmypdf.subprocess import run
+
+    return run(args, capture_output=True, text=True, check=True)
+
+
+def _find_program(name: str) -> str | None:
+    """The path to a program, found as :func:`_run` would find it."""
+    args = [name]
+    if sys.platform == 'win32':
+        from ocrmypdf.subprocess._windows import fix_windows_args
+
+        args = fix_windows_args(name, args, os.environ)
+    return shutil.which(args[0])
+
+
+def word_list_tools_available() -> bool:
+    """Whether Tesseract's tools to read word lists are installed."""
+    return all(
+        _find_program(tool)
+        for tool in ('tesseract', 'combine_tessdata', 'dawg2wordlist')
+    )
+
+
+def _list_langs_output() -> str:
+    return _run(['tesseract', '--list-langs']).stdout
+
+
+def _has_languages(path: Path) -> bool:
+    return path.is_dir() and any(path.glob('*.traineddata'))
+
+
 def tessdata_dir() -> Path:
-    """Where Tesseract finds its language data."""
-    out = subprocess.run(
-        ['tesseract', '--list-langs'],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    m = re.search(r'"(.+?)"', out)
-    if not m:
-        raise FileNotFoundError("could not locate tessdata")
-    return Path(m.group(1))
+    """Where Tesseract finds its language data.
+
+    Tesseract 5 reports it. For Tesseract 4, which does not, this is
+    ``TESSDATA_PREFIX`` if set, or else where Tesseract is usually installed.
+
+    Raises:
+        FileNotFoundError: The language data was not found.
+    """
+    if m := re.search(r'"(.+?)"', _list_langs_output()):
+        return Path(m.group(1))
+    if (prefix := os.environ.get('TESSDATA_PREFIX')) and _has_languages(Path(prefix)):
+        return Path(prefix)
+    for pattern in map(Path, _USUAL_TESSDATA):
+        root = Path(pattern.anchor)
+        found = root.glob(str(pattern.relative_to(root)))
+        for path in sorted(found, reverse=True):  # newest version first
+            if _has_languages(path):
+                return path
+    raise FileNotFoundError("could not locate tessdata")
 
 
 def extract_wordlist(lang: str, tessdata: Path | None = None) -> list[str]:
     """The word list embedded in ``lang.traineddata``."""
     traineddata = (tessdata / f'{lang}.traineddata') if tessdata else _traineddata(lang)
     for tool in ('combine_tessdata', 'dawg2wordlist'):
-        if not shutil.which(tool):
+        if not _find_program(tool):
             raise FileNotFoundError(f"{tool} is not installed")
     with tempfile.TemporaryDirectory() as tmp:
         prefix = Path(tmp) / lang
-        subprocess.run(
-            ['combine_tessdata', '-u', os.fspath(traineddata), f'{prefix}.'],
-            capture_output=True,
-            check=True,
-        )
+        _run(['combine_tessdata', '-u', os.fspath(traineddata), f'{prefix}.'])
         # The LSTM engine's word list, or else the legacy engine's, which
         # data from tesseract-ocr/tessdata may carry instead
         for unicharset, dawg in (
@@ -318,11 +365,7 @@ def extract_wordlist(lang: str, tessdata: Path | None = None) -> list[str]:
         else:
             raise FileNotFoundError(f"{traineddata} has no word list")
         wordlist = Path(tmp) / 'words.txt'
-        subprocess.run(
-            ['dawg2wordlist', unicharset, dawg, wordlist],
-            capture_output=True,
-            check=True,
-        )
+        _run(['dawg2wordlist', unicharset, dawg, wordlist])
         return wordlist.read_text(encoding='utf-8').split()
 
 

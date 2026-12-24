@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import random
-import shutil
 import textwrap
+from functools import cache
 
 import pytest
 
+from ocrmypdf._exec import tesseract
 from ocrmypdf._plausibility import Verdict
 from ocrmypdf._plausibility._calibration import (
     BinSpec,
@@ -25,10 +26,35 @@ from ocrmypdf._plausibility._scorer import (
 from ocrmypdf._plausibility._signals import Token
 from ocrmypdf.hocrtransform import HocrParser
 
-pytestmark = pytest.mark.skipif(
-    not (shutil.which('combine_tessdata') and shutil.which('dawg2wordlist')),
-    reason="needs Tesseract's combine_tessdata and dawg2wordlist",
-)
+from .conftest import needs_word_lists
+
+pytestmark = needs_word_lists
+
+
+@cache
+def _installed_languages() -> frozenset[str]:
+    try:
+        return frozenset(tesseract.get_languages())
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def needs_languages(*langs: str):
+    """Skip unless these Tesseract languages are installed.
+
+    Building each language's model takes seconds, and CI installs few
+    languages, so tests that need more than English are also slow.
+    """
+
+    def mark(func):
+        missing = sorted(set(langs) - _installed_languages())
+        func = pytest.mark.slow(func)
+        return pytest.mark.skipif(
+            bool(missing), reason=f"needs Tesseract languages {', '.join(missing)}"
+        )(func)
+
+    return mark
+
 
 ENGLISH = (
     "The committee reviewed the proposal on 15 March 2024 and approved a budget "
@@ -158,6 +184,7 @@ def test_misreads_lower_word_accuracy(scorer):
     assert misread.rule().verdict is Verdict.TEXT
 
 
+@needs_languages('deu')
 def test_misread_calibration_follows_the_language():
     """Each language's own misread calibration judges its words."""
     ignore = dict.fromkeys(['hygiene', 'shape', 'ngram', 'lexicon'], 0.0)
@@ -166,13 +193,14 @@ def test_misread_calibration_follows_the_language():
         {'lexicon': Table(BinSpec(-10.0, 10.0, 1.0), [-5.0] * 10 + [0.0] * 11)},
         ignore | {'lexicon': 1.0},
     )
-    word = Token('qwertyzzz')  # unknown in English and French
+    word = Token('qwertyzzz')  # unknown in English and German
     eng = Scorer(['eng'], misread_calibration=CalibrationSet(lenient, {'eng': strict}))
-    fra = Scorer(['fra'], misread_calibration=CalibrationSet(lenient, {'eng': strict}))
+    deu = Scorer(['deu'], misread_calibration=CalibrationSet(lenient, {'eng': strict}))
     assert eng._misread_llr(word, eng.raw_scores(word)) == -5.0
-    assert fra._misread_llr(word, fra.raw_scores(word)) == 0.0
+    assert deu._misread_llr(word, deu.raw_scores(word)) == 0.0
 
 
+@needs_languages('rus')
 def test_misread_calibration_with_several_languages_uses_best_match():
     """A word is judged by the calibration of the language it best fits."""
     pooled = Calibration({}, {})
@@ -182,6 +210,7 @@ def test_misread_calibration_with_several_languages_uses_best_match():
     assert scorer._misread_language(Token('greetings')) == 'eng'
 
 
+@needs_languages('rus')
 def test_misread_needs_a_language_that_writes_the_word():
     """A word in a script no loaded language uses says nothing about misreads."""
     rus = Scorer(['rus'])
@@ -192,6 +221,7 @@ def test_misread_needs_a_language_that_writes_the_word():
     assert rus._misread_llr(token, rus.raw_scores(token)) != 0.0
 
 
+@needs_languages('chi_sim')
 def test_no_misread_judgement_for_languages_without_word_evidence():
     """Latin words in a Chinese document are not judged by the Chinese model."""
     zh = Scorer(['chi_sim'])

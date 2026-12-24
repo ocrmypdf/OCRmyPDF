@@ -3,16 +3,11 @@
 
 from __future__ import annotations
 
-import shutil
-
 import pytest
 
 from ocrmypdf import quality as qual
 
-needs_wordlists = pytest.mark.skipif(
-    not (shutil.which('combine_tessdata') and shutil.which('dawg2wordlist')),
-    reason="needs Tesseract's combine_tessdata and dawg2wordlist",
-)
+from .conftest import needs_word_lists
 
 
 def test_quality_measurement():
@@ -53,12 +48,12 @@ due by the end of June. Members asked that the
 final design include accessible entrances."""
 
 
-@needs_wordlists
+@needs_word_lists
 def test_assess_text():
     assert qual.assess(PROSE, languages=['eng']).verdict is qual.Verdict.TEXT
 
 
-@needs_wordlists
+@needs_word_lists
 def test_assess_garbage():
     garbage = '\n'.join(
         'Xqv zbkrt wpjl mnxqy ghtqz frpwq lkjvb Qzrt vbnx' for _ in range(5)
