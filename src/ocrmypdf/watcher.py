@@ -102,7 +102,7 @@ def sanitize_filename_component(name: str) -> str:
     # Windows silently drops trailing dots and spaces, so the name we asked for
     # would not be the name on disk.
     cleaned = cleaned.rstrip('. ')
-    if Path(cleaned).stem.upper() in _RESERVED_DEVICE_NAMES:
+    if cleaned.partition('.')[0].upper() in _RESERVED_DEVICE_NAMES:
         cleaned = f'_{cleaned}'
     return cleaned or '_'
 
