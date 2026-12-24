@@ -26,8 +26,8 @@ conventions. Note that: plugins installed with as setuptools entrypoints are
 not checked currently, because OCRmyPDF assumes you may not want to enable
 plugins for all files.
 
-See \[OCRmyPDF-EasyOCR\](<https://github.com/ocrmypdf/OCRmyPDF-EasyOCR>) for an
-example of a straightforward, fully working plugin.
+See [`examples/example_plugin.py`](https://github.com/ocrmypdf/OCRmyPDF/blob/main/examples/example_plugin.py)
+for an example of a straightforward, fully working plugin.
 
 ## Script plugins
 
