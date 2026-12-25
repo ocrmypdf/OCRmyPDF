@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 """PDF image analysis."""
 
@@ -30,6 +31,7 @@ from ocrmypdf.pdfinfo._contentstream import (
     VisibleTextMarker,
     XobjectSettings,
     _get_dpi,
+    _ink_from_components,
     _interpret_contents,
     _is_unit_square,
 )
@@ -44,6 +46,38 @@ from ocrmypdf.pdfinfo._types import (
 )
 
 logger = logging.getLogger()
+
+
+#: Palette base modes, with the color family and the entries for black and white
+_PALETTE_MODES = {
+    'L': ('gray', (b'\x00', b'\xff')),
+    'RGB': ('rgb', (b'\x00\x00\x00', b'\xff\xff\xff')),
+    'CMYK': ('cmyk', (b'\x00\x00\x00\xff', b'\x00\x00\x00\x00')),
+}
+
+
+def _palette_ink(pim: PdfImage | PdfInlineImage) -> Ink:
+    """Classify the two palette colors of a 1-bit indexed image.
+
+    Black and white count as mono, since a 1-bit raster reproduces them.
+    """
+    try:
+        palette = pim.palette
+        if palette is None:
+            return Ink.color
+        space, black_and_white = _PALETTE_MODES[palette.base_colorspace]
+    except (KeyError, NotImplementedError, TypeError, ValueError):
+        return Ink.color  # conservative: we cannot prove it is achromatic
+
+    size = len(black_and_white[0])
+    inks = set()
+    for start in (0, size):
+        color = palette.palette[start : start + size]
+        if color not in black_and_white:
+            inks.add(_ink_from_components(space, [value / 255 for value in color]))
+    if Ink.color in inks:
+        return Ink.color
+    return Ink.gray if inks else Ink.mono
 
 
 class ImageInfo:
@@ -112,6 +146,9 @@ class ImageInfo:
             self._type = 'image'
 
         self._bpc = int(pim.bits_per_component)
+        self._palette_ink = None
+        if self._bpc == 1 and pim.indexed:
+            self._palette_ink = _palette_ink(pim)
         if (
             len(pim.filters) == 2
             and pim.filters[0] == '/FlateDecode'
@@ -181,14 +218,14 @@ class ImageInfo:
 
     @property
     def ink(self) -> Ink | None:
-        """Fill-color classification for stencil masks, else None.
+        """Color classification of stencil masks and 1-bit palettes, else None.
 
-        A stencil (image mask) is painted with the current fill color; this
-        reports whether that color is mono/gray/color so the rasterizer can
-        choose a device that does not discard the distinction. Non-stencil
-        images return None.
+        A stencil (image mask) is painted with the current fill color, and a
+        1-bit indexed image with the two colors of its palette. This reports
+        whether those are mono/gray/color so the rasterizer can choose a device
+        that does not discard the distinction. Other images return None.
         """
-        return self._fill_ink if self._type == 'stencil' else None
+        return self._fill_ink if self._type == 'stencil' else self._palette_ink
 
     @property
     def width(self) -> int:
