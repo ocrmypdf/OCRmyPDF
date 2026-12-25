@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import warnings
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -154,9 +155,17 @@ def repair_docinfo_nuls(pdf):
             raise TypeError("DocumentInfo is not a dictionary")
         for k, v in pdf.docinfo.items():
             raw = pikepdf.as_bytes(v)
-            if raw is not None and b'\x00' in raw:
+            if raw is None or b'\x00' not in raw:
+                continue
+            if raw.startswith((BOM_UTF16_BE, BOM_UTF16_LE)):
+                # Most characters of UTF-16 text contain a NUL byte
+                text = str(v)
+                if '\x00' not in text:
+                    continue
+                pdf.docinfo[k] = text.replace('\x00', '')
+            else:
                 pdf.docinfo[k] = raw.replace(b'\x00', b'')
-                modified = True
+            modified = True
     except (TypeError, UnicodeDecodeError):
         # TypeError: DocumentInfo is not a dictionary, or its items are
         # unexpected types.
