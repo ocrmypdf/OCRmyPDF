@@ -302,6 +302,20 @@ jobs:
             throw "choco install $args failed"
           }
           Install-Choco tesseract
+          # The Tesseract installer downloads its language data, and when silent
+          # ignores a failed download. Fetch any file that it left out.
+          $tessdata = "$env:ProgramFiles\Tesseract-OCR\tessdata"
+          $languages = @{
+            eng = '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'
+            osd = '9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff'
+          }
+          foreach ($lang in $languages.Keys) {
+            $file = "$tessdata\$lang.traineddata"
+            if ((Test-Path $file) -and (Get-FileHash $file -Algorithm SHA256).Hash -eq $languages[$lang]) { continue }
+            Write-Output "::warning::Tesseract installer did not install $lang; downloading it"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/$lang.traineddata" -OutFile $file -MaximumRetryCount 5 -RetryIntervalSec 15
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $languages[$lang]) { throw "$lang.traineddata checksum mismatch" }
+          }
           Install-Choco --ignore-checksums ghostscript --version 9.56.1
           # Chocolatey's poppler package holds only source code, and the runner's
           # own pdftotext is xpdf's, which tests cannot use. Fetch a poppler build.
