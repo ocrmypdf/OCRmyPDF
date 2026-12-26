@@ -167,6 +167,41 @@ def test_unset_metadata(output_type, field, resources, outpdf, caplog):
             assert v in after_data
 
 
+@pytest.mark.parametrize('field', ['subject', 'keywords'])
+def test_unset_subject_and_keywords_xmp(field, resources, outdir):
+    # dc:description is the subject; dc:subject is the list of keywords
+    input_file = outdir / 'xmp.pdf'
+    with pikepdf.open(resources / 'trivial.pdf') as pdf:
+        with pdf.open_metadata() as meta:
+            meta['dc:description'] = 'A subject'
+            meta['dc:subject'] = {'x', 'y'}
+            meta['pdf:Keywords'] = 'x, y'
+        pdf.save(input_file)
+    outpdf = outdir / 'out.pdf'
+
+    check_ocrmypdf(
+        input_file,
+        outpdf,
+        f'--{field}',
+        '',
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+
+    with pikepdf.open(outpdf) as pdf:
+        meta = pdf.open_metadata()
+        if field == 'subject':
+            assert 'dc:description' not in meta
+            assert meta.get('dc:subject') == {'x', 'y'}
+            assert meta.get('pdf:Keywords') == 'x, y'
+        else:
+            assert meta.get('dc:description') == 'A subject'
+            assert 'dc:subject' not in meta
+            assert 'pdf:Keywords' not in meta
+
+
 def test_high_unicode(jpeg_scan, no_outpdf):
     # Ghostscript doesn't support high Unicode, so neither do we, to be
     # safe
