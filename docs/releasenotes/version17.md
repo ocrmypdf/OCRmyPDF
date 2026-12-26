@@ -3,6 +3,41 @@
 
 # v17
 
+## v17.16.1
+
+**Fixes**
+
+- When `--force-ocr`, `--deskew` or another option replaces a page with an
+  image, colored text, stamps, highlights and other annotations now keep
+  their color. On black and white pages, they turned black or disappeared.
+  Pages with such color produce larger files than before. {issue}`1843`
+  Thanks @elajeff.
+- When a page with `/Rotate` is replaced by an image, its CropBox and other
+  page boxes are now rotated with it. Before, the output could show the
+  wrong part of the page. Boxes on pages with a `UserUnit` are now scaled
+  correctly too. Thanks @ksuvar.
+- CMYK input images with a CMYK ICC profile are now accepted. Before, all
+  CMYK images were refused as having no profile. A multi-page TIFF with a
+  CMYK page that has no usable profile is now always refused; some were
+  accepted before, and could produce invalid PDF/A. Thanks @ksuvar.
+- `--optimize 2` and `3` no longer replace an image with a larger one. One
+  such image could also cost the savings on all the others. Thanks
+  @b84330808.
+- The folder watcher now logs an error with the exit code when OCR fails,
+  instead of "OCR is done". Thanks @Sharique-Hassan-Malik.
+- The folder watcher now also prefixes Windows reserved names that have more
+  than one dot, such as `nul.tar.gz`. Thanks @basil-k-aji-dev.
+- Numeric options such as `--skip-big` now reject `nan`. Thanks
+  @basil-k-aji-dev.
+- The OCR accuracy estimate no longer treats Japanese words with the
+  prolonged sound mark, such as データ, as a mix of scripts. Thanks
+  @Egbertjing.
+- Corrected the documented example of setting languages in the watcher's
+  `OCR_JSON_SETTINGS`: use `languages`, with a list. Thanks @z4forzubair for
+  the report.
+- Added OCRmyPDF-HeOCR, a plugin for Hebrew, to the list of plugins in the
+  README, and removed the archived OCRmyPDF-EasyOCR. Thanks @shaypal5.
+
 ## v17.16.0
 
 **Changes**
