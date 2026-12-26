@@ -49,14 +49,14 @@ uncompressed; OCRmyPDF saves its intermediates as PNG, but that still
 means it requires about 9 MB per intermediate based on average
 compression ratios. Multiple intermediates per page are also required,
 depending on the command line given. A rule of thumb would be to allow
-100 MB of temporary storage per page in a file -- meaning that a small
+100 MB of temporary storage per page in a file -- meaning that small
 cloud servers or small VM partitions should be provisioned with plenty
 of extra space, if say, a 500 page file might be sent.
 
 To change the temporary directory, see [tmpdir](#tmpdir).
 
 On Amazon Web Services or other cloud vendors, consider setting your
-temporary directory to [empheral
+temporary directory to [ephemeral
 storage](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/InstanceStorage.html).
 
 ## Timeouts
