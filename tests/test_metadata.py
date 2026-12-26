@@ -81,6 +81,25 @@ def test_repair_docinfo_nuls_removes_nuls(conversion_mode):
     assert bytes(pdf.docinfo[pikepdf.Name.Author]) == b'Clean'
 
 
+@pytest.mark.parametrize('conversion_mode', ['explicit', 'implicit'])
+@pytest.mark.parametrize('title', ['Annual report', 'Résumé – 履歴書'])
+@pytest.mark.parametrize(
+    'bom, encoding', [(b'\xfe\xff', 'utf-16-be'), (b'\xff\xfe', 'utf-16-le')]
+)
+def test_repair_docinfo_nuls_utf16(bom, encoding, title, conversion_mode):
+    """The NUL bytes of UTF-16 text are not NUL characters."""
+    pdf = pikepdf.Pdf.new(conversion_mode=conversion_mode)
+    pdf.docinfo[pikepdf.Name.Title] = pikepdf.String(bom + title.encode(encoding))
+    assert repair_docinfo_nuls(pdf) is False
+    assert str(pdf.docinfo[pikepdf.Name.Title]) == title
+
+    pdf.docinfo[pikepdf.Name.Title] = pikepdf.String(
+        bom + f'{title}\x00'.encode(encoding)
+    )
+    assert repair_docinfo_nuls(pdf) is True
+    assert str(pdf.docinfo[pikepdf.Name.Title]) == title
+
+
 def test_repair_docinfo_nuls_undecodable_key_real_file(resources):
     """Opening a real file with a Latin-1 DocumentInfo key must not crash."""
     with pikepdf.open(resources / 'docinfo_latin1_key.pdf') as pdf:
