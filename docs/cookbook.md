@@ -125,6 +125,8 @@ command still requires an output argument. On Linux and macOS, use
 ocrmypdf --sidecar output.txt --output-type=none input.pdf /dev/null
 ```
 
+On Windows, use `nul` instead of `/dev/null`.
+
 Only the sidecar is saved. If you use `-` as the output argument instead,
 redirect stdout away from the terminal; OCRmyPDF checks for a terminal
 even when PDF output is disabled. The sidecar contains newly recognized

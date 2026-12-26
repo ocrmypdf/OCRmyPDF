@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import pickle
 import sys
 import warnings
@@ -17,7 +18,7 @@ from pdfminer.high_level import extract_text
 import ocrmypdf
 import ocrmypdf._pipelines
 import ocrmypdf.api
-from ocrmypdf import Verbosity
+from ocrmypdf import ExitCode, Verbosity
 from ocrmypdf._logging import PageNumberFilter, RichLoggingHandler
 from ocrmypdf._options import OcrOptions
 from ocrmypdf.api import (
@@ -177,6 +178,21 @@ def test_sidecar_stringio(resources: Path, outdir: Path, outpdf: Path):
     )
     s.seek(0)
     assert b'the' in s.getvalue()
+
+
+def test_sidecar_stream_without_pdf(resources: Path):
+    """Text can be extracted to memory while the PDF goes to the null device."""
+    s = BytesIO()
+    exitcode = ocrmypdf.ocr(
+        OcrOptions(
+            input_file=resources / 'ccitt.pdf',
+            output_file=os.devnull,
+            output_type='none',
+            sidecar=s,
+            ocr_engine='none',
+        )
+    )
+    assert exitcode == ExitCode.ok
 
 
 def test_hocr_api_multipage(resources: Path, outdir: Path, outpdf: Path):
