@@ -76,7 +76,9 @@ python-tag = "py311"
 branch = true
 parallel = true
 concurrency = ["multiprocessing", "thread"]
-sigterm = true
+# Leave sigterm off: coverage's handler saves data from inside the signal
+# handler, and deadlocks if the signal arrives while coverage holds a lock.
+sigterm = false
 source = ["src/ocrmypdf"]
 patch = ["subprocess"]
 

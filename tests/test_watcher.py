@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -59,6 +60,20 @@ def _spawn_watcher(input_dir, output_dir, processed_dir, cwd, log_path, env_extr
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
+
+
+def _stop_watcher(proc: subprocess.Popen) -> None:
+    """Stop a running watcher the way Ctrl+C does, so it exits normally.
+
+    A normal exit lets coverage save its data. SIGTERM would kill the watcher
+    before that, but is needed on Windows, which cannot send SIGINT to a single
+    process, and in a background job, where the watcher inherits an ignored SIGINT.
+    """
+    if os.name == 'nt' or signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        proc.terminate()
+    else:
+        proc.send_signal(signal.SIGINT)
+    proc.wait(timeout=30)
 
 
 def _read_log(log_path: Path) -> str:
@@ -378,8 +393,7 @@ def test_watcher(data_dirs, watcher_log, resources, year_month):
     else:
         assert deprecation not in _read_log(watcher_log)
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_output_structure_hierarchy(data_dirs, watcher_log, resources):
@@ -403,8 +417,7 @@ def test_watcher_output_structure_hierarchy(data_dirs, watcher_log, resources):
     shutil.copy(resources / 'trivial.pdf', nested / 'trivial.pdf')
     _wait_for_file(output_dir / 'a' / 'b' / 'trivial.pdf', watcher_log)
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_conflict_suffix_is_default(data_dirs, watcher_log, resources):
@@ -420,8 +433,7 @@ def test_watcher_conflict_suffix_is_default(data_dirs, watcher_log, resources):
     _wait_for_file(output_dir / 'trivial (1).pdf', watcher_log)
 
     assert sentinel.read_bytes() == b'sentinel'
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_conflict_skip(data_dirs, watcher_log, resources):
@@ -450,8 +462,7 @@ def test_watcher_conflict_skip(data_dirs, watcher_log, resources):
     assert sentinel.read_bytes() == b'sentinel'
     assert proc.poll() is None  # still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 @pytest.mark.skipif(os.name == 'nt', reason="illegal characters on Windows")
@@ -465,8 +476,7 @@ def test_watcher_sanitizes_output_filename(data_dirs, watcher_log, resources):
     shutil.copy(resources / 'trivial.pdf', input_dir / 'a:b?.pdf')
     _wait_for_file(output_dir / 'a_b_.pdf', watcher_log)
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_archive_matches_output_behavior(data_dirs, watcher_log, resources):
@@ -500,8 +510,7 @@ def test_watcher_archive_matches_output_behavior(data_dirs, watcher_log, resourc
     assert occupied.read_bytes() == b'sentinel'
     assert not (nested / 'trivial.pdf').exists()
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_aborts_when_input_dir_in_code_zone(tmp_path, watcher_log):
@@ -597,8 +606,7 @@ def test_watcher_skips_fifo_input(data_dirs, watcher_log, resources):
     assert not (output_dir / 'pipe.pdf').exists()
     assert proc.poll() is None  # still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_survives_encrypted_pdf(data_dirs, watcher_log, resources, tmp_path):
@@ -629,8 +637,7 @@ def test_watcher_survives_encrypted_pdf(data_dirs, watcher_log, resources, tmp_p
     assert not (output_dir / 'encrypted.pdf').exists()
     assert proc.poll() is None  # still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_survives_ocr_exception(data_dirs, watcher_log, resources):
@@ -661,8 +668,7 @@ def test_watcher_survives_ocr_exception(data_dirs, watcher_log, resources):
     assert not (output_dir / 'bad.pdf').exists()
     assert proc.poll() is None  # error contained, watcher still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_import_does_not_load_dotenv(tmp_path):
