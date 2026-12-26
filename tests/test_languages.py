@@ -135,6 +135,8 @@ def test_set_language_unknown():
         ('chi_sim_vert', 'zh-Hans'),
         ('chi_tra_vert', 'zh-Hant'),
         ('spa_old', 'es'),
+        ('frk', 'de-Latf'),
+        ('kmr', 'kmr'),
         ('osd', ''),
         ('klz_latn', ''),
         ('', ''),
@@ -148,3 +150,9 @@ def test_set_language_suffixed_code():
     pdf = pikepdf.new()
     _set_language(pdf, ['chi_sim', 'eng'])
     assert pdf.Root.Lang == 'zh-Hans'
+
+
+def test_set_language_fraktur():
+    pdf = pikepdf.new()
+    _set_language(pdf, ['frk'])
+    assert pdf.Root.Lang == 'de-Latf'
