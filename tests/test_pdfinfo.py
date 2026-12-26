@@ -837,8 +837,10 @@ def test_malformed_text_state_operators(body):
     assert info.found_visible_text
 
 
-def _invisible_ocr_layer_pdf(path, *, in_form: bool, tr_in_form: bool = True):
-    """A 150 dpi scan with an invisible (3 Tr) text layer, like prior OCR."""
+def _invisible_ocr_layer_pdf(
+    path, *, in_form: bool, tr_in_form: bool = True, tr: int = 3
+):
+    """A 150 dpi scan with an invisible (3 or 7 Tr) text layer, like prior OCR."""
     pdf = pikepdf.Pdf.new()
     page = pdf.add_blank_page(page_size=(72, 72))
     im = Image.new('L', (150, 150), 128)
@@ -856,7 +858,9 @@ def _invisible_ocr_layer_pdf(path, *, in_form: bool, tr_in_form: bool = True):
     page.Resources = pikepdf.Dictionary(
         XObject=pikepdf.Dictionary(Im0=image), Font=pikepdf.Dictionary(F1=font)
     )
-    text = b'BT %s/F1 12 Tf 10 10 Td (Hello) Tj ET' % (b'3 Tr ' if tr_in_form else b'')
+    text = b'BT %s/F1 12 Tf 10 10 Td (Hello) Tj ET' % (
+        b'%d Tr ' % tr if tr_in_form else b''
+    )
     if in_form:
         form = pikepdf.Stream(pdf, text)
         form.Type = pikepdf.Name.XObject
@@ -864,7 +868,7 @@ def _invisible_ocr_layer_pdf(path, *, in_form: bool, tr_in_form: bool = True):
         form.BBox = [0, 0, 72, 72]
         form.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
         page.Resources.XObject.Fx0 = form
-        prefix = b'' if tr_in_form else b'3 Tr '
+        prefix = b'' if tr_in_form else b'%d Tr ' % tr
         text = prefix + b'q /Fx0 Do Q'
     page.Contents = pikepdf.Stream(pdf, b'q 72 0 0 72 0 0 cm /Im0 Do Q ' + text)
     pdf.save(path)
@@ -872,16 +876,33 @@ def _invisible_ocr_layer_pdf(path, *, in_form: bool, tr_in_form: bool = True):
 
 
 @pytest.mark.parametrize(
-    'in_form, tr_in_form', [(False, True), (True, True), (True, False)]
+    'in_form, tr_in_form, tr',
+    [
+        (False, True, 3),
+        (True, True, 3),
+        (True, False, 3),
+        (False, True, 7),
+        (True, True, 7),
+        (True, False, 7),
+    ],
 )
-def test_pageinfo_invisible_text(outdir, in_form, tr_in_form):
+def test_pageinfo_invisible_text(outdir, in_form, tr_in_form, tr):
     path = _invisible_ocr_layer_pdf(
-        outdir / 'invisible.pdf', in_form=in_form, tr_in_form=tr_in_form
+        outdir / 'invisible.pdf', in_form=in_form, tr_in_form=tr_in_form, tr=tr
     )
-    page = pdfinfo.PdfInfo(path)[0]
+    page = pdfinfo.PdfInfo(path, detailed_analysis=True)[0]
     assert page.has_text
     assert not page.has_visible_text
     assert page.dpi == Resolution(150, 150)
+    # The pdfminer (textbox) path must agree with the content-stream analyzer:
+    # a 3 or 7 Tr layer is invisible, so it must not mask the scan underneath
+    # in get_textareas() consumers such as --redo-ocr. (Checked for tr_in_form
+    # only: with the mode set outside the form, pdfminer's nested interpreter
+    # starts the form with a fresh text state -- a separate pre-existing gap
+    # that affects 3 Tr equally.)
+    if tr_in_form:
+        assert list(page.get_textareas(visible=True)) == []
+        assert list(page.get_textareas(visible=False))
     # PageInfo crosses the worker-process boundary
     assert not pickle.loads(pickle.dumps(page)).has_visible_text
 

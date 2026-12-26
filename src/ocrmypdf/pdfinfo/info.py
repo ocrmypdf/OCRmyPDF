@@ -25,6 +25,7 @@ from ocrmypdf._pageboxes import coerce_box
 from ocrmypdf.exceptions import EncryptedPdfError
 from ocrmypdf.helpers import Resolution
 from ocrmypdf.pdfinfo._contentstream import (
+    _INVISIBLE_TEXT_RENDER_MODES,
     TextboxInfo,
     TextMarker,
     VectorMarker,
@@ -80,7 +81,9 @@ def simplify_textboxes(
         first_char = first_line._objs[0]  # pylint: disable=protected-access
         if not isinstance(first_char, LTStateAwareChar):
             continue
-        visible = first_char.rendermode != 3
+        # Same modes _contentstream's analyzer treats as invisible; checking only
+        # mode 3 let 7 Tr (clip) layers mask textareas over scan ink in --redo-ocr.
+        visible = first_char.rendermode not in _INVISIBLE_TEXT_RENDER_MODES
         corrupt = first_char.get_text() == '\ufffd'
         yield TextboxInfo(box.bbox, visible, corrupt)
 
