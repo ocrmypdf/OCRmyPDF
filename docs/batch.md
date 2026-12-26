@@ -62,9 +62,9 @@ With a Docker container, you will need to stream through standard input
 and output:
 
 :::{code} bash
-find . -name '*.pdf' -print0 | xargs -0 | while read pdf; do
+find . -name '*.pdf' -print0 | while IFS= read -r -d '' pdf; do
     pdfout=$(mktemp)
-    docker run --rm -i jbarlow83/ocrmypdf - - <$pdf >$pdfout && cp $pdfout $pdf
+    docker run --rm -i jbarlow83/ocrmypdf - - <"$pdf" >"$pdfout" && cp "$pdfout" "$pdf"
 done
 :::
 
