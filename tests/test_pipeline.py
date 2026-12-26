@@ -300,6 +300,48 @@ def test_select_device_black_mask_stays_mono(tmp_path):
 
 
 @pytest.mark.parametrize(
+    'base, palette, device',
+    [
+        ('/DeviceRGB', '000000 ffffff', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceRGB', 'ffffff 000000', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceRGB', 'ffffff d2aa00', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceRGB', '000078 000000', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceRGB', 'ffffff 808080', GhostscriptRasterDevice.PNGGRAY),
+        ('/DeviceGray', '00 ff', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceGray', '40 c0', GhostscriptRasterDevice.PNGGRAY),
+        ('/DeviceCMYK', '00000000 000000ff', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceCMYK', '00000000 0000ff00', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceRGB', 'ffffff', GhostscriptRasterDevice.PNG16M),  # incomplete
+    ],
+)
+def test_select_device_1bit_palette(tmp_path, base, palette, device):
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(72, 72))
+    image = pikepdf.Stream(pdf, b'\xf0' * 8)
+    image.Type = pikepdf.Name.XObject
+    image.Subtype = pikepdf.Name.Image
+    image.Width = 8
+    image.Height = 8
+    image.BitsPerComponent = 1
+    image.ColorSpace = pikepdf.Array(
+        [
+            pikepdf.Name.Indexed,
+            pikepdf.Name(base),
+            1,
+            pikepdf.String(bytes.fromhex(palette)),
+        ]
+    )
+    name = pdf.pages[0].add_resource(image, pikepdf.Name.XObject)
+    pdf.pages[0].Contents = pikepdf.Stream(
+        pdf, b"q 72 0 0 72 0 0 cm %s Do Q" % bytes(name)
+    )
+    pdf.save(tmp_path / 'palette.pdf')
+
+    pageinfo = pdfinfo.PdfInfo(tmp_path / 'palette.pdf')[0]
+    assert _select_raster_device(pageinfo) == device
+
+
+@pytest.mark.parametrize(
     'content, annotation, device',
     [
         (b'BT 0 g (Hi) Tj ET', None, GhostscriptRasterDevice.PNGMONOD),
