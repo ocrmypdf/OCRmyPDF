@@ -18,6 +18,9 @@ NAMES_DESTS = NamePath.Names.Dests
 #: The named destination an annotation's GoTo action points at.
 ACTION_DESTINATION = NamePath.A.D
 
+#: The type of an annotation's action, such as /GoTo or /GoToR.
+ACTION_TYPE = NamePath.A.S
+
 
 def remove_broken_goto_annotations(pdf: Pdf) -> bool:
     """Remove broken goto annotations from a PDF.
@@ -57,6 +60,10 @@ def remove_broken_goto_annotations(pdf: Pdf) -> bool:
             # An explicit destination references its target page directly and
             # never appears in the name tree, so there is nothing to validate.
             if isinstance(destination, Array):
+                continue
+            # The destination of a remote or embedded go-to action is in another
+            # file, so this file's destinations say nothing about it.
+            if annot.get(ACTION_TYPE) in (Name.GoToR, Name.GoToE):
                 continue
             # We found an annotation that points to a named destination
             named_destination = str(destination)
