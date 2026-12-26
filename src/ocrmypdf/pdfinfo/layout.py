@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Aschenbath
 # SPDX-License-Identifier: MPL-2.0
 """Detailed text position and layout analysis, building on pdfminer.six."""
 
@@ -15,6 +16,7 @@ import pdfminer
 import pdfminer.encodingdb
 import pdfminer.pdfdevice
 import pdfminer.pdfinterp
+import uharfbuzz as hb
 from pdfminer.converter import PDFLayoutAnalyzer
 from pdfminer.layout import LAParams, LTChar, LTPage, LTTextBox
 from pdfminer.pdfcolor import PDFColorSpace
@@ -23,6 +25,7 @@ from pdfminer.pdfdocument import PDFTextExtractionNotAllowed
 from pdfminer.pdffont import (
     FONT_METRICS,
     FontWidthDict,
+    PDFCIDFont,
     PDFFont,
     PDFSimpleFont,
     PDFTrueTypeFont,
@@ -33,7 +36,7 @@ from pdfminer.pdfinterp import PDFGraphicState, PDFResourceManager, PDFTextState
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import dict_value, int_value, list_value, num_value, resolve1
 from pdfminer.psexceptions import PSException
-from pdfminer.psparser import PSLiteral, literal_name
+from pdfminer.psparser import LIT, PSLiteral, literal_name
 from pdfminer.utils import Matrix, bbox2str, matrix2str
 
 from ocrmypdf.exceptions import EncryptedPdfError, InputFileError
@@ -126,6 +129,29 @@ def _use_builtin_encoding(font: PDFType1Font, spec: Mapping[str, Any]) -> None:
     font.widths = code_widths
 
 
+def _use_typographic_descent(font: PDFCIDFont) -> None:
+    """Correct a descent copied from the font-wide glyph bounds (#1038)."""
+    # pdfminer places a one-em box starting at Descent. Some producers use
+    # the extremes of FontBBox for both metrics, so the mask for --redo-ocr
+    # misses the tops of letters and can cover content below the line.
+    if (
+        font.is_vertical()
+        or font.descent != font.bbox[1]
+        or font.ascent != font.bbox[3]
+        or font.ascent - font.descent <= 1000
+        or not hasattr(font, 'fontfile')
+    ):
+        return
+    # pdfminer already decoded the embedded TrueType program for this font.
+    face = hb.Face(font.fontfile.get_data())
+    if not face.glyph_count:
+        return
+    extents = hb.Font(face).get_font_extents('ltr')
+    descent = 1000 * extents.descender / face.upem
+    if font.descent < descent < 0:
+        font.descent = descent
+
+
 class LayoutResourceManager(PDFResourceManager):
     """Create fonts that only map characters to Unicode if the mapping is known.
 
@@ -143,6 +169,10 @@ class LayoutResourceManager(PDFResourceManager):
         elif isinstance(font, PDFSimpleFont) and _has_unknown_encoding(font, spec):
             # Replace, don't clear: this dict is shared by all fonts
             font.cid2unicode = {}
+        elif isinstance(font, PDFCIDFont) and spec.get('Subtype') is LIT(
+            'CIDFontType2'
+        ):
+            _use_typographic_descent(font)
         return font
 
 
