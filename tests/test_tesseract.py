@@ -7,7 +7,6 @@ import locale
 import logging
 import os
 import subprocess
-import sys
 from os import fspath
 from pathlib import Path
 
@@ -79,16 +78,12 @@ def _mock_language_list(monkeypatch, payload: bytes, *, fail=False):
 
     def emit_listing(args, **kwargs):
         assert args[-1] == '--list-langs'
-        # Simulate Python's UTF-8 mode even on a non-UTF-8 host.
-        if kwargs.get('text'):
-            kwargs.setdefault('encoding', 'utf-8')
-        stream = 'stderr' if fail else 'stdout'
-        cmd = [
-            sys.executable,
-            '-c',
-            f'import sys; sys.{stream}.buffer.write({payload!r}); sys.exit({int(fail)})',
-        ]
-        return subprocess.run(cmd, **kwargs)
+        # Simulate Python's UTF-8 mode at the subprocess boundary.
+        output = payload.decode('utf-8') if kwargs.get('text') else payload
+        if fail:
+            assert kwargs['stderr'] == subprocess.STDOUT
+            raise subprocess.CalledProcessError(1, args, output=output)
+        return subprocess.CompletedProcess(args, 0, stdout=output)
 
     monkeypatch.setattr(_run, 'subprocess_run', emit_listing)
     monkeypatch.setattr(locale, 'getencoding', lambda: 'cp936')
