@@ -135,9 +135,19 @@ def _decode_language_list(output: bytes) -> str:
     # The heading contains the tessdata path. Windows builds may print that
     # path in the ANSI code page even when Python runs in UTF-8 mode.
     try:
-        return output.decode('utf-8')
+        text = output.decode('utf-8')
     except UnicodeDecodeError:
         return output.decode(locale.getencoding(), errors='replace')
+
+    # Some ANSI paths are also valid UTF-8 (e.g. 目录 in CP936). Only prefer
+    # the local decoding when it recovers the configured data directory.
+    prefix = os.environ.get('TESSDATA_PREFIX')
+    if prefix and not prefix.isascii() and prefix not in text:
+        local = output.decode(locale.getencoding(), errors='replace')
+        heading = re.search(r'"(.+?)"', local)
+        if heading and Path(heading[1]) == Path(prefix):
+            return local
+    return text
 
 
 def list_languages_output(*, merge_stderr: bool = False) -> str:

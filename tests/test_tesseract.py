@@ -101,6 +101,27 @@ def test_non_ascii_tessdata_path(monkeypatch, encoding):
     assert _ngram.tessdata_dir() == directory
 
 
+@pytest.mark.parametrize('encoding', ['cp936', 'utf-8'])
+def test_ambiguous_language_list_path(monkeypatch, encoding):
+    """The CP936 bytes for 目录 also form valid UTF-8 for Ŀ¼."""
+    from ocrmypdf._plausibility import _ngram
+
+    directory = Path('目录') / 'tessdata'
+    monkeypatch.setenv('TESSDATA_PREFIX', str(directory))
+    listing = f'List of available languages in "{directory}/" (1):\neng\n'
+    _mock_language_list(monkeypatch, listing.encode(encoding))
+    assert _ngram.tessdata_dir() == directory
+
+
+def test_language_list_keeps_utf8_when_prefix_does_not_match(monkeypatch):
+    from ocrmypdf._plausibility import _ngram
+
+    monkeypatch.setenv('TESSDATA_PREFIX', '目录')
+    listing = 'List of available languages in "Ŀ¼-other" (1):\neng\n'
+    _mock_language_list(monkeypatch, listing.encode('utf-8'))
+    assert _ngram.tessdata_dir() == Path('Ŀ¼-other')
+
+
 def test_non_ascii_language_list_failure(monkeypatch):
     error = 'Error opening 中文/eng.traineddata'
     _mock_language_list(monkeypatch, error.encode('cp936'), fail=True)
