@@ -897,11 +897,19 @@ def preprocess_clean(input_file: Path, page_context: PageContext) -> Path:
     )
 
 
-def create_ocr_image(image: Path, page_context: PageContext) -> Path:
+def create_ocr_image(
+    image: Path, page_context: PageContext, orientation_correction: int = 0
+) -> Path:
     """Create the image we send for OCR.
 
     Might not be the same as the display image depending on preprocessing.
     This image will never be shown to the user.
+
+    Args:
+        image: The rasterized and preprocessed page image.
+        page_context: The page context object.
+        orientation_correction: The orientation correction angle that the page
+            was rasterized with.
     """
     output_file = page_context.get_path('ocr.png')
     options = page_context.options
@@ -944,20 +952,30 @@ def create_ocr_image(image: Path, page_context: PageContext) -> Path:
             if options.mode == ProcessingMode.redo:
                 mask = True  # Mask visible text, but not invisible text
 
+            # Calculate resolution based on the image size and page dimensions
+            # without regard whatever resolution is in pageinfo (may differ or
+            # be None)
+            xscale, yscale = (float(coord) / 72.0 for coord in im.info['dpi'])
+            page_size = im.width / xscale, im.height / yscale
+            if orientation_correction % 180 == 90:
+                page_size = page_size[1], page_size[0]
+            # Text areas are where the page shows them before it is turned upright
+            map_point = page_point_mapper(
+                (0, 0, *page_size), -orientation_correction, im.size
+            )
+
             draw = None
             for textarea in page_context.pageinfo.get_textareas(
                 visible=mask, corrupt=None
             ):
-                # Calculate resolution based on the image size and page dimensions
-                # without regard whatever resolution is in pageinfo (may differ or
-                # be None)
                 bbox = [float(v) for v in textarea]
-                xyscale = tuple(float(coord) / 72.0 for coord in im.info['dpi'])
+                xa, ya = map_point(bbox[0], bbox[1])
+                xb, yb = map_point(bbox[2], bbox[3])
                 pixcoords = (
-                    bbox[0] * xyscale[0],
-                    im.height - bbox[3] * xyscale[1],
-                    bbox[2] * xyscale[0],
-                    im.height - bbox[1] * xyscale[1],
+                    min(xa, xb),
+                    im.height - max(ya, yb),
+                    max(xa, xb),
+                    im.height - min(ya, yb),
                 )
                 log.debug('blanking %r', pixcoords)
                 if draw is None:
