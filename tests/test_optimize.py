@@ -986,6 +986,47 @@ def test_jpeg_extracted_as_jpeg_when_jpegs_are_optimized(tmp_path):
     assert result is not None and result.ext == '.jpg'
 
 
+@pytest.mark.parametrize('level', [2, 3])
+@pytest.mark.parametrize('damage', ['truncated', 'not a JPEG'])
+def test_damaged_jpeg_is_left_unchanged(tmp_path, caplog, level, damage):
+    """One JPEG that Pillow cannot decode must not stop the optimization."""
+    rng = random.Random(0)
+    buf = BytesIO()
+    noise = Image.frombytes('RGB', (128, 128), rng.randbytes(128 * 128 * 3))
+    noise.save(buf, format='JPEG', quality=95)
+    good_jpeg = buf.getvalue()
+    if damage == 'truncated':
+        bad_jpeg = good_jpeg[: len(good_jpeg) // 2]
+    else:
+        bad_jpeg = b'\x00' * 200 + good_jpeg
+
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        for jpeg in (bad_jpeg, good_jpeg):
+            page = pdf.add_blank_page()
+            image = pikepdf.Stream(pdf, jpeg)
+            image.Type = Name.XObject
+            image.Subtype = Name.Image
+            image.Width = image.Height = 128
+            image.BitsPerComponent = 8
+            image.ColorSpace = Name.DeviceRGB
+            image.Filter = Name.DCTDecode
+            page.add_resource(image, Name.XObject, Name.Im0)
+            page.Contents = pdf.make_stream(b'q 612 0 0 612 0 0 cm /Im0 Do Q')
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, level)
+
+    assert 'could not be optimized' in caplog.text
+    with pikepdf.open(out_pdf) as pdf:
+        bad, good = (page.Resources.XObject.Im0 for page in pdf.pages)
+        assert good.get_int(Name.Length) < len(good_jpeg)
+        bad_out = bad.read_raw_bytes()
+        if opt._already_flate_encoded(bad):  # which is lossless
+            bad_out = zlib.decompress(bad_out)
+        assert bad_out == bad_jpeg
+
+
 def _pdf_with_one_bit_iccbased_image(width=64, height=64):
     """A one-image PDF whose image is 1 bit per component in an ICCBased space.
 
