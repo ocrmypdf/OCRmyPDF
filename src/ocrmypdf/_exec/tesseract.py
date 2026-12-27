@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import locale
 import logging
 import os
 import re
@@ -130,6 +131,27 @@ def has_thresholding() -> bool:
     return version() >= Version('5.0')
 
 
+def _decode_language_list(output: bytes) -> str:
+    # The heading contains the tessdata path. Windows builds may print that
+    # path in the ANSI code page even when Python runs in UTF-8 mode.
+    try:
+        return output.decode('utf-8')
+    except UnicodeDecodeError:
+        return output.decode(locale.getencoding(), errors='replace')
+
+
+def list_languages_output(*, merge_stderr: bool = False) -> str:
+    """Read Tesseract's language list, including the data directory heading."""
+    proc = run(
+        ['tesseract', '--list-langs'],
+        stdout=PIPE,
+        stderr=STDOUT if merge_stderr else PIPE,
+        logs_errors_to_stdout=merge_stderr,
+        check=True,
+    )
+    return _decode_language_list(proc.stdout)
+
+
 def get_languages() -> set[str]:
     def lang_error(output):
         msg = (
@@ -140,19 +162,10 @@ def get_languages() -> set[str]:
         msg += output
         return msg
 
-    args_tess = ['tesseract', '--list-langs']
     try:
-        proc = run(
-            args_tess,
-            text=True,
-            stdout=PIPE,
-            stderr=STDOUT,
-            logs_errors_to_stdout=True,
-            check=True,
-        )
-        output = proc.stdout
+        output = list_languages_output(merge_stderr=True)
     except CalledProcessError as e:
-        raise MissingDependencyError(lang_error(e.output)) from e
+        raise MissingDependencyError(lang_error(_decode_language_list(e.output))) from e
 
     for line in output.splitlines():
         if line.startswith('Error'):
