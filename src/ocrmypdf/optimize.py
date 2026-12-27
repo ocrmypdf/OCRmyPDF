@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 """Post-processing image optimization of OCR PDFs.
@@ -380,25 +381,32 @@ def extract_image_generic(
     if pim.bits_per_component == 1:
         return None
 
+    if isinstance(image.get(Name.Mask), Array):
+        # A color key mask lists the sample values that are transparent. They
+        # would no longer match once quantizing has given the image a palette,
+        # or once a JPEG has been recompressed.
+        log.debug(f"xref {xref}: skipping image with a color key mask")
+        return None
+
     if filtdp[0] == Name.DCTDecode:
         if not _should_optimize_jpeg(options, filtdp):
             # Leave it alone. Re-encoding a JPEG as a PNG throws away its
             # compression for no gain, and hands it to the lossy quantization
             # that transcode_pngs() applies.
             return None
+        imgname = jpg_name(root, xref)
         try:
-            imgname = root / f'{xref:08d}'
             with imgname.open('wb') as f:
-                ext = pim.extract_to(stream=f)
-            imgname.rename(imgname.with_suffix(ext))
+                # The image keeps its mask in the PDF. Applying it here would
+                # turn the JPEG into a PNG with an alpha channel.
+                ext = pim.extract_to(stream=f, apply_mask=False)
         except (UnsupportedImageTypeError, HifiPrintImageNotTranscodableError):
             return None
+        if ext != '.jpg':
+            log.debug(f"xref {xref}: skipping JPEG that pikepdf had to decode")
+            imgname.unlink()
+            return None
         return XrefExt(xref, ext)
-    elif isinstance(image.get(Name.Mask), Array):
-        # A color key mask lists the sample values that are transparent. They
-        # would no longer match once quantizing has given the image a palette.
-        log.debug(f"xref {xref}: skipping image with a color key mask")
-        return None
     elif (
         pim.indexed
         and pim.colorspace in pim.SIMPLE_COLORSPACES
