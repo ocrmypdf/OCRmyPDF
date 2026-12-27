@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 ItsLimitlezz
 # SPDX-License-Identifier: MPL-2.0
 
 """Tests for fpdf2-based PDF renderer."""
@@ -722,18 +723,26 @@ class TestWordSegmentation:
 
 
 def _rotated_line_page(
-    words: list[tuple[str, tuple[int, int, int, int]]], slope: float
+    words: list[tuple[str, tuple[int, int, int, int]]],
+    slope: float | None,
+    confidence: float | None = None,
 ) -> OcrElement:
     """Build a page with one line whose rotation is encoded as a steep slope.
 
     Tesseract reports vertical and 90-degree rotated lines this way, without
-    a textangle, and the sign of the slope is unreliable.
+    a textangle, and the sign of the slope is unreliable. If a line is exactly
+    vertical, it leaves the baseline out as well (slope None).
     """
+    baseline = None
+    if slope is not None:
+        # A steep line has a meaningless intercept, like the ones Tesseract gives
+        baseline = Baseline(slope=slope, intercept=10032 if abs(slope) > 1 else 0)
     word_elements = [
         OcrElement(
             ocr_class=OcrClass.WORD,
             text=text,
             bbox=BoundingBox(left=box[0], top=box[1], right=box[2], bottom=box[3]),
+            confidence=confidence,
         )
         for text, box in words
     ]
@@ -745,8 +754,7 @@ def _rotated_line_page(
             right=max(box[2] for _, box in words),
             bottom=max(box[3] for _, box in words),
         ),
-        # A steep line has a meaningless intercept, like the ones Tesseract gives
-        baseline=Baseline(slope=slope, intercept=10032 if abs(slope) > 1 else 0),
+        baseline=baseline,
         children=word_elements,
     )
     return OcrElement(
@@ -774,7 +782,7 @@ class TestRotatedLines:
         ).render(output_path)
         return output_path
 
-    @pytest.mark.parametrize('slope', [-912.0, 912.0])
+    @pytest.mark.parametrize('slope', [-912.0, 912.0, None])
     def test_vertical_cjk_no_spaces_and_in_order(
         self, slope, multi_font_manager, tmp_path, pdftotext
     ):
@@ -844,7 +852,7 @@ class TestRotatedLines:
         extracted = " ".join(pdftotext(output_path).split())
         assert " ".join(word_texts) in extracted
 
-    @pytest.mark.parametrize('slope', [-912.0, 912.0])
+    @pytest.mark.parametrize('slope', [-912.0, 912.0, None])
     def test_vertical_cjk_no_spaces_pdfium(self, slope, any_font_manager, tmp_path):
         pdfium = pytest.importorskip('pypdfium2')
         page = _rotated_line_page(VERTICAL_CJK_WORDS, slope)
@@ -853,7 +861,7 @@ class TestRotatedLines:
         text = pdf[0].get_textpage().get_text_range()
         assert text.strip() == "そのまま男"
 
-    @pytest.mark.parametrize('slope', [-211.8, 211.8])
+    @pytest.mark.parametrize('slope', [-211.8, 211.8, None])
     def test_long_vertical_line_slight_slope(self, slope, multi_font_manager, tmp_path):
         """A near-vertical slope must not tilt a long column of text.
 
@@ -875,7 +883,7 @@ class TestRotatedLines:
         )
         assert raw.strip() == text
 
-    @pytest.mark.parametrize('slope', [-912.0, 912.0])
+    @pytest.mark.parametrize('slope', [-912.0, 912.0, None])
     def test_vertical_single_word_reads_top_to_bottom(
         self, slope, any_font_manager, tmp_path
     ):
@@ -891,7 +899,7 @@ class TestRotatedLines:
         _, _, _, last_top = textpage.get_charbox(3)
         assert page_height - first_top < page_height - last_top
 
-    @pytest.mark.parametrize('slope', [-912.0, 912.0])
+    @pytest.mark.parametrize('slope', [-912.0, 912.0, None])
     def test_vertical_word_fills_its_box(self, slope, any_font_manager, tmp_path):
         """A vertical word's glyphs should span its box along the column.
 
@@ -910,7 +918,7 @@ class TestRotatedLines:
         bottom = max(page_height - b[1] for b in boxes)
         assert bottom - top > 0.85 * 60
 
-    @pytest.mark.parametrize('slope', [-300.0, 300.0])
+    @pytest.mark.parametrize('slope', [-300.0, 300.0, None])
     @pytest.mark.parametrize('upward', [True, False], ids=['upward', 'downward'])
     def test_rotated_latin(self, upward, slope, multi_font_manager, tmp_path):
         """Latin text rotated 90 degrees, reading up or down the page (#1632).
@@ -953,7 +961,7 @@ class TestRotatedLines:
                 left, _, right, _ = textpage.get_charbox(i)
                 assert 295 <= (left + right) / 2 <= 335, char
 
-    @pytest.mark.parametrize('slope', [-912.0, 912.0])
+    @pytest.mark.parametrize('slope', [-912.0, 912.0, None])
     def test_vertical_cjk_glyphs_within_column(self, slope, any_font_manager, tmp_path):
         pdfium = pytest.importorskip('pypdfium2')
         page = _rotated_line_page(VERTICAL_CJK_WORDS, slope)
@@ -963,14 +971,59 @@ class TestRotatedLines:
             left, _, right, _ = textpage.get_charbox(i)
             assert left >= 300 and right <= 330
 
-    def test_horizontal_latin_unchanged(self, multi_font_manager, tmp_path):
+    def test_exactly_vertical_single_latin_word(self, multi_font_manager, tmp_path):
+        """Nothing shows the direction of one word: Tesseract reads downward."""
+        pdfium = pytest.importorskip('pypdfium2')
+        page = _rotated_line_page([("Temperature", (300, 100, 330, 260))], None)
+        output_path = self._render(page, multi_font_manager, tmp_path)
+        pdf = pdfium.PdfDocument(output_path)
+        textpage = pdf[0].get_textpage()
+        assert textpage.get_text_range().strip() == "Temperature"
+        page_height = pdf[0].get_height()
+        _, _, _, first_top = textpage.get_charbox(0)
+        _, last_bottom, _, _ = textpage.get_charbox(len("Temperature") - 1)
+        assert page_height - first_top == pytest.approx(100, abs=3)
+        assert page_height - last_bottom == pytest.approx(260, abs=3)
+
+    @pytest.mark.parametrize(
+        ('confidence', 'expected'),
+        [(0.95, "The quick brown fox"), (0.25, "")],
+        ids=['legible', 'misread'],
+    )
+    def test_exactly_vertical_line_confidence(
+        self, confidence, expected, multi_font_manager, tmp_path, pdftotext
+    ):
+        """Tesseract misreads text that runs up the page: such lines are dropped."""
+        words = [
+            ("The", (300, 100, 330, 145)),
+            ("quick", (300, 155, 330, 230)),
+            ("brown", (300, 240, 330, 325)),
+            ("fox", (300, 335, 330, 380)),
+        ]
+        page = _rotated_line_page(words, None, confidence)
+        output_path = self._render(page, multi_font_manager, tmp_path)
+        assert " ".join(pdftotext(output_path).split()) == expected
+
+    def test_short_word_without_baseline_stays_horizontal(
+        self, multi_font_manager, tmp_path
+    ):
+        """OCR engines may leave the baseline out of horizontal lines too."""
+        pdfium = pytest.importorskip('pypdfium2')
+        page = _rotated_line_page([("1.", (100, 100, 122, 130))], None)
+        output_path = self._render(page, multi_font_manager, tmp_path)
+        textpage = pdfium.PdfDocument(output_path)[0].get_textpage()
+        assert textpage.get_text_range().strip() == "1."
+        assert textpage.get_charbox(0)[2] <= textpage.get_charbox(1)[0]
+
+    @pytest.mark.parametrize('slope', [0.0, None])
+    def test_horizontal_latin_unchanged(self, slope, multi_font_manager, tmp_path):
         pdfium = pytest.importorskip('pypdfium2')
         words = [
             ("Alpha", (100, 100, 180, 130)),
             ("Beta", (195, 100, 260, 130)),
             ("Gamma", (275, 100, 380, 130)),
         ]
-        page = _rotated_line_page(words, 0.0)
+        page = _rotated_line_page(words, slope)
         output_path = self._render(page, multi_font_manager, tmp_path)
         textpage = pdfium.PdfDocument(output_path)[0].get_textpage()
         assert textpage.get_text_range().split() == ["Alpha", "Beta", "Gamma"]
@@ -1020,11 +1073,11 @@ class TestRotatedLines:
         text = pdfium.PdfDocument(output_path)[0].get_textpage().get_text_range()
         assert text.strip() == "そのまま男"
 
-    @pytest.mark.parametrize('slope', [0.0, 912.0])
+    @pytest.mark.parametrize('slope', [0.0, 912.0, None])
     def test_cjk_combining_mark_pdfium(self, slope, font_dir, tmp_path):
         """A zero-width combining mark in glyphless text keeps its place."""
         pdfium = pytest.importorskip('pypdfium2')
-        if slope:
+        if slope != 0.0:
             words = [("か\u3099ら", (300, 100, 330, 190)), ("男", (300, 200, 330, 230))]
         else:
             words = [("か\u3099ら", (100, 300, 190, 330)), ("男", (200, 300, 230, 330))]
