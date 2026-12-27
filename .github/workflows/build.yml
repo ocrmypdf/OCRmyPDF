@@ -17,6 +17,13 @@ on:
     # only run on one Linux matrix cell per push/PR.
     - cron: "40 8 * * *"
 
+# A new push to a pull request cancels its superseded run. All other runs (main,
+# branches, nightly) get a unique group, since runs sharing a group would replace
+# each other while pending even with cancel-in-progress disabled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Lint (prek)
