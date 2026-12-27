@@ -71,7 +71,7 @@ class HocrParser:
         r'''
         baseline \s+
         ([\-\+]?\d*\.?\d*) \s+  # slope: +/- decimal float
-        ([\-\+]?\d+)            # intercept: +/- int
+        ([\-\+]?\d*\.?\d+)      # intercept: +/- decimal float
         ''',
         re.VERBOSE,
     )
