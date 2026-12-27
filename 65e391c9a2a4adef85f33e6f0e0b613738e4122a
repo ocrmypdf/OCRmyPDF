@@ -1,0 +1,3 @@
+English translation of the commit message:
+
+fix(api): resolve the last page against the current document when OCR options are reused
