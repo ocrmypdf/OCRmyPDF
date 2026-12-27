@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import pickle
 import sys
 import warnings
@@ -13,11 +14,12 @@ from pathlib import Path
 
 import pytest
 from pdfminer.high_level import extract_text
+from pikepdf import Pdf
 
 import ocrmypdf
 import ocrmypdf._pipelines
 import ocrmypdf.api
-from ocrmypdf import Verbosity
+from ocrmypdf import ExitCode, Verbosity
 from ocrmypdf._logging import PageNumberFilter, RichLoggingHandler
 from ocrmypdf._options import OcrOptions
 from ocrmypdf.api import (
@@ -177,6 +179,21 @@ def test_sidecar_stringio(resources: Path, outdir: Path, outpdf: Path):
     )
     s.seek(0)
     assert b'the' in s.getvalue()
+
+
+def test_sidecar_stream_without_pdf(resources: Path):
+    """Text can be extracted to memory while the PDF goes to the null device."""
+    s = BytesIO()
+    exitcode = ocrmypdf.ocr(
+        OcrOptions(
+            input_file=resources / 'ccitt.pdf',
+            output_file=os.devnull,
+            output_type='none',
+            sidecar=s,
+            ocr_engine='none',
+        )
+    )
+    assert exitcode == ExitCode.ok
 
 
 def test_hocr_api_multipage(resources: Path, outdir: Path, outpdf: Path):
@@ -537,6 +554,17 @@ def test_ocr_with_options_object(resources, outpdf):
     options = make_options(resources, outpdf)
     assert ocrmypdf.ocr(options, plugins=[NOOP_PLUGIN]) == ocrmypdf.ExitCode.ok
     assert outpdf.exists()
+
+
+def test_ocr_resolves_end_for_each_input(tmp_path, outpdf, outtxt):
+    job = make_options(tmp_path, outpdf, pages='end', sidecar=outtxt, ocr_engine='none')
+    with Pdf.new() as pdf:
+        for output in (outpdf, tmp_path / 'second.pdf'):
+            pdf.add_blank_page(page_size=(72, 72))
+            pdf.save(job.input_file)
+            job.output_file = output
+            ocrmypdf.ocr(job)
+    assert outtxt.read_text() == '[OCR skipped on page(s) 1]\f'
 
 
 def test_ocr_with_options_inherits_plugins_from_options(resources, outpdf):

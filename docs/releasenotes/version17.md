@@ -3,10 +3,90 @@
 
 # v17
 
+## v17.16.1
+
+**Fixes**
+
+- When `--force-ocr`, `--deskew` or another option replaces a page with an
+  image, colored text, stamps, highlights and other annotations now keep
+  their color. On black and white pages, they turned black or disappeared.
+  Pages with such color produce larger files than before. {issue}`1843`
+  Thanks @elajeff.
+- When a page with `/Rotate` is replaced by an image, its CropBox and other
+  page boxes are now rotated with it. Before, the output could show the
+  wrong part of the page. Boxes on pages with a `UserUnit` are now scaled
+  correctly too. Thanks @ksuvar.
+- CMYK input images with a CMYK ICC profile are now accepted. Before, all
+  CMYK images were refused as having no profile. A multi-page TIFF with a
+  CMYK page that has no usable profile is now always refused; some were
+  accepted before, and could produce invalid PDF/A. Thanks @ksuvar.
+- `--optimize 2` and `3` no longer replace an image with a larger one. One
+  such image could also cost the savings on all the others. Thanks
+  @b84330808.
+- When `--force-ocr` or another option replaces a page with an image, links
+  to a position on that page now still lead to the same spot, including links
+  from other pages. Thanks @jayjay9191.
+- Links to a named destination in another PDF are no longer disabled. Thanks
+  @Bembaby.
+- When a page is replaced by an image, two-color images that are not black and
+  white now keep their colors. Before, light colors could vanish, both from the
+  page and from the image sent to OCR. Thanks @fernandogzp.
+- `--optimize 2` and `3` no longer make the transparent parts of images with a
+  color key mask solid. Thanks @Bembaby.
+- `--subject ""` no longer removes the keywords in XMP metadata, and
+  `--keywords ""` now removes all of them. Thanks @PettingFishV.
+- Document information stored as UTF-16 is no longer damaged before it is
+  passed to Ghostscript, which could cause misleading warnings. Thanks
+  @codemaster844.
+- The output PDF's language is now set when OCR uses the `frk` (German
+  Fraktur) or `kmr` (Kurmanji) language packs. Thanks @farisbasha.
+- When the same `OcrOptions` is used for several files, `end` in `pages` now
+  means the last page of each file, not of the first one. Thanks @wycoding.
+- On Windows, sending the output to `nul` no longer fails with "The generated
+  PDF is INVALID". The documentation now explains how to get OCR text from
+  Python without producing a PDF. Thanks @kaoao1993.
+- The folder watcher no longer crashes at startup if `OCR_JSON_SETTINGS`
+  contains more than 255 bytes of JSON. {issue}`1838` Thanks @Anai-Guo.
+- The folder watcher now logs an error with the exit code when OCR fails,
+  instead of "OCR is done". Thanks @Sharique-Hassan-Malik.
+- The folder watcher now also prefixes Windows reserved names that have more
+  than one dot, such as `nul.tar.gz`. Thanks @basil-k-aji-dev.
+- Numeric options such as `--skip-big` now reject `nan`. Thanks
+  @basil-k-aji-dev.
+- The OCR accuracy estimate no longer treats Japanese words with the
+  prolonged sound mark, such as データ, as a mix of scripts. Thanks
+  @Egbertjing.
+- Fixed typos in the documentation. Thanks @Gargaloop.
+- Corrected the documented example of setting languages in the watcher's
+  `OCR_JSON_SETTINGS`: use `languages`, with a list. Thanks @z4forzubair for
+  the report.
+- Removed the example scripts `batch.py` and `synology.py`. In their place,
+  the batch processing page lists what to consider when writing, or asking an
+  AI assistant to write, a script for your own needs. It also explains how to
+  process a backlog with the folder watcher.
+- Added OCRmyPDF-HeOCR, a plugin for Hebrew, to the list of plugins in the
+  README, and removed the archived OCRmyPDF-EasyOCR. Thanks @shaypal5.
+
 ## v17.16.0
 
 **Changes**
 
+- OCRmyPDF now estimates the accuracy of its OCR, and reports it at the end
+  of a run, such as "Estimated OCR accuracy: 90-93% of words correct". It
+  also names pages where the OCR found little plausible text. The estimate
+  judges how much the OCR output looks like text people write, in the
+  languages given with `-l`, and works without a GPU or a network
+  connection. See {ref}`accuracy`.
+- The models behind the estimate are built from Tesseract's word lists the
+  first time each language is used, which takes a few seconds, and cached.
+  `python -m ocrmypdf.quality build` builds them in advance. The Docker
+  images include the models of their languages. The Snap keeps its models in
+  `~/snap/ocrmypdf/common/.cache`.
+- `ocrmypdf.quality` now offers the estimate to Python programs, as a
+  provisional API: `Scorer`, `Evidence` and `assess()`.
+  `OcrQualityDictionary` is deprecated.
+- OCR engine plugins can declare `OcrEngine.confidence_profile()`, to say
+  which calibration of word confidence the estimate should use.
 - The folder watcher is now part of the package, as `ocrmypdf.watcher`. Run
   it with `python3 -m ocrmypdf.watcher`, after installing the `watcher`
   extra. Unlike the other helper scripts, it is supported. Importing it no
@@ -18,6 +98,45 @@
   adapted (`batch.py`, `synology.py`, `example_plugin.py`, the web service
   and the Docker Compose file) are now in `examples/`. Maintainer tools are
   in `scripts/`. Shell completions and Flatpak metadata stay in `misc/`.
+
+**Fixes**
+
+- RapidOCR now gives each word the confidence of its own characters. Before,
+  word *n* of a line got the confidence of the line's *n*th character, so the
+  word confidences in its hOCR output were wrong.
+- `--jobs 0` now uses all CPU cores, as omitting `--jobs` does. Previously it
+  failed with "Not multithreadable". Thanks @RavSinghChandan.
+- Stencil masks and text filled with CMYK black (`0 0 0 1 k`) are now
+  classified as black ink, not gray. Before, such pages were treated as
+  needing grayscale, while CMYK white was treated as black. Thanks
+  @adityajai119.
+- With the pypdfium rasterizer, `--rotate-pages` now rotates relative to a
+  page's existing `/Rotate`, instead of replacing it. Pages that already had
+  a rotation could be rendered for OCR at the wrong orientation. Thanks
+  @adityajai119.
+- The output PDF's `/Lang` is now set for Tesseract languages with a script
+  suffix, such as `chi_sim` (`zh-Hans`), `srp_latn` (`sr-Latn`) and
+  `chi_sim_vert`. Before, these produced no `/Lang`. Thanks
+  @joeljoseph150699.
+- `--redo-ocr` and `--mode strip` no longer abort on a content stream with a
+  malformed `Tr` operator. Thanks @marco8154.
+- `--pages` no longer fails with "Object of type set is not JSON
+  serializable" when pages are processed by worker processes
+  (`use_threads=False` in the API). Thanks @farisbasha.
+- The debug log, written with `-v1` or `--keep-temporary-files`, is now
+  UTF-8. On Windows, lines with non-ASCII characters, such as the rotation
+  arrows, caused logging errors. Thanks @PohpeDJH.
+- When an argument parser from `get_parser()` is reused, OCR languages given
+  with `-l` no longer carry over into later parses. Thanks @Chorispora.
+- hOCR text is no longer dropped when a page has no `ocr_par` elements, or
+  has words without `ocr_line` elements. Such pages, written by some OCR
+  engines other than Tesseract, got an empty text layer. Thanks
+  @1AbdullahButt.
+- hOCR words whose `class` attribute lists other HTML classes alongside
+  `ocrx_word`, as the hOCR specification allows, are no longer dropped.
+  Thanks @Bembaby.
+- Documentation updates on sidecar files. Thanks @luxiaoyu070 and
+  @ketpatil77.
 
 **Deprecations**
 

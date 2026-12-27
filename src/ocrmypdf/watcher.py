@@ -11,6 +11,7 @@ Run with ``python -m ocrmypdf.watcher``. Needs the ``watcher`` extra:
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import fnmatch
 import json
 import logging
@@ -102,7 +103,7 @@ def sanitize_filename_component(name: str) -> str:
     # Windows silently drops trailing dots and spaces, so the name we asked for
     # would not be the name on disk.
     cleaned = cleaned.rstrip('. ')
-    if Path(cleaned).stem.upper() in _RESERVED_DEVICE_NAMES:
+    if cleaned.partition('.')[0].upper() in _RESERVED_DEVICE_NAMES:
         cleaned = f'_{cleaned}'
     return cleaned or '_'
 
@@ -284,7 +285,10 @@ def execute_ocrmypdf(
         else:
             log.info('OCR is done')
     else:
-        log.info('OCR is done')
+        log.error(
+            f'OCRmyPDF finished with exit code {int(exit_code)} '
+            f'({ocrmypdf.ExitCode(exit_code).name}). Keeping: {file_path}'
+        )
 
 
 def ocrmypdf_kwargs(json_settings: dict[str, Any], deskew: bool | None) -> dict:
@@ -296,6 +300,18 @@ def ocrmypdf_kwargs(json_settings: dict[str, Any], deskew: bool | None) -> dict:
     if deskew is None:
         return dict(json_settings)
     return json_settings | {'deskew': deskew}
+
+
+def is_settings_file(ocr_json_settings: str) -> bool:
+    """Return True if OCR_JSON_SETTINGS names a file, rather than being JSON."""
+    try:
+        return Path(ocr_json_settings).exists()
+    except OSError as e:
+        # Before Python 3.14, Path.exists() raises if the string is longer than a
+        # filename can be. JSON settings can be that long; a path cannot.
+        if e.errno == errno.ENAMETOOLONG:
+            return False
+        raise
 
 
 class PdfFilter(DefaultFilter):
@@ -490,7 +506,7 @@ def main(
         # live under it or OCR output would be reprocessed forever.
         assert_no_watch_loop(input_dir, output_dir, archive_dir)
 
-        if ocr_json_settings and Path(ocr_json_settings).exists():
+        if ocr_json_settings and is_settings_file(ocr_json_settings):
             settings_path = Path(ocr_json_settings)
             assert_settings_file_safe(settings_path, data_dirs)
             json_settings = json.loads(settings_path.read_text())

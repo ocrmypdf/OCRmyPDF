@@ -70,6 +70,35 @@ and may be passed as equivalent keywords.
 A few differences are that `verbose` and `quiet` are not available.
 Instead, output should be managed by configuring logging.
 
+### Getting OCR text without a PDF
+
+To get the recognized text as a Python string, without producing a PDF, set
+`output_type='none'`, send the output file to {data}`os.devnull`, and pass a
+binary stream as the `sidecar`:
+
+```python
+import os
+from io import BytesIO
+
+import ocrmypdf
+from ocrmypdf import OcrOptions
+
+if __name__ == '__main__':  # To ensure correct behavior on Windows and macOS
+    sidecar = BytesIO()
+    options = OcrOptions(
+        input_file='input.pdf',
+        output_file=os.devnull,
+        output_type='none',
+        sidecar=sidecar,
+    )
+    ocrmypdf.ocr(options)
+    text = sidecar.getvalue().decode('utf-8')
+```
+
+Use the string `'none'`, not `None`, which means that the option is not set.
+As with the command line, the sidecar contains newly recognized OCR text, not
+text that was already present in the input PDF.
+
 (api-parent-process)=
 
 ### Parent process requirements

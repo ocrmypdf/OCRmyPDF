@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from ocrmypdf.rapidocr.orientation import (
     select_orientation_lines,
 )
 from ocrmypdf.rapidocr.stacks import _Lines, _Reading, split_stacked_cells
+from ocrmypdf.rapidocr.words import word_confidences
 
 #: Most text regions RapidOCR keeps on a page. Its default of 1000 drops the
 #: rest, and since it finds them from the bottom of the page up, a dense
@@ -143,9 +145,62 @@ def _orientation_model(model_dir: Path | None = None) -> DocOrientationModel | N
     return models[path]
 
 
+@cache
+def _word_box_calculator_class() -> type:
+    """RapidOCR's word box calculator, giving each word its own confidence."""
+    from rapidocr.cal_rec_boxes.main import CalRecBoxes
+    from rapidocr.ch_ppocr_rec.typings import WordType
+
+    class WordConfidenceCalRecBoxes(CalRecBoxes):
+        def cal_ocr_word_box(
+            self,
+            rec_txt: str,
+            bbox: Any,
+            word_info: Any,
+            return_single_char_box: bool = False,
+        ) -> Any:
+            contents, boxes, confs = super().cal_ocr_word_box(
+                rec_txt, bbox, word_info, return_single_char_box
+            )
+            if not contents:
+                return contents, boxes, confs
+            # RapidOCR returns each character as a word unless the line is all
+            # letters and digits
+            per_char = return_single_char_box or not all(
+                t is WordType.EN_NUM for t in word_info.word_types
+            )
+            try:
+                scores = word_confidences(
+                    rec_txt, word_info.words, word_info.confs, per_char=per_char
+                )
+            except ValueError:
+                scores = []
+            if len(scores) != len(contents):
+                chars = [
+                    float(c)
+                    for ch, c in zip(rec_txt, word_info.confs, strict=False)
+                    if not ch.isspace()
+                ]
+                line_mean = sum(chars) / len(chars) if chars else 0.0
+                scores = [line_mean] * len(contents)
+            return contents, boxes, scores
+
+    return WordConfidenceCalRecBoxes
+
+
+def word_box_calculator() -> Any:
+    """A word box calculator for a RapidOCR instance.
+
+    RapidOCR's own gives its words the wrong characters' confidences.
+    """
+    return _word_box_calculator_class()()
+
+
 def _create_engine(config: EngineConfig) -> Any:
     rapidocr = _import_rapidocr()
     engine = rapidocr.RapidOCR(params=config.rapidocr_params(rapidocr))
+    if hasattr(engine, 'cal_rec_boxes'):
+        engine.cal_rec_boxes = word_box_calculator()
     # RapidOCR loads its models when first used, downloading any that are not
     # bundled. Load them now, so that a failed download is reported here.
     try:

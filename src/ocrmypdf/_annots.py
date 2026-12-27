@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from pikepdf import Array, Dictionary, Name, NamePath, NameTree, Page, Pdf
+from pikepdf import Array, Dictionary, Name, NamePath, NameTree, ObjectSet, Page, Pdf
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +17,9 @@ NAMES_DESTS = NamePath.Names.Dests
 
 #: The named destination an annotation's GoTo action points at.
 ACTION_DESTINATION = NamePath.A.D
+
+#: The type of an annotation's action, such as /GoTo or /GoToR.
+ACTION_TYPE = NamePath.A.S
 
 
 def remove_broken_goto_annotations(pdf: Pdf) -> bool:
@@ -58,6 +61,10 @@ def remove_broken_goto_annotations(pdf: Pdf) -> bool:
             # never appears in the name tree, so there is nothing to validate.
             if isinstance(destination, Array):
                 continue
+            # The destination of a remote or embedded go-to action is in another
+            # file, so this file's destinations say nothing about it.
+            if annot.get(ACTION_TYPE) in (Name.GoToR, Name.GoToE):
+                continue
             # We found an annotation that points to a named destination
             named_destination = str(destination)
             if named_destination not in names:
@@ -84,7 +91,47 @@ def link_annotations(page: Page) -> list[Dictionary]:
     ]
 
 
-def _page_point_mapper(
+def link_destinations(pdf: Pdf) -> dict[tuple[int, int], list[Array]]:
+    """Index explicit local link destinations by their target page, once per PDF."""
+    targets: dict[tuple[int, int], list[Array]] = {}
+    seen = ObjectSet()
+    for page in pdf.pages:
+        for link in link_annotations(page):
+            dest = link.get(Name.Dest)
+            if dest is None and link.get(NamePath.A.S) == Name.GoTo:
+                dest = link.get(ACTION_DESTINATION)
+            # A shared destination array must be transformed only once.
+            if (
+                isinstance(dest, Array)
+                and len(dest) >= 2
+                and isinstance(dest[0], Dictionary)
+                and seen.add(dest)
+            ):
+                targets.setdefault(dest[0].objgen, []).append(dest)
+    return targets
+
+
+def _map_destination(
+    dest: Array, map_point: Callable[[float, float], tuple[float, float]], rotation: int
+) -> None:
+    """Move a link's destination with the content on the page it points to."""
+    if dest[1] == Name.XYZ and len(dest) == 5:
+        # Null means keep the viewer's current position on that axis.
+        # A quarter turn exchanges which axis is unspecified. Leave zoom alone.
+        left, top = dest[2], dest[3]
+        x, y = map_point(
+            0 if left is None else float(left), 0 if top is None else float(top)
+        )
+        if rotation % 180:
+            left, top = top, left
+        dest[2:4] = [None if left is None else x, None if top is None else y]
+    elif dest[1] == Name.FitR and len(dest) == 6:
+        xa, ya = map_point(float(dest[2]), float(dest[3]))
+        xb, yb = map_point(float(dest[4]), float(dest[5]))
+        dest[2:6] = [min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)]
+
+
+def page_point_mapper(
     mediabox: tuple[float, float, float, float],
     rotation: int,
     new_size: tuple[float, float],
@@ -119,6 +166,7 @@ def transfer_link_annotations(
     links: list[Dictionary],
     page: Page,
     *,
+    destinations: list[Array],
     old_mediabox: tuple[float, float, float, float],
     rotation: int,
 ) -> None:
@@ -129,22 +177,29 @@ def transfer_link_annotations(
     whatever the link looked like, so the link's own border and appearance
     stream are removed to keep them from being drawn a second time, perhaps
     misaligned; what remains is a clickable area. The annotations keep their
-    object numbers, so their /Dest and /A entries, and anything that refers to
-    them, are unaffected.
+    object numbers. Incoming links can be on any page, including one skipped
+    by --pages. Their targets move with this page, not the page with the link.
 
     Args:
         links: Link annotations of the old page.
         page: The page that replaced it, whose MediaBox is at the origin.
+        destinations: Explicit link targets on this page.
         old_mediabox: MediaBox of the old page.
         rotation: Clockwise rotation in degrees from the old page's default
             user space to the new page.
     """
     new_mediabox = [float(v) for v in page.mediabox]
-    map_point = _page_point_mapper(
+    map_point = page_point_mapper(
         old_mediabox,
         rotation,
         (new_mediabox[2] - new_mediabox[0], new_mediabox[3] - new_mediabox[1]),
     )
+    for dest in destinations:
+        try:
+            _map_destination(dest, map_point, rotation)
+        except (TypeError, ValueError):
+            continue  # Leave malformed destination coordinates alone.
+
     kept = []
     for link in links:
         rect = link.get_list(Name.Rect)

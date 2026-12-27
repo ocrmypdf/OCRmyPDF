@@ -11,7 +11,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from io import BytesIO
@@ -27,8 +27,9 @@ if TYPE_CHECKING:
 
 import img2pdf
 import pikepdf
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageCms, ImageColor, ImageDraw, ImageSequence
 
+from ocrmypdf._annots import page_point_mapper
 from ocrmypdf._concurrent import Executor
 from ocrmypdf._exec import unpaper
 from ocrmypdf._forms import refresh_appearances, warn_not_updated
@@ -149,6 +150,30 @@ VECTOR_PAGE_DPI = 400
 register_heif_opener()
 
 
+def _check_cmyk_icc_profile(im: Image.Image) -> None:
+    """Raise UnsupportedImageFormatError unless the page has a CMYK profile.
+
+    A TIFF page without a profile keeps the one of the page before it in
+    ``im.info``, and img2pdf embeds that one.
+    """
+    page = im.tell() + 1
+    name = "Input CMYK image" if page == 1 else f"CMYK page {page} of the input image"
+    icc_profile = im.info.get('icc_profile')
+    if not icc_profile:
+        raise UnsupportedImageFormatError(f"{name} has no ICC profile, not usable")
+    try:
+        profile = ImageCms.ImageCmsProfile(BytesIO(icc_profile)).profile
+    except OSError as e:
+        raise UnsupportedImageFormatError(
+            f"{name} has an unreadable ICC profile, not usable"
+        ) from e
+    color_space = profile.xcolor_space.strip()
+    if color_space != 'CMYK':
+        raise UnsupportedImageFormatError(
+            f"{name} has an ICC profile for {color_space}, not CMYK, not usable"
+        )
+
+
 def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) -> None:
     """Triage the input image file.
 
@@ -204,13 +229,11 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
                 "The input image has an alpha channel. Remove the alpha channel first."
             )
 
-        if 'iccprofile' not in im.info:
-            if im.mode == 'RGB':
-                log.info("Input image has no ICC profile, assuming sRGB")
-            elif im.mode == 'CMYK':
-                raise UnsupportedImageFormatError(
-                    "Input CMYK image has no ICC profile, not usable"
-                )
+        if im.mode == 'RGB' and not im.info.get('icc_profile'):
+            log.info("Input image has no ICC profile, assuming sRGB")
+        for page in ImageSequence.Iterator(im) if im.format == 'TIFF' else [im]:
+            if page.mode == 'CMYK':
+                _check_cmyk_icc_profile(page)
 
     try:
         log.info("Image seems valid. Try converting to PDF...")
@@ -711,13 +734,19 @@ def calculate_raster_dpi(page_context: PageContext) -> RasterDpi:
     return RasterDpi(canvas=canvas_dpi, page=page_dpi)
 
 
-def _select_raster_device(pageinfo: PageInfo) -> GhostscriptRasterDevice:
+def _select_raster_device(
+    pageinfo: PageInfo, visible: bool = False
+) -> GhostscriptRasterDevice:
     """Choose the minimum raster device that preserves the page's color depth.
 
     The device escalates from 1-bit mono through grayscale, indexed, and full
     color as required by the page's images, image masks, and vector content.
     Image masks are painted with the current fill color, so a mask painted in
     gray or color escalates the device even though the mask itself is 1-bit.
+    The same is true of a 1-bit image whose palette is not black and white.
+
+    If the raster will be the visible page, it must also keep the color of text
+    and annotations.
     """
     colorspaces = [
         GhostscriptRasterDevice.PNGMONOD,
@@ -731,9 +760,9 @@ def _select_raster_device(pageinfo: PageInfo) -> GhostscriptRasterDevice:
         return max(device_idx, colorspaces.index(colorspace))
 
     for image in pageinfo.images:
-        if image.type_ == 'stencil':
-            # The fill color used to paint the mask, not the 1-bit mask data,
-            # determines the color depth OCR needs.
+        if image.type_ == 'stencil' or image.ink is not None:
+            # The fill color used to paint a mask, or the palette of a 1-bit
+            # image, not the 1-bit data, determines the color depth needed.
             if image.ink == Ink.color:
                 device_idx = at_least(GhostscriptRasterDevice.PNG16M)
             elif image.ink == Ink.gray:
@@ -750,6 +779,12 @@ def _select_raster_device(pageinfo: PageInfo) -> GhostscriptRasterDevice:
     if pageinfo.has_vector:
         log.debug(f"Page has vector content, using {GhostscriptRasterDevice.PNG16M}")
         device_idx = at_least(GhostscriptRasterDevice.PNG16M)
+
+    if visible:
+        if pageinfo.has_drawn_annotations or Ink.color in pageinfo.visible_text_inks:
+            device_idx = at_least(GhostscriptRasterDevice.PNG16M)
+        elif Ink.gray in pageinfo.visible_text_inks:
+            device_idx = at_least(GhostscriptRasterDevice.PNGGRAY)
 
     return colorspaces[device_idx]
 
@@ -781,7 +816,9 @@ def rasterize(
     output_file = page_context.get_path(f'rasterize{output_tag}.png')
     pageinfo = page_context.pageinfo
 
-    device = _select_raster_device(pageinfo)
+    device = _select_raster_device(
+        pageinfo, visible=not page_context.options.lossless_reconstruction
+    )
 
     log.debug(
         f"Rasterize with {device}, rotation {correction}, mediabox {pageinfo.mediabox}"
@@ -871,6 +908,15 @@ def create_ocr_image(image: Path, page_context: PageContext) -> Path:
     im: Image.Image
     with Image.open(image) as im:
         log.debug('resolution %r', im.info['dpi'])
+
+        if (
+            im.mode == 'RGB'
+            and _select_raster_device(page_context.pageinfo)
+            != GhostscriptRasterDevice.PNG16M
+        ):
+            # Only text or annotations are in color. Tesseract misses words
+            # under a colored highlight, but reads them in grayscale.
+            im = im.convert('L')
 
         if options.max_ocr_image_mpixels:
             # Bound the memory this page costs from here on. Everything
@@ -1041,8 +1087,7 @@ def create_pdf_page_from_image(
     pageinfo = page_context.pageinfo
     pagesize = 72.0 * float(pageinfo.width_inches), 72.0 * float(pageinfo.height_inches)
     effective_rotation = (pageinfo.rotation - orientation_correction) % 360
-    swap_axis = effective_rotation % 180 == 90
-    if swap_axis:
+    if effective_rotation % 180 == 90:
         pagesize = pagesize[1], pagesize[0]
 
     # Create a new single page PDF to hold
@@ -1062,7 +1107,7 @@ def create_pdf_page_from_image(
 
     # img2pdf does not generate boxes correctly, so we fix them
     bio.seek(0)
-    fix_pagepdf_boxes(bio, output_file, page_context, swap_axis=swap_axis)
+    fix_pagepdf_boxes(bio, output_file, page_context, rotation=effective_rotation)
 
     output_file = page_context.plugin_manager.filter_pdf_page(
         page=page_context, image_filename=image, output_pdf=output_file
@@ -1088,30 +1133,18 @@ def ocr_engine_textonly_pdf(
     return OcrEngineOutput(text=output_text, ocr=output_pdf)
 
 
-def _offset_rect(rect: tuple[float, float, float, float], offset: tuple[float, float]):
-    """Offset a rectangle by a given amount."""
-    return (
-        rect[0] + offset[0],
-        rect[1] + offset[1],
-        rect[2] + offset[0],
-        rect[3] + offset[1],
-    )
-
-
 def _adjust_pagebox(
     page: pikepdf.Page,
     media_box: FloatRect,
     name: pikepdf.Name,
     target_box: FloatRect,
-    offset: tuple[float, float],
-    swap_axis: bool,
+    map_point: Callable[[float, float], tuple[float, float]],
 ):
     if media_box == target_box:
         return
-    box = _offset_rect(target_box, offset)
-    if swap_axis:
-        box = box[1], box[0], box[3], box[2]
-    page[name] = box
+    xa, ya = map_point(target_box[0], target_box[1])
+    xb, yb = map_point(target_box[2], target_box[3])
+    page[name] = min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)
     log.debug(f"{str(name)} = {target_box}")
 
 
@@ -1119,7 +1152,7 @@ def fix_pagepdf_boxes(
     infile: Path | BinaryIO,
     out_file: Path,
     page_context: PageContext,
-    swap_axis: bool = False,
+    rotation: int = 0,
 ) -> Path:
     """Fix the bounding boxes in a single page PDF.
 
@@ -1130,8 +1163,7 @@ def fix_pagepdf_boxes(
 
     When correcting page rotation, we create a single page PDF that is correctly
     rotated instead of an incorrectly rotated and then setting page.Rotate on it.
-    If rotation is either 90 or 270 degrees, then this function can be called
-    with swap_axis to swap the X and Y coordinates of all the boxes.
+    The boxes are turned clockwise by rotation degrees along with the content.
 
     We are not concerned with solving degenerate cases where the boxes overlap or
     or express invalid rectangles. We merely pass the boxes, producing a
@@ -1144,9 +1176,8 @@ def fix_pagepdf_boxes(
                 f"mediabox={page_context.pageinfo.mediabox}"
             )
             mediabox = page_context.pageinfo.mediabox
-            offset = -mediabox[0], -mediabox[1]
-            if swap_axis:
-                mediabox = mediabox[1], mediabox[0], mediabox[3], mediabox[2]
+            new_size = float(page.mediabox[2]), float(page.mediabox[3])
+            map_point = page_point_mapper(mediabox, rotation, new_size)
             boxes = ['CropBox', 'TrimBox', 'ArtBox', 'BleedBox']
             for box_name in boxes:
                 _adjust_pagebox(
@@ -1154,8 +1185,7 @@ def fix_pagepdf_boxes(
                     mediabox,
                     pikepdf.Name(f"/{box_name}"),
                     getattr(page_context.pageinfo, box_name.lower()),
-                    offset,
-                    swap_axis,
+                    map_point,
                 )
 
         pdf.save(out_file)

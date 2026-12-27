@@ -23,7 +23,7 @@ from fpdf.fonts import TTFFont
 from pikepdf import Matrix, Rectangle
 
 from ocrmypdf.font import FontManager, MultiFontManager
-from ocrmypdf.models.ocr_element import OcrClass, OcrElement
+from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +43,48 @@ def _visual_order(text: str) -> str:
     applied, since brackets are not mirrored in extraction either.
     """
     return BidiParagraph(text=text).get_reordered_string()
+
+
+def _group_words_into_lines(words: list[OcrElement]) -> list[OcrElement]:
+    """Group words that belong to no line into synthetic lines.
+
+    Words are kept in the order the OCR engine gave them, which is their
+    reading order. A word starts a new line when its vertical extent overlaps
+    the current line's by less than half of the smaller height.
+
+    Args:
+        words: Word elements in reading order
+
+    Returns:
+        Line elements whose bbox is the union of their words' bboxes.
+    """
+    groups: list[list[OcrElement]] = []
+    top = bottom = 0.0
+    for word in words:
+        box = word.bbox
+        if box is None:
+            continue
+        if groups:
+            overlap = min(bottom, box.bottom) - max(top, box.top)
+            smaller = min(bottom - top, box.height)
+            if smaller > 0 and overlap >= smaller / 2:
+                groups[-1].append(word)
+                top, bottom = min(top, box.top), max(bottom, box.bottom)
+                continue
+        groups.append([word])
+        top, bottom = box.top, box.bottom
+
+    lines = []
+    for group in groups:
+        boxes = [w.bbox for w in group if w.bbox is not None]
+        bbox = BoundingBox(
+            left=min(b.left for b in boxes),
+            top=min(b.top for b in boxes),
+            right=max(b.right for b in boxes),
+            bottom=max(b.bottom for b in boxes),
+        )
+        lines.append(OcrElement(ocr_class=OcrClass.LINE, bbox=bbox, children=group))
+    return lines
 
 
 def _is_rtl_text(text: str) -> bool:
@@ -335,6 +377,20 @@ class Fpdf2PdfRenderer:
             for line in self.page.lines:
                 self._render_line(pdf, line)
 
+        # Words that belong to no line, as when the OCR engine reported words
+        # only, are grouped into lines by row. This runs even after paragraphs
+        # or lines were rendered, so stray words next to them are kept too.
+        orphan_words = [w for w in self.page.children if w.ocr_class == OcrClass.WORD]
+        if orphan_words:
+            lines = _group_words_into_lines(orphan_words)
+            log.debug(
+                "hOCR page has words outside any line; rendering %d words as %d lines",
+                len(orphan_words),
+                len(lines),
+            )
+            for line in lines:
+                self._render_line(pdf, line)
+
         # Place image on top of text layer (sandwich mode)
         if self.image is not None:
             pdf.image(
@@ -491,21 +547,6 @@ class Fpdf2PdfRenderer:
                 / (ascent_norm + abs(descent_norm))
             )
 
-        slope_angle_deg = degrees(atan(slope)) if slope != 0.0 else 0.0
-
-        # Build baseline_matrix: transforms from page coords to baseline coords
-        # 1. Start with line_size_aabb_matrix (translates to line corner, rotates)
-        # 2. Move to the bottom-left of the un-rotated line box
-        # 3. Apply baseline intercept offset
-        # 4. Rotate by baseline slope
-        baseline_matrix = (
-            line_size_aabb_matrix.translated(
-                line_size_left, line_size_top + line_size_height
-            )  # Move to bottom of line
-            .translated(0, intercept_pt)  # Apply baseline intercept
-            .rotated(slope_angle_deg)  # Rotate by baseline slope
-        )
-
         # Calculate font size: height from baseline to top of line. A sloped
         # line's box is the hull of its slanted text, so its top is level with
         # the tops of the glyphs where the baseline is highest: the left end of
@@ -538,6 +579,45 @@ class Fpdf2PdfRenderer:
             )
             if metrics_size >= 1.0 and font_size > STRETCHED_LINE_RATIO * metrics_size:
                 font_size = metrics_size
+
+        # poppler's text extractor keeps a line's words together only while
+        # each glyph's baseline stays within 0.5pt of its word's start
+        # (TextPage::addChar) and every word within 0.5 x the font size of
+        # the line's first word (TextPage::coalesce). Before 17.14 the
+        # box-derived font size of a sloped line was inflated enough that
+        # the second window covered the slope's drift; the metrics cap
+        # above (#1778) shrank it, and pdftotext began splitting such
+        # lines and printing their right halves first (#1812). The first
+        # rule cannot be satisfied by a sloped text layer at all: a word
+        # wider than ~30pt already drifts more than 0.5pt at one degree.
+        # pdf.js (Firefox) likewise breaks a sloped line wherever it drifts.
+        # Snap gentle slopes to horizontal, anchoring the text layer at the
+        # line's midpoint: selection highlights sit up to about 0.6 x the
+        # font size off the ink at the ends of the line, in exchange for text
+        # that extracts in reading order. Steeper slopes keep their rotation,
+        # because flattening them would put the ends of the line over its
+        # neighbours; poppler may still extract such lines out of order.
+        if (
+            abs(slope) < 0.03
+            and font_size > 0.0
+            and abs(slope) * line_size_width <= 1.25 * font_size
+        ):
+            intercept_pt += slope * (line_size_width / 2.0)
+            slope = 0.0
+        slope_angle_deg = degrees(atan(slope)) if slope != 0.0 else 0.0
+
+        # Build baseline_matrix: transforms from page coords to baseline coords
+        # 1. Start with line_size_aabb_matrix (translates to line corner, rotates)
+        # 2. Move to the bottom-left of the un-rotated line box
+        # 3. Apply baseline intercept offset
+        # 4. Rotate by baseline slope
+        baseline_matrix = (
+            line_size_aabb_matrix.translated(
+                line_size_left, line_size_top + line_size_height
+            )  # Move to bottom of line
+            .translated(0, intercept_pt)  # Apply baseline intercept
+            .rotated(slope_angle_deg)  # Rotate by baseline slope
+        )
 
         # Total rotation for rendering (textangle + slope)
         total_rotation_deg = -textangle + slope_angle_deg

@@ -189,6 +189,10 @@ class RapidOcrEngine(OcrEngine):
         return f"RapidOCR {RapidOcrEngine.version()}"
 
     @staticmethod
+    def confidence_profile() -> str:
+        return 'rapidocr'
+
+    @staticmethod
     def languages(options: OcrOptions | None) -> set[str]:
         return set(_LANGUAGE_MODELS)
 

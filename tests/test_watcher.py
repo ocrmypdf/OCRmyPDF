@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -13,6 +14,8 @@ from pathlib import Path
 
 import pikepdf
 import pytest
+
+from ocrmypdf import ExitCode
 
 watchfiles = pytest.importorskip('watchfiles')
 
@@ -57,6 +60,20 @@ def _spawn_watcher(input_dir, output_dir, processed_dir, cwd, log_path, env_extr
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
+
+
+def _stop_watcher(proc: subprocess.Popen) -> None:
+    """Stop a running watcher the way Ctrl+C does, so it exits normally.
+
+    A normal exit lets coverage save its data. SIGTERM would kill the watcher
+    before that, but is needed on Windows, which cannot send SIGINT to a single
+    process, and in a background job, where the watcher inherits an ignored SIGINT.
+    """
+    if os.name == 'nt' or signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        proc.terminate()
+    else:
+        proc.send_signal(signal.SIGINT)
+    proc.wait(timeout=30)
 
 
 def _read_log(log_path: Path) -> str:
@@ -162,6 +179,8 @@ def watcher_module():
         ('con.pdf', '_con.pdf'),
         ('CON', '_CON'),
         ('NuL.tiff', '_NuL.tiff'),
+        ('nul.tar.gz', '_nul.tar.gz'),
+        ('aux.2024.pdf', '_aux.2024.pdf'),
         ('com1.pdf', '_com1.pdf'),
         ('LPT9', '_LPT9'),
         ('contact.pdf', 'contact.pdf'),  # only exact device names are reserved
@@ -308,6 +327,38 @@ def test_deskew_unset_by_default(watcher_module, monkeypatch, env, expected):
     assert bound.arguments['deskew'] is expected
 
 
+def test_failed_ocr_is_reported(
+    watcher_module, data_dirs, resources, monkeypatch, caplog
+):
+    input_dir, output_dir, archive_dir, _work_dir = data_dirs
+    input_file = input_dir / 'trivial.pdf'
+    shutil.copy(resources / 'trivial.pdf', input_file)
+    monkeypatch.setattr(
+        watcher_module.ocrmypdf,
+        'ocr',
+        lambda options: ExitCode.pdfa_conversion_failed,
+    )
+
+    with caplog.at_level('INFO'):
+        watcher_module.execute_ocrmypdf(
+            file_path=input_file,
+            input_dir=input_dir,
+            archive_dir=archive_dir,
+            output_dir=output_dir,
+            ocrmypdf_kwargs={},
+            on_success_delete=False,
+            on_success_archive=True,
+            poll_new_file_seconds=0,
+            retries_loading_file=0,
+            output_structure=watcher_module.OutputStructure.FLAT,
+            on_conflict=watcher_module.ConflictPolicy.SUFFIX,
+        )
+
+    assert input_file.exists()
+    assert 'exit code 10 (pdfa_conversion_failed)' in caplog.text
+    assert 'OCR is done' not in caplog.text
+
+
 @pytest.mark.parametrize('year_month', [True, False])
 def test_watcher(data_dirs, watcher_log, resources, year_month):
     input_dir, output_dir, processed_dir, work_dir = data_dirs
@@ -342,8 +393,7 @@ def test_watcher(data_dirs, watcher_log, resources, year_month):
     else:
         assert deprecation not in _read_log(watcher_log)
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_output_structure_hierarchy(data_dirs, watcher_log, resources):
@@ -367,8 +417,7 @@ def test_watcher_output_structure_hierarchy(data_dirs, watcher_log, resources):
     shutil.copy(resources / 'trivial.pdf', nested / 'trivial.pdf')
     _wait_for_file(output_dir / 'a' / 'b' / 'trivial.pdf', watcher_log)
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_conflict_suffix_is_default(data_dirs, watcher_log, resources):
@@ -384,8 +433,7 @@ def test_watcher_conflict_suffix_is_default(data_dirs, watcher_log, resources):
     _wait_for_file(output_dir / 'trivial (1).pdf', watcher_log)
 
     assert sentinel.read_bytes() == b'sentinel'
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_conflict_skip(data_dirs, watcher_log, resources):
@@ -414,8 +462,7 @@ def test_watcher_conflict_skip(data_dirs, watcher_log, resources):
     assert sentinel.read_bytes() == b'sentinel'
     assert proc.poll() is None  # still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 @pytest.mark.skipif(os.name == 'nt', reason="illegal characters on Windows")
@@ -429,8 +476,7 @@ def test_watcher_sanitizes_output_filename(data_dirs, watcher_log, resources):
     shutil.copy(resources / 'trivial.pdf', input_dir / 'a:b?.pdf')
     _wait_for_file(output_dir / 'a_b_.pdf', watcher_log)
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_archive_matches_output_behavior(data_dirs, watcher_log, resources):
@@ -464,8 +510,7 @@ def test_watcher_archive_matches_output_behavior(data_dirs, watcher_log, resourc
     assert occupied.read_bytes() == b'sentinel'
     assert not (nested / 'trivial.pdf').exists()
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_aborts_when_input_dir_in_code_zone(tmp_path, watcher_log):
@@ -498,6 +543,7 @@ def test_watcher_aborts_when_output_under_input(tmp_path, watcher_log):
     assert proc.wait(timeout=30) == 9
 
 
+@pytest.mark.skipif(os.name == 'nt', reason="POSIX permission bits")
 def test_watcher_rejects_world_writable_settings_file(data_dirs, watcher_log, tmp_path):
     input_dir, output_dir, processed_dir, work_dir = data_dirs
     settings = tmp_path / 'settings.json'
@@ -513,6 +559,33 @@ def test_watcher_rejects_world_writable_settings_file(data_dirs, watcher_log, tm
         env_extra={'OCR_JSON_SETTINGS': str(settings)},
     )
     assert proc.wait(timeout=30) == 9
+
+
+def test_watcher_accepts_long_inline_json_settings(data_dirs, watcher_log):
+    input_dir, output_dir, processed_dir, work_dir = data_dirs
+    # Longer than the 255 bytes that most filesystems allow for a filename
+    settings = json.dumps({'keywords': 'scan, ' * 50})
+
+    proc = _spawn_watcher(
+        input_dir,
+        output_dir,
+        processed_dir,
+        work_dir,
+        watcher_log,
+        env_extra={'OCR_JSON_SETTINGS': settings},
+    )
+    try:
+        _wait_for(
+            lambda: (
+                proc.poll() is not None or WATCHING_MESSAGE in _read_log(watcher_log)
+            ),
+            "the watcher to start up or exit",
+            watcher_log,
+        )
+        assert proc.poll() is None, _read_log(watcher_log)
+    finally:
+        proc.terminate()
+        proc.wait()
 
 
 def test_watcher_rejects_plugin_in_data_dir(data_dirs, watcher_log):
@@ -560,8 +633,7 @@ def test_watcher_skips_fifo_input(data_dirs, watcher_log, resources):
     assert not (output_dir / 'pipe.pdf').exists()
     assert proc.poll() is None  # still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_survives_encrypted_pdf(data_dirs, watcher_log, resources, tmp_path):
@@ -592,8 +664,7 @@ def test_watcher_survives_encrypted_pdf(data_dirs, watcher_log, resources, tmp_p
     assert not (output_dir / 'encrypted.pdf').exists()
     assert proc.poll() is None  # still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_watcher_survives_ocr_exception(data_dirs, watcher_log, resources):
@@ -624,8 +695,7 @@ def test_watcher_survives_ocr_exception(data_dirs, watcher_log, resources):
     assert not (output_dir / 'bad.pdf').exists()
     assert proc.poll() is None  # error contained, watcher still running
 
-    proc.terminate()
-    proc.wait()
+    _stop_watcher(proc)
 
 
 def test_import_does_not_load_dotenv(tmp_path):

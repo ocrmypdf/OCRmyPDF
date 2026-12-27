@@ -726,6 +726,7 @@ PDF instead of PDF/A. This is a change from previous versions where
 Ghostscript was required and PDF/A was always produced.
 :::
 
+(return-codes)=
 ## Return code policy
 
 OCRmyPDF writes all messages to `stderr`. `stdout` is reserved for

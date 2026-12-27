@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -19,7 +19,11 @@ if TYPE_CHECKING:
     from ocrmypdf.hocrtransform import OcrElement
 
 from pikepdf import (
+    Array,
+    ContentStreamInlineImage,
+    ContentStreamInstruction,
     Dictionary,
+    Integer,
     Name,
     NamePath,
     Object,
@@ -31,7 +35,11 @@ from pikepdf import (
     unparse_content_stream,
 )
 
-from ocrmypdf._annots import link_annotations, transfer_link_annotations
+from ocrmypdf._annots import (
+    link_annotations,
+    link_destinations,
+    transfer_link_annotations,
+)
 from ocrmypdf._jobcontext import PdfContext
 from ocrmypdf._options import ProcessingMode
 from ocrmypdf._pipeline import VECTOR_PAGE_DPI
@@ -325,6 +333,33 @@ def _strip_invisible_text_from_form_xobjects(
     return stripped.vestigial
 
 
+_OP_TR = Operator('Tr')
+
+# The rendering mode after a malformed Tr. It is not 3, so text shown in it is
+# kept.
+_UNKNOWN_RENDER_MODE = -1
+
+
+def _tr_mode(operands: Collection[object]) -> int:
+    """Return the mode that a Tr sets, or _UNKNOWN_RENDER_MODE.
+
+    Viewers disagree about a Tr whose operand is missing, not an integer or
+    out of range, and about one with extra operands: some ignore it, some use
+    mode 0, some use the last operand. A real number is not an integer even
+    when it is whole, such as 3.0, which Poppler ignores. Text shown after
+    such a Tr may be visible in some viewer, so its mode is unknown.
+    """
+    if len(operands) != 1:
+        return _UNKNOWN_RENDER_MODE
+    (operand,) = operands
+    # A plain int under pikepdf's default (implicit) conversion mode, or a
+    # pikepdf.Integer under explicit conversion mode
+    if isinstance(operand, bool) or not isinstance(operand, (int, Integer)):
+        return _UNKNOWN_RENDER_MODE
+    mode = int(operand)
+    return mode if 0 <= mode <= 7 else _UNKNOWN_RENDER_MODE
+
+
 def _negated_number(operand: object) -> Decimal | None:
     """Return the negative of a numeric operand exactly, or None if not a number."""
     try:
@@ -334,33 +369,107 @@ def _negated_number(operand: object) -> Decimal | None:
         return None
 
 
+_RENDER_MODE_INVISIBLE = 3
+_RENDER_MODE_CLIP = 7
+
+
+def _unused_clip_text_objects(
+    instructions: Sequence[ContentStreamInstruction | ContentStreamInlineImage],
+    initial_render_mode: int,
+) -> set[int]:
+    """Find the text objects whose mode 7 text clips nothing that is painted.
+
+    Text shown in mode 7 paints nothing itself. At ET its glyphs become the
+    clipping path until a Q restores the previous one, and a text object that
+    shows no glyphs does not clip (ISO 32000-2, 9.3.6). So if nothing is painted
+    while that clip is in effect, as for an OCR text layer, the text can be
+    removed without changing the page. Text clipping later painting, as for
+    image-filled lettering, is visible through what is painted and must stay.
+
+    Returns:
+        The index in ``instructions`` of the BT of each text object that shows
+        mode 7 text whose clip is unused.
+    """
+    unused: set[int] = set()
+    # One list per graphics state level, of the text objects whose clip is in
+    # effect at that level and has not yet been painted through
+    pending: list[list[int]] = [[]]
+    render_mode = initial_render_mode
+    render_mode_stack: list[int] = []
+    begin: int | None = None
+    clips = False
+
+    for index, instruction in enumerate(instructions):
+        operands, operator = instruction.operands, instruction.operator
+        if operator == _OP_TR:
+            render_mode = _tr_mode(operands)
+        elif operator == Operator('q'):
+            pending.append([])
+            render_mode_stack.append(render_mode)
+        elif operator == Operator('Q'):
+            # A Q without a matching q restores nothing, so the clip stays
+            if len(pending) > 1:
+                unused.update(pending.pop())
+                render_mode = render_mode_stack.pop()
+        elif operator == _OP_BT:
+            begin, clips = index, False
+        elif operator == _OP_ET:
+            if begin is not None and clips:
+                pending[-1].append(begin)
+            begin = None
+        elif operator in _TEXT_SHOWING_OPERATORS and render_mode in (
+            _RENDER_MODE_INVISIBLE,
+            _RENDER_MODE_CLIP,
+        ):
+            clips = clips or render_mode == _RENDER_MODE_CLIP
+        elif operator in _PAINTING_OPERATORS:
+            # Painting shows through every clip in effect, at any level
+            for level in pending:
+                level.clear()
+
+    # The end of the stream ends the page or form, and the clip with it
+    if begin is not None and clips:
+        unused.add(begin)
+    for level in pending:
+        unused.update(level)
+    return unused
+
+
 def _strip_text_object(
     text_object: list[_TextObjectOperation],
+    strip_clip_text: bool = False,
 ) -> tuple[list[_ContentOperation], bool]:
     """Strip the invisible text from one BT ... ET text object.
 
     Args:
         text_object: The text object's operations, from BT to ET, each with
             the text rendering mode in effect for it.
+        strip_clip_text: Whether text shown in mode 7 is invisible too, because
+            nothing is painted through the clip it sets.
 
     Returns:
         The operations to keep, and whether they still form a text object. When
         no text is left to show, only the operations whose effect outlives the
         text object are kept, without BT and ET.
     """
-    if all(mode != 3 for _, _, mode in text_object):
+    invisible_modes = (
+        {_RENDER_MODE_INVISIBLE, _RENDER_MODE_CLIP}
+        if strip_clip_text
+        else {_RENDER_MODE_INVISIBLE}
+    )
+    if all(mode not in invisible_modes for _, _, mode in text_object):
         return [(operands, operator) for operands, operator, _ in text_object], True
 
-    # Text shown in rendering mode 3 is invisible, but showing it advances the
-    # text position, so removing it would move any visible text that follows
-    # on the same line. Walking backwards, note whether visible text follows
-    # before the next new line.
+    # Invisible text paints nothing, but showing it advances the text position,
+    # so removing it would move any visible text that follows on the same line.
+    # Walking backwards, note whether visible text follows before the next new
+    # line.
     removable = [False] * len(text_object)
     visible_follows = False
     for index in range(len(text_object) - 1, -1, -1):
         operands, operator, mode = text_object[index]
         if operator in _TEXT_SHOWING_OPERATORS:
-            if mode == 3:
+            if mode in invisible_modes:
                 well_formed = (
                     (operator == _OP_QUOTE and len(operands) == 1)
                     or (operator == _OP_DOUBLE_QUOTE and len(operands) == 3)
@@ -418,6 +527,11 @@ def _append_state(stream: list[_ContentOperation], op: _ContentOperation):
     kind.
     """
     operands, operator = op
+    if operator == _OP_TR and _tr_mode(operands) == _UNKNOWN_RENDER_MODE:
+        # Viewers disagree on what a malformed Tr does, so it does not make
+        # an earlier Tr redundant.
+        stream.append(op)
+        return
     if operator in _STATE_RUN_OPERATORS:
         if operator in _STROKING_COLOUR_OPERATORS:
             same_kind = _STROKING_COLOUR_OPERATORS
@@ -442,10 +556,12 @@ def _append_state(stream: list[_ContentOperation], op: _ContentOperation):
 
 
 def _extend_with_text_object(
-    stream: list[_ContentOperation], text_object: list[_TextObjectOperation]
+    stream: list[_ContentOperation],
+    text_object: list[_TextObjectOperation],
+    strip_clip_text: bool = False,
 ):
     """Append a text object to ``stream`` without its invisible text."""
-    kept, is_text_object = _strip_text_object(text_object)
+    kept, is_text_object = _strip_text_object(text_object, strip_clip_text)
     if is_text_object:
         stream.extend(kept)
     else:
@@ -460,21 +576,27 @@ def _strip_invisible_text_from_content(
     visited: dict[tuple[int, int], bool],
     initial_render_mode: int = 0,
 ) -> _StrippedContent:
-    """Strip render-mode-3 text from ``obj``'s content stream."""
+    """Strip invisible text from ``obj``'s content stream.
+
+    That is text in mode 3, and text in mode 7 whose clip nothing is painted
+    through.
+    """
     stream: list[_ContentOperation] = []
     in_text_obj = False
     render_mode = initial_render_mode
     render_mode_stack = []
     text_objects: list[_TextObjectOperation] = []
     vestigial_names: list[Name] = []
+    instructions = parse_content_stream(obj, '')
+    unused_clips = _unused_clip_text_objects(instructions, initial_render_mode)
+    strip_clip_text = False
 
-    for instruction in parse_content_stream(obj, ''):
+    for index, instruction in enumerate(instructions):
         operands, operator = instruction.operands, instruction.operator
         if operator == Operator('Tr'):
-            # operands[0] is already a plain int under pikepdf's default
-            # (implicit) conversion mode, or a pikepdf.Object under explicit
-            # conversion mode; int() handles both.
-            render_mode = int(operands[0])
+            # A malformed Tr leaves the mode unknown, and text shown in an
+            # unknown mode is kept
+            render_mode = _tr_mode(operands)
 
         if operator == Operator('q'):
             render_mode_stack.append(render_mode)
@@ -503,6 +625,7 @@ def _strip_invisible_text_from_content(
         if not in_text_obj:
             if operator == _OP_BT:
                 in_text_obj = True
+                strip_clip_text = index in unused_clips
                 text_objects.append((operands, operator, render_mode))
             else:
                 stream.append((operands, operator))
@@ -510,13 +633,13 @@ def _strip_invisible_text_from_content(
             text_objects.append((operands, operator, render_mode))
             if operator == _OP_ET:
                 in_text_obj = False
-                _extend_with_text_object(stream, text_objects)
+                _extend_with_text_object(stream, text_objects, strip_clip_text)
                 text_objects.clear()
 
     # A text object left open at the end of the stream is stripped the same way,
     # and left open if any text remains in it.
     if text_objects:
-        _extend_with_text_object(stream, text_objects)
+        _extend_with_text_object(stream, text_objects, strip_clip_text)
 
     for name in vestigial_names:
         # The form is no longer drawn, so unlink it; it drops out at save time.
@@ -647,6 +770,7 @@ class OcrGrafter:
         self.pdfinfo = context.pdfinfo
         self.output_file = context.get_path('graft_layers.pdf')
 
+        self._link_targets: dict[tuple[int, int], list[Array]] | None = None
         self.emplacements = 1
         self.render_mode = RenderMode.UNDERNEATH
 
@@ -699,7 +823,11 @@ class OcrGrafter:
             log.debug("Emplacement update")
             base_page = self.pdf_base.pages[pageno]
             links = []
+            destinations = []
             if self.context.options.mode != ProcessingMode.force_ocr_no_links:
+                if self._link_targets is None:
+                    self._link_targets = link_destinations(self.pdf_base)
+                destinations = self._link_targets.get(base_page.obj.objgen, [])
                 links = link_annotations(base_page)
             old_mediabox = cast(
                 tuple[float, float, float, float],
@@ -715,12 +843,13 @@ class OcrGrafter:
                 )
                 del self.pdf_base.pages[-1]
             emplaced_page = True
-            if links:
+            if links or destinations:
                 # The image page shows the old page as displayed, then turned
                 # by the orientation correction.
                 transfer_link_annotations(
                     links,
                     self.pdf_base.pages[pageno],
+                    destinations=destinations,
                     old_mediabox=old_mediabox,
                     rotation=(content_rotation - autorotate_correction) % 360,
                 )

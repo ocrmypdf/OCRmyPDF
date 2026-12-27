@@ -148,6 +148,20 @@ def test_explicit_destination_array_is_kept(trivial):
     assert Name.D in trivial.pages[0].Annots[0].A
 
 
+@pytest.mark.parametrize('action', [Name.GoToR, Name.GoToE])
+def test_destination_in_another_file_is_kept(trivial, caplog, action):
+    """A named destination in another file is not in this file's name tree."""
+    add_named_destinations(trivial)
+    annot = link_annot(
+        trivial, A=Dictionary(S=action, F=String('part2.pdf'), D=String('chapter.3'))
+    )
+    trivial.pages[0].Annots = Array([annot])
+
+    assert remove_broken_goto_annotations(trivial) is False
+    assert str(trivial.pages[0].Annots[0].A.D) == 'chapter.3'
+    assert 'non-existent named destination' not in caplog.text
+
+
 def _annot_named(pdf: Pdf, label: str) -> Dictionary:
     for annot in pdf.pages[0].Annots:
         if str(annot.get(Name.Contents, '')) == label:

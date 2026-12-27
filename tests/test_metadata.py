@@ -81,6 +81,25 @@ def test_repair_docinfo_nuls_removes_nuls(conversion_mode):
     assert bytes(pdf.docinfo[pikepdf.Name.Author]) == b'Clean'
 
 
+@pytest.mark.parametrize('conversion_mode', ['explicit', 'implicit'])
+@pytest.mark.parametrize('title', ['Annual report', 'Résumé – 履歴書'])
+@pytest.mark.parametrize(
+    'bom, encoding', [(b'\xfe\xff', 'utf-16-be'), (b'\xff\xfe', 'utf-16-le')]
+)
+def test_repair_docinfo_nuls_utf16(bom, encoding, title, conversion_mode):
+    """The NUL bytes of UTF-16 text are not NUL characters."""
+    pdf = pikepdf.Pdf.new(conversion_mode=conversion_mode)
+    pdf.docinfo[pikepdf.Name.Title] = pikepdf.String(bom + title.encode(encoding))
+    assert repair_docinfo_nuls(pdf) is False
+    assert str(pdf.docinfo[pikepdf.Name.Title]) == title
+
+    pdf.docinfo[pikepdf.Name.Title] = pikepdf.String(
+        bom + f'{title}\x00'.encode(encoding)
+    )
+    assert repair_docinfo_nuls(pdf) is True
+    assert str(pdf.docinfo[pikepdf.Name.Title]) == title
+
+
 def test_repair_docinfo_nuls_undecodable_key_real_file(resources):
     """Opening a real file with a Latin-1 DocumentInfo key must not crash."""
     with pikepdf.open(resources / 'docinfo_latin1_key.pdf') as pdf:
@@ -165,6 +184,41 @@ def test_unset_metadata(output_type, field, resources, outpdf, caplog):
             assert v not in after_data
         else:
             assert v in after_data
+
+
+@pytest.mark.parametrize('field', ['subject', 'keywords'])
+def test_unset_subject_and_keywords_xmp(field, resources, outdir):
+    # dc:description is the subject; dc:subject is the list of keywords
+    input_file = outdir / 'xmp.pdf'
+    with pikepdf.open(resources / 'trivial.pdf') as pdf:
+        with pdf.open_metadata() as meta:
+            meta['dc:description'] = 'A subject'
+            meta['dc:subject'] = {'x', 'y'}
+            meta['pdf:Keywords'] = 'x, y'
+        pdf.save(input_file)
+    outpdf = outdir / 'out.pdf'
+
+    check_ocrmypdf(
+        input_file,
+        outpdf,
+        f'--{field}',
+        '',
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+
+    with pikepdf.open(outpdf) as pdf:
+        meta = pdf.open_metadata()
+        if field == 'subject':
+            assert 'dc:description' not in meta
+            assert meta.get('dc:subject') == {'x', 'y'}
+            assert meta.get('pdf:Keywords') == 'x, y'
+        else:
+            assert meta.get('dc:description') == 'A subject'
+            assert 'dc:subject' not in meta
+            assert 'pdf:Keywords' not in meta
 
 
 def test_high_unicode(jpeg_scan, no_outpdf):

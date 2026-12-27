@@ -34,69 +34,79 @@ parallel --tag -j 2 ocrmypdf '{}' 'output/{}' ::: *.pdf
 OCRmyPDF automatically repairs PDFs before parsing and gathering
 information from them.
 
-Directory trees
----------------
+### Writing your own batch script
 
-This will walk through a directory tree and run OCR on all files in
-place, and printing each filename in between runs:
+There is no single batch script that suits everyone, so OCRmyPDF does not
+provide one. Instead, we suggest asking an AI coding assistant to write a
+script for your needs, and giving it this page. Whether you or an assistant
+write the script, consider the following.
 
-:::{code} bash
-find . -name '*.pdf' -printf '%p\n' -exec ocrmypdf '{}' '{}' \;
-:::
+**Start from the watcher.** The {ref}`folder watcher <watcher>` that comes with
+OCRmyPDF already covers many applications, and may be all you need. Even if you
+do not need a watched folder, consider basing your script on
+[its source code](https://github.com/ocrmypdf/OCRmyPDF/blob/main/src/ocrmypdf/watcher.py).
+It already handles output layout, file name conflicts, archiving or deleting
+originals, incomplete files, and errors in individual files.
 
-This only runs one `ocrmypdf` process at a time. This variation uses
-`find` to create a directory list and `parallel` to parallelize runs of
-`ocrmypdf`, again updating files in place.
+**Decide these for your files:**
 
-:::{code} bash
-find . -name '*.pdf' | parallel --tag -j 2 ocrmypdf '{}' '{}'
-:::
+-   **Settings.** Which languages are present? Do pages need `--rotate-pages`,
+    `--deskew` or `--clean`? How much does file size matter (`--optimize`)?
+    Try the settings on a few typical files before processing them all.
+-   **CPU limits.** Each `ocrmypdf` process uses all CPU cores by default. If you
+    run several at once, set `--jobs` so that the number of processes times
+    `--jobs` is about the number of cores. Many small files benefit from
+    several processes; a few long files benefit from a higher `--jobs`.
+-   **Memory and disk limits.** Peak memory depends on the number of pixels in
+    the largest page and the number of pages processed at once, not on the
+    size of the file. See [Performance](performance.md) for estimates.
+    Temporary files can be much larger than the input; see
+    {ref}`tmpdir <tmpdir>`.
+-   **Largest expected file.** What are the largest file and page count? Decide
+    on a time limit for each file, and what to do with files that exceed it.
+    `--tesseract-timeout` limits OCR time per page.
+-   **Large images.** Are there large images, such as maps, drawings or
+    photos? If they can be downsampled for OCR, use `--max-ocr-image-mpixels`,
+    which does not change the visible page. If they do not need OCR, use
+    `--skip-big` to exempt those pages.
+-   **PDF/A.** Do you need PDF/A, for example for archiving? If not,
+    `--output-type pdf` is faster and changes the file less. If you do, use
+    `--output-type pdfa`, since the default, `auto`, may produce an
+    ordinary PDF when it cannot produce PDF/A.
+-   **Encryption.** OCRmyPDF does not accept encrypted files. Skip and
+    report them, or decrypt them first if you have the password and are
+    permitted to.
+-   **Prior OCR and existing text.** By default, OCRmyPDF stops with an error
+    if a page already has text. Choose `--skip-text` to leave such pages alone,
+    `--redo-ocr` to replace existing OCR, or `--force-ocr` to rasterize every
+    page, which loses vector content and usually makes files larger.
+-   **Digital signatures.** Adding OCR invalidates a digital signature, so
+    OCRmyPDF refuses signed files by default. Usually these should be skipped
+    or copied unchanged. Use `--invalidate-digital-signatures` only if
+    losing the signatures is acceptable.
 
-In a Windows batch file, use
+**General guidance:**
 
-:::{code} bat
-for /r %%f in (*.pdf) do ocrmypdf %%f %%f
-:::
-
-With a Docker container, you will need to stream through standard input
-and output:
-
-:::{code} bash
-find . -name '*.pdf' -print0 | xargs -0 | while read pdf; do
-    pdfout=$(mktemp)
-    docker run --rm -i jbarlow83/ocrmypdf - - <$pdf >$pdfout && cp $pdfout $pdf
-done
-:::
-
-### Sample script
-
-This user contributed script also provides an example of batch
-processing.
-
-:::{literalinclude} ../examples/batch.py
----
-caption: examples/batch.py
----
-:::
-
-### Synology DiskStations
-
-Synology DiskStations (Network Attached Storage devices) can run the
-Docker image of OCRmyPDF if the Synology [Docker
-package](https://www.synology.com/en-global/dsm/packages/Docker) is
-installed. Attached is a script to address particular quirks of using
-OCRmyPDF on one of these devices.
-
-At the time this script was written, it only worked for x86-based
-Synology products. It is not known if it will work on ARM-based Synology
-products. Further adjustments might be needed to deal with the
-Synology\'s relatively limited CPU and RAM.
-
-:::{literalinclude} ../examples/synology.py
----
-caption: examples/synology.py - Sample script for Synology DiskStations
----
-:::
+-   Keep the output file tree disjoint from the input: neither should be inside
+    the other. Otherwise, the script may process its own output. Do not modify
+    files in place unless you have a backup.
+-   Do not delete or move an original until OCRmyPDF succeeds and the output
+    file exists.
+-   Check the result of every file. On the command line, use the
+    {ref}`exit code <return-codes>` to tell apart files that
+    already have text, are encrypted, or failed. In Python, {func}`ocrmypdf.ocr`
+    raises an exception for most of these. One bad file should not stop the
+    batch.
+-   Log the outcome of each file, and list the failures at the end.
+-   Make the script safe to stop and restart, by skipping files that already
+    have output.
+-   Decide what happens when two inputs would have the same output name.
+-   Pass file names as separate arguments rather than building a shell
+    command, because names may contain spaces, quotes or other special
+    characters.
+-   If the files come from people you do not trust, see {ref}`untrusted-pdfs`.
+-   Test on a copy of a small sample, including some unusual files, and look
+    at the output before starting a large batch.
 
 ### Huge batch jobs
 
@@ -106,6 +116,8 @@ and all inquiries are appreciated.
 
 Hot (watched) folders
 ---------------------
+
+(watcher)=
 
 ### Watched folders with the OCRmyPDF watcher
 
@@ -171,12 +183,26 @@ header-rows: 1
 * - OCR\_DESKEW
   - Apply deskew to crooked input PDFs
 * - OCR\_JSON\_SETTINGS
-  - A JSON string specifying any other arguments for `ocrmypdf.ocr`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`.
+  - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`. Set languages with `languages`, which takes a list: `{"languages": ["deu", "eng"]}`.
 * - OCR\_POLL\_NEW\_FILE\_SECONDS
   - Polling interval
+* - OCR\_USE\_POLLING
+  - Set to 1 to poll for new files instead of using filesystem events
 * - OCR\_LOGLEVEL
   - Level of log messages (DEBUG, INFO, WARNING, ERROR, CRITICAL)
 :::
+
+#### Files already in the input directory
+
+The watcher only processes files that are added while it is running. It ignores
+files that were in the input directory when it started, and does not retry a
+file that failed. To process a backlog, start the watcher with an empty input
+directory and `OCR_USE_POLLING=1`, then move or copy the files in.
+
+Polling matters if you add whole folders. Without it, the watcher may miss
+files inside a folder that is moved or copied into the input directory.
+
+#### File names and network shares
 
 One could configure a networked scanner or scanning computer to drop
 files in the watched folder.
@@ -292,8 +318,8 @@ it to a OCRed PDF in `/output/`, and move the processed original to
   - This will force `STDOUT` to be unbuffered and allow you to see messages in docker logs
 * - `--env OCR_LOGLEVEL='DEBUG'`
   - Level of log messages
-* - `--env OCR_JSON_SETTINGS={"language":"deu+eng", "rotate_pages": true}`
-  - A JSON string specifying any other arguments for `ocrmypdf.ocr`
+* - `--env OCR_JSON_SETTINGS='{"languages": ["deu", "eng"], "rotate_pages": true}'`
+  - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`
 :::
 
 This service uses native operating system filesystem notifications to detect
@@ -324,14 +350,6 @@ caption: examples/docker-compose.example.yml
 -   On BSD, FreeBSD and older versions of macOS, you may need to
     increase the number of file descriptors to monitor more files, using
     `ulimit -n 1024` to watch a folder of up to 1024 files.
-
-### Alternatives
-
--   On Linux, [systemd user
-    services](https://wiki.archlinux.org/index.php/Systemd/User) can be
-    configured to automatically perform OCR on a collection of files.
--   [Watchman](https://facebook.github.io/watchman/) is a more powerful
-    alternative to `watchmedo`.
 
 macOS Automator
 ---------------

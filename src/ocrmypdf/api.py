@@ -768,7 +768,7 @@ def ocr(  # noqa: D417
     # Detect calling convention: OcrOptions object vs individual parameters
     if isinstance(input_file_or_options, OcrOptions):
         # New-style API: OcrOptions passed directly
-        options = input_file_or_options
+        options = input_file_or_options.model_copy()
 
         # Check for conflicting parameters
         # (all should be None except plugins/plugin_manager)

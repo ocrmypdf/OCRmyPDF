@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 elajeff
 # SPDX-License-Identifier: MPL-2.0
 """Extract information about the content of a PDF."""
 
@@ -17,20 +18,21 @@ from pathlib import Path
 from typing import NamedTuple
 
 from pdfminer.layout import LTPage, LTTextBox
-from pikepdf import Name, NamePath, Page, Pdf
+from pikepdf import Dictionary, Name, NamePath, Page, Pdf
 
 from ocrmypdf._concurrent import Executor, SerialExecutor
 from ocrmypdf._pageboxes import coerce_box
 from ocrmypdf.exceptions import EncryptedPdfError
 from ocrmypdf.helpers import Resolution
 from ocrmypdf.pdfinfo._contentstream import (
+    _INVISIBLE_TEXT_RENDER_MODES,
     TextboxInfo,
     TextMarker,
     VectorMarker,
     VisibleTextMarker,
 )
 from ocrmypdf.pdfinfo._image import ImageInfo, _process_content_streams
-from ocrmypdf.pdfinfo._types import FloatRect
+from ocrmypdf.pdfinfo._types import FloatRect, Ink
 from ocrmypdf.pdfinfo._worker import _pdf_pageinfo_concurrent
 from ocrmypdf.pdfinfo.layout import (
     LTStateAwareChar,
@@ -58,6 +60,15 @@ def has_acroform(pdf: Pdf) -> bool:
     )
 
 
+def _has_drawn_annotations(page: Page) -> bool:
+    """Return True if the page has annotations other than links and pop-ups."""
+    return any(
+        isinstance(annot, Dictionary)
+        and annot.get(Name.Subtype) not in (Name.Link, Name.Popup)
+        for annot in page.obj.get_list(Name.Annots, [])
+    )
+
+
 def simplify_textboxes(
     miner_page: LTPage, textbox_getter: Callable[[LTPage], Iterator[LTTextBox]]
 ) -> Iterator[TextboxInfo]:
@@ -70,7 +81,9 @@ def simplify_textboxes(
         first_char = first_line._objs[0]  # pylint: disable=protected-access
         if not isinstance(first_char, LTStateAwareChar):
             continue
-        visible = first_char.rendermode != 3
+        # Same modes _contentstream's analyzer treats as invisible; checking only
+        # mode 3 let 7 Tr (clip) layers mask textareas over scan ink in --redo-ocr.
+        visible = first_char.rendermode not in _INVISIBLE_TEXT_RENDER_MODES
         corrupt = first_char.get_text() == '\ufffd'
         yield TextboxInfo(box.bbox, visible, corrupt)
 
@@ -112,7 +125,8 @@ class PageInfo:
     """Information about type of contents on each page in a PDF."""
 
     _has_text: bool | None
-    _has_visible_text: bool | None
+    _visible_text_inks: set[Ink]
+    _has_drawn_annotations: bool
     _has_vector: bool | None
     _images: list[ImageInfo] = []
 
@@ -178,10 +192,11 @@ class PageInfo:
 
         userunit_shorthand = (userunit, 0, 0, userunit, 0, 0)
 
+        self._visible_text_inks = set()
+        self._has_drawn_annotations = check_this_page and _has_drawn_annotations(page)
         if check_this_page:
             self._has_vector = False
             self._has_text = False
-            self._has_visible_text = False
             self._images = []
             for info in _process_content_streams(
                 pdf=pdf, container=page.obj, shorthand=userunit_shorthand
@@ -191,7 +206,7 @@ class PageInfo:
                 elif isinstance(info, TextMarker):
                     self._has_text = True
                     if isinstance(info, VisibleTextMarker):
-                        self._has_visible_text = True
+                        self._visible_text_inks |= info.inks
                 elif isinstance(info, ImageInfo):
                     self._images.append(info)
                 else:
@@ -199,7 +214,6 @@ class PageInfo:
         else:
             self._has_vector = None  # i.e. "no information"
             self._has_text = None
-            self._has_visible_text = None
             self._images = []
 
         self._dpi = None
@@ -229,7 +243,20 @@ class PageInfo:
         such as an OCR text layer over a scanned image, is not visible.
         Such text still counts towards :attr:`has_text`.
         """
-        return bool(self._has_visible_text)
+        return bool(self._visible_text_inks)
+
+    @property
+    def visible_text_inks(self) -> set[Ink]:
+        """Return the inks that paint visible text, empty if none or unknown."""
+        return self._visible_text_inks
+
+    @property
+    def has_drawn_annotations(self) -> bool:
+        """Return True if page has stamps, highlights, form fields or similar.
+
+        Links and pop-ups do not count. False if not or unknown.
+        """
+        return self._has_drawn_annotations
 
     @property
     def has_corrupt_text(self) -> bool:
