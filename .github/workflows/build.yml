@@ -32,9 +32,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -65,6 +65,8 @@ jobs:
           - os: ubuntu-24.04
             python: "3.14"
             runslow: "runslow"
+          - os: ubuntu-26.04
+            python: "3.14"
           - python: "3.15"
             experimental: true
 
@@ -76,9 +78,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -214,9 +216,9 @@ jobs:
           exit 1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -281,9 +283,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -365,9 +367,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
