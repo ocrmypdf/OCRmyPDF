@@ -56,6 +56,21 @@
 - The OCR accuracy estimate no longer treats Japanese words with the
   prolonged sound mark, such as データ, as a mix of scripts. Thanks
   @Egbertjing.
+- Text from slightly crooked pages can again be copied or extracted in the
+  right order in Firefox and Poppler's `pdftotext`. Since v17.14.0, `pdftotext`
+  could split such lines in the middle of a word and print the second half
+  first. The text layer of these lines is now horizontal, so highlighted text
+  may sit slightly above or below the printed words at the ends of a line. For
+  long lines tilted by about 2 degrees or more, use `--deskew`. {issue}`1812`
+  Thanks @mwall for the report and @mahmoudsegni for the fix.
+- `--redo-ocr` now replaces an old OCR text layer that was hidden by using the
+  text as a clipping path (text rendering mode 7). Before, the old text was
+  kept. Text that clips something painted on the page, such as lettering filled
+  with an image, is still kept, and its words may appear twice when text is
+  extracted. Thanks @mahmoudsegni.
+- Fractional baseline positions in hOCR files are no longer cut to whole
+  pixels, so the text layer lines up slightly better with the page. Thanks
+  @67-luck.
 - Fixed typos in the documentation. Thanks @Gargaloop.
 - Corrected the documented example of setting languages in the watcher's
   `OCR_JSON_SETTINGS`: use `languages`, with a list. Thanks @z4forzubair for
