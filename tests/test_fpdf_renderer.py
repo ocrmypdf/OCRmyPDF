@@ -608,6 +608,82 @@ class TestWordSegmentation:
         assert "World" in words_found
         assert "Test" in words_found
 
+    @pytest.mark.parametrize(
+        ('tokens', 'spaces', 'expected'),
+        [
+            (['한국어', '지도', '지도'], [True, False, None], '한국어 지도지도'),
+            (['汉语', '地图', '地图'], [True, False, None], '汉语 地图地图'),
+            (['漢語', '地圖', '地圖'], [True, False, None], '漢語 地圖地圖'),
+            (['Map', '456', '!'], [None, False, None], 'Map 456!'),
+            (['東京', '地図', '帳'], [None, None, None], '東京地図帳'),
+        ],
+    )
+    def test_word_space_after(
+        self, any_font_manager, tmp_path, tokens, spaces, expected
+    ):
+        """Explicit word breaks survive even when the ink boxes touch (#1798)."""
+        import pypdfium2 as pdfium
+
+        words = [
+            OcrElement(
+                ocr_class=OcrClass.WORD,
+                text=text,
+                bbox=BoundingBox(50 + i * 40, 50, 90 + i * 40, 70),
+                space_after=space,
+            )
+            for i, (text, space) in enumerate(zip(tokens, spaces, strict=True))
+        ]
+        line = OcrElement(
+            OcrClass.LINE, bbox=BoundingBox(50, 50, 170, 70), children=words
+        )
+        page = OcrElement(
+            OcrClass.PAGE, bbox=BoundingBox(0, 0, 300, 200), children=[line]
+        )
+        path = tmp_path / 'word_breaks.pdf'
+        Fpdf2PdfRenderer(page=page, dpi=72, multi_font_manager=any_font_manager).render(
+            path
+        )
+
+        # PDFium also handles the custom CMaps used for subsetted Noto CJK.
+        with pdfium.PdfDocument(path) as doc:
+            text_page = doc[0].get_textpage()
+            assert text_page.get_text_bounded().strip() == expected
+
+    def test_explicit_space_keeps_word_width(self, any_font_manager, tmp_path):
+        """A space between CJK words must not stretch the first word into the gap."""
+        import pikepdf
+
+        def scales(gap):
+            words = [
+                OcrElement(
+                    OcrClass.WORD,
+                    bbox=BoundingBox(x, 50, x + 40, 70),
+                    text="地图",
+                    space_after=True,
+                )
+                for x in (50, 90 + gap)
+            ]
+            line = OcrElement(
+                OcrClass.LINE, bbox=BoundingBox(50, 50, 130 + gap, 70), children=words
+            )
+            page = OcrElement(
+                OcrClass.PAGE, bbox=BoundingBox(0, 0, 300, 200), children=[line]
+            )
+            path = tmp_path / f'gap-{gap}.pdf'
+            Fpdf2PdfRenderer(
+                page=page, dpi=72, multi_font_manager=any_font_manager
+            ).render(path)
+            with pikepdf.open(path) as pdf:
+                return [
+                    float(op.operands[0])
+                    for op in pikepdf.parse_content_stream(pdf.pages[0])
+                    if str(op.operator) == 'Tz'
+                ]
+
+        touching = scales(0)
+        assert touching
+        assert scales(8) == touching
+
     def test_cjk_no_spurious_spaces(self, multi_font_manager, tmp_path, pdftotext):
         """Test that CJK text does not get spurious spaces inserted.
 
