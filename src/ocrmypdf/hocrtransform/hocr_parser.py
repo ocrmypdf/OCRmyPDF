@@ -165,12 +165,14 @@ class HocrParser:
         # class. Normalize it once for the exact class matches in our XPaths.
         for elem in self._tree.iterfind('.//*[@class]'):
             value = elem.attrib['class']
-            if not self._class_separator.search(value):
+            if value != 'ocrx_line' and not self._class_separator.search(value):
                 continue
             classes = self._class_separator.split(value)
             ocr_classes = [c for c in classes if c.startswith(('ocr_', 'ocrx_'))]
             if len(ocr_classes) == 1:
-                elem.set('class', ocr_classes[0])
+                # Map engine-specific lines (hOCR 1.2 §3.5.2) to our line model.
+                cls = ocr_classes[0]
+                elem.set('class', OcrClass.LINE if cls == 'ocrx_line' else cls)
 
     def parse(self) -> OcrElement:
         """Parse the hOCR file and return an OcrElement tree.

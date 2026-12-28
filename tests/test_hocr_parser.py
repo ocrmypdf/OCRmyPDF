@@ -232,6 +232,8 @@ class TestHocrParserBasic:
             ('ocr_page', 'scanned ocr_page', ['Hello', 'World']),
             ('ocr_par', 'ocr_par highlighted', ['Hello', 'World']),
             ('ocr_line', 'first ocr_line selected', ['Hello', 'World']),
+            ('ocr_line', 'ocrx_line', ['Hello', 'World']),
+            ('ocr_line', 'selected ocrx_line', ['Hello', 'World']),
             ('ocrx_word', 'ocrx_word corrected', ['Hello', 'World']),
             ('ocrx_word', ' ocrx_word ', ['Hello', 'World']),
             ('ocrx_word', 'first&#9;ocrx_word', ['Hello', 'World']),
