@@ -206,6 +206,7 @@ class WordRenderData:
     shaped: bool
     width: float = 0.0  # word length along the baseline, in points
     space_width: float = 0.0  # natural width of a space in the first run's font
+    space_after: bool | None = None
 
 
 @dataclass
@@ -752,6 +753,7 @@ class Fpdf2PdfRenderer:
                     shaped=word_shaped,
                     width=word_width_pt,
                     space_width=space_width,
+                    space_after=word.space_after,
                 )
             )
 
@@ -902,11 +904,9 @@ class Fpdf2PdfRenderer:
         """Emit a single BT block for the entire line using raw PDF operators.
 
         Writes all words in a single BT..ET block with relative Td positioning
-        and per-word Tz. Each non-last word gets a trailing space appended, with
-        Tz calculated so the rendered width of "word " spans from the current
-        word's start to the next word's start. This works around a poppler bug
-        where Tz is not carried across BT/ET boundaries, which affects all
-        poppler-based viewers and tools (Evince, pdftotext, etc.).
+        and per-word Tz. Infer word breaks from script and position unless the
+        engine supplied them. Using one text object works around a Poppler
+        bug where Tz is not carried across BT/ET boundaries.
 
         Args:
             pdf: FPDF instance
@@ -973,18 +973,25 @@ class Fpdf2PdfRenderer:
                 both_cjk = self._is_cjk_only(word.text) and self._is_cjk_only(
                     next_word.text
                 )
-                # Add a space for text extraction unless both are CJK. Words
-                # of a right-to-left line advance leftwards, so any change of
-                # position marks a word break (issue #1782).
-                separated = advance != 0 and not both_cjk
+                # An engine can supply the break directly, including between
+                # repeated words. Otherwise keep the script and RTL heuristics.
+                separated = word.space_after
+                if separated is None:
+                    separated = advance != 0 and not both_cjk
                 space_on_left = advance < 0
-                # CJK words carry no separator, so stretch the word to
+                # For unseparated CJK words, stretch the word to
                 # meet the next one; otherwise extractors infer a space
                 # from the gap. Word boxes hug the ink, so punctuation
                 # leaves up to about an em of gap. Wider gaps are left
                 # alone, since they probably separate unrelated text.
                 gap = advance - word.width
-                if both_cjk and word.width > 0 and advance > 0 and gap <= 2 * font_size:
+                if (
+                    both_cjk
+                    and not separated
+                    and word.width > 0
+                    and advance > 0
+                    and gap <= 2 * font_size
+                ):
                     word_tz = word.word_tz * advance / word.width
             else:
                 # Line-final words also need a trailing space, or extractors

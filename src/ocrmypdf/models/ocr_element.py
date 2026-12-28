@@ -142,6 +142,9 @@ class OcrElement:
             (hOCR ``x_size``): x-height plus ascenders plus descenders
         x_descenders: Descender depth of the line in source pixels (hOCR
             ``x_descenders``), a positive distance below the baseline
+        space_after: For a word followed by another word on the same line,
+            emit a space (True), omit it (False), or let the PDF renderer
+            infer the separator (None). Does not change line endings.
     """
 
     ocr_class: str
@@ -182,6 +185,7 @@ class OcrElement:
     # Declared last so positional construction from earlier releases still works.
     x_size: float | None = None
     x_descenders: float | None = None
+    space_after: bool | None = None
 
     def iter_by_class(self, *ocr_classes: str) -> list[OcrElement]:
         """Iterate over all descendants matching the given class(es).
