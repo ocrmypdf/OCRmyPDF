@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -1837,3 +1838,24 @@ class TestToUnicodeMultiCharBugVersions:
         with patch.object(ghostscript, 'version', return_value=Version(gs_version)):
             vd.check_options(opts, pm)
         assert ("drops ToUnicode" in caplog.text) is warns
+
+
+@pytest.mark.parametrize('device', ['pngmono', 'pnggray', 'png16m'])
+def test_rasterize_filter_vector_removes_vectors(outdir, device):
+    src = outdir / 'vector.pdf'
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page(page_size=(72, 72))
+        pdf.pages[0].Contents = pdf.make_stream(b'0 g 18 18 36 36 re f')
+        pdf.save(src)
+
+    out = outdir / 'out.png'
+    for filter_vector, darkest in ((False, 0), (True, 255)):
+        rasterize_pdf(
+            src,
+            out,
+            raster_device=GhostscriptRasterDevice(device),
+            raster_dpi=Resolution(72.0, 72.0),
+            filter_vector=filter_vector,
+        )
+        with Image.open(out) as im:
+            assert im.convert('L').getextrema()[0] == darkest

@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 James R. Barlow
 # SPDX-FileCopyrightText: 2026 adityajai119
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 
 """Tests for the pypdfium2 rasterizer plugin."""
@@ -229,12 +230,12 @@ def _rasterize(options, input_file, output_file, **kwargs):
     kwargs.setdefault('raster_dpi', Resolution(72.0, 72.0))
     kwargs.setdefault('rotation', None)
     kwargs.setdefault('use_cropbox', False)
+    kwargs.setdefault('filter_vector', False)
     return rasterize_pdf_page(
         input_file=input_file,
         output_file=output_file,
         pageno=1,
         page_dpi=None,
-        filter_vector=False,
         stop_on_soft_error=True,
         options=options,
         **kwargs,
@@ -691,3 +692,39 @@ def test_process_image_mono_thresholds_without_dithering(raster_device):
     assert out.mode == '1'
     assert out.crop((0, 0, 8, 16)).getextrema() == (0, 0)
     assert out.crop((8, 0, 16, 16)).getextrema() == (255, 255)
+
+
+def test_remove_vectors_with_auto_rasterizer_defers_to_ghostscript(resources, outdir):
+    out = outdir / 'out.png'
+    options = _options('--rasterizer', 'auto', '--remove-vectors')
+    src = resources / 'trivial.pdf'
+    assert _rasterize(options, src, out, filter_vector=True) is None
+    # The visible page keeps its vectors, so pypdfium still draws it
+    assert _rasterize(options, src, out, filter_vector=False) == out
+
+
+def test_remove_vectors_without_ghostscript_warns(
+    monkeypatch, caplog, resources, outdir
+):
+    monkeypatch.setattr('ocrmypdf._exec.ghostscript.available', lambda: False)
+    out = outdir / 'out.png'
+    options = _options('--rasterizer', 'auto', '--remove-vectors')
+    check_options(options)
+    assert '--remove-vectors has no effect' in caplog.text
+    src = resources / 'trivial.pdf'
+    assert _rasterize(options, src, out, filter_vector=True) == out
+
+
+@pytest.mark.parametrize(
+    'args, warns',
+    [
+        (('--rasterizer', 'pypdfium', '--remove-vectors'), True),
+        (('--rasterizer', 'auto', '--remove-vectors'), False),
+        (('--rasterizer', 'ghostscript', '--remove-vectors'), False),
+        (('--rasterizer', 'pypdfium'), False),
+    ],
+)
+def test_remove_vectors_warning(monkeypatch, caplog, args, warns):
+    monkeypatch.setattr('ocrmypdf._exec.ghostscript.available', lambda: True)
+    check_options(_options(*args))
+    assert ('--remove-vectors has no effect' in caplog.text) == warns
