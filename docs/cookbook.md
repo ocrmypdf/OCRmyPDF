@@ -233,6 +233,13 @@ Deskew:
 ocrmypdf --deskew input.pdf output.pdf
 ```
 
+Use `--deskew` if text copied or extracted from the output comes out in
+fragments or in the wrong order. When long lines of text are tilted by about 2
+degrees or more, some programs, including Firefox and Poppler's `pdftotext`,
+split each line into pieces, even if OCR recognized the words correctly. Other
+programs, such as Chromium, read the same file correctly. Straightening the
+page before OCR avoids the problem.
+
 Image processing commands can be combined. The order in which options
 are given does not matter. OCRmyPDF always applies the steps of the
 image processing pipeline in the same order (rotate, remove background,
