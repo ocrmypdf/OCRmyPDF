@@ -38,6 +38,7 @@ from ocrmypdf._jobcontext import PageContext, PdfContext
 from ocrmypdf._metadata import metadata_fixup, repair_docinfo_nuls
 from ocrmypdf._options import OcrOptions, PathOrIO, ProcessingMode, TaggedPdfMode
 from ocrmypdf._pageboxes import log_box_repairs, repair_page_boxes
+from ocrmypdf._sidecar import PageOutcome, PageStatus
 from ocrmypdf._stdoutprotect import get_protected_stdout_fd
 from ocrmypdf.exceptions import (
     ColorConversionNeededError,
@@ -518,19 +519,24 @@ def is_vector_only_page(page_context: PageContext) -> bool:
 
 def is_ocr_required(page_context: PageContext) -> bool:
     """Check if the page needs to be OCR'd."""
+    return why_skip_ocr(page_context) is None
+
+
+def why_skip_ocr(page_context: PageContext) -> PageOutcome | None:
+    """Return why the page should not be OCR'd, or None if it needs OCR."""
     pageinfo = page_context.pageinfo
     options = page_context.options
 
     if options.mode == ProcessingMode.strip_text:
         # Strip mode removes the OCR text layer in place; it never rasterizes
         # or runs OCR. The stripping happens in OcrGrafter.graft_page.
-        return False
+        return PageOutcome(PageStatus.skipped, 'only removing the OCR text layer')
 
-    ocr_required = True
+    skip: PageOutcome | None = None
 
     if options.pages and pageinfo.pageno not in options.pages:
         log.debug(f"skipped {pageinfo.pageno} as requested by --pages {options.pages}")
-        ocr_required = False
+        skip = PageOutcome(PageStatus.skipped, 'not in the range given by --pages')
     elif pageinfo.has_text:
         if options.mode == ProcessingMode.default:
             raise PriorOcrFoundError(
@@ -539,7 +545,6 @@ def is_ocr_required(page_context: PageContext) -> bool:
             )
         elif options.is_force_mode:
             log.info("page already has text! - rasterizing text and running OCR anyway")
-            ocr_required = True
         elif options.mode == ProcessingMode.redo:
             if pageinfo.has_corrupt_text:
                 log.warning(
@@ -548,10 +553,9 @@ def is_ocr_required(page_context: PageContext) -> bool:
                 )
             else:
                 log.info("redoing OCR")
-            ocr_required = True
         elif options.mode == ProcessingMode.skip:
             log.info("skipping all processing on this page")
-            ocr_required = False
+            skip = PageOutcome(PageStatus.has_text, 'page already has text')
     elif not pageinfo.images and options.is_force_mode:
         # A page with no images and no text may still have vector art that the
         # user wants to OCR. Forcing OCR rasterizes the whole page, so take
@@ -591,18 +595,18 @@ def is_ocr_required(page_context: PageContext) -> bool:
             "page is blank (no images, text or vector graphics) - "
             "skipping all processing on this page"
         )
-        ocr_required = False
+        skip = PageOutcome(PageStatus.skipped, 'page is blank')
 
-    if ocr_required and options.skip_big and pageinfo.images:
+    if skip is None and options.skip_big and pageinfo.images:
         pixel_count = pageinfo.width_pixels * pageinfo.height_pixels
         if pixel_count > (options.skip_big * 1_000_000):
-            ocr_required = False
-            log.warning(
-                "page too big, skipping OCR "
-                f"({(pixel_count / 1_000_000):.1f} MPixels > "
-                f"{options.skip_big:.1f} MPixels --skip-big)"
+            size = (
+                f"{(pixel_count / 1_000_000):.1f} MPixels > "
+                f"{options.skip_big:.1f} MPixels --skip-big"
             )
-    return ocr_required
+            skip = PageOutcome(PageStatus.too_big, size)
+            log.warning(f"page too big, skipping OCR ({size})")
+    return skip
 
 
 def rasterize_preview(input_file: Path, page_context: PageContext) -> Path:

@@ -5,6 +5,7 @@ complete -c ocrmypdf -x -n __fish_is_first_arg -l version
 complete -c ocrmypdf -x -n __fish_is_first_arg -s h -s "?" -l help
 
 complete -c ocrmypdf -r -l sidecar -d "write OCR to text file"
+complete -c ocrmypdf -x -l sidecar-format -a "text json" -d "write the sidecar as text or JSON"
 complete -c ocrmypdf -x -s q -l quiet
 
 complete -c ocrmypdf -s r -l rotate-pages -d "rotate pages to correct orientation"

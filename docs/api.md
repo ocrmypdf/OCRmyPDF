@@ -99,6 +99,9 @@ Use the string `'none'`, not `None`, which means that the option is not set.
 As with the command line, the sidecar contains newly recognized OCR text, not
 text that was already present in the input PDF.
 
+Add `sidecar_format='json'` to get one entry per page, with the text kept apart
+from the page's status. See [](#json-sidecar) for the fields.
+
 (api-parent-process)=
 
 ### Parent process requirements

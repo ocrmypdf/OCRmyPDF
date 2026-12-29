@@ -109,11 +109,63 @@ still contain skip markers.
 For example, with `--pages 1` on a three-page scan, the text of page 1
 is followed by a form feed (`\f`) and `[OCR skipped on page(s) 2-3]`.
 Consecutive skipped pages can share one marker, so splitting the file
-on form feeds does not always give one entry per page.
+on form feeds does not always give one entry per page. If a program will
+read the file, use the [JSON sidecar](#json-sidecar) instead.
 
 To extract all text from a PDF, whether generated from OCR or otherwise,
 use a program like Poppler\'s `pdftotext` or `pdfgrep`.
 :::
+
+(json-sidecar)=
+
+### Save the text of each page as JSON
+
+:::{versionadded} 17.17.0
+:::
+
+Use `--sidecar-format json` when a program needs to know which text belongs
+to which page, or why a page has no text:
+
+```bash
+ocrmypdf --skip-text --sidecar output.json --sidecar-format json input.pdf output.pdf
+```
+
+`pages` has one entry for every page of the input file, in order:
+
+```json
+{
+  "schema_version": 1,
+  "ocrmypdf_version": "17.17.0",
+  "ocr_engine": {"name": "Tesseract OCR", "version": "5.5.1"},
+  "languages": ["eng"],
+  "page_count": 2,
+  "parameters": {
+    "pages": null,
+    "mode": "skip",
+    "skip_big": null,
+    "tesseract_timeout": 180.0
+  },
+  "pages": [
+    {"page": 1, "status": "ocr", "reason": null, "text": "Hello world\n"},
+    {"page": 2, "status": "has_text", "reason": "page already has text", "text": null}
+  ]
+}
+```
+
+| `status` | Meaning |
+|----------|---------|
+| `ocr` | OCR ran. `text` is what it found. It is empty if nothing was found, as on most blank pages. |
+| `skipped` | OCR was not tried: the page was not in `--pages`, OCR was turned off, or the page was blank and an option like `--deskew` was used. |
+| `has_text` | The page already had text and `--skip-text` was used. |
+| `too_big` | The page was larger than `--skip-big`, or too large for Tesseract. |
+| `timeout` | OCR took longer than `--tesseract-timeout`. |
+
+`text` is `null` unless the status is `ocr`. `reason` is a short explanation
+for people, and its wording can change. `parameters.pages` lists the pages
+chosen with `--pages`, or is `null` when all pages were wanted.
+
+New fields and new `status` values can be added at any time. `schema_version`
+goes up when a change could break programs that read the file.
 
 ### Produce OCR text without a PDF
 

@@ -30,6 +30,7 @@ CONTAINERS = [
     ('ocrmypdf._pipelines._common', 'HOCRResult'),
     ('ocrmypdf._pipelines._common', 'IntermediateImages'),
     ('ocrmypdf._pipelines._common', 'PageImages'),
+    ('ocrmypdf._sidecar', 'PageOutcome'),
     ('ocrmypdf._validation', 'InputFile'),
     ('ocrmypdf.builtin_plugins.ghostscript', '_JpegSignature'),
     ('ocrmypdf.builtin_plugins.ghostscript', '_JpegStream'),

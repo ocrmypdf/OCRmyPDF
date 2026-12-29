@@ -44,6 +44,8 @@ PdfRenderer = Literal['auto', 'sandwich', 'fpdf2', 'hocr', 'hocrdebug']
 
 Rasterizer = Literal['auto', 'ghostscript', 'pypdfium']
 
+SidecarFormat = Literal['text', 'json']
+
 PdfaBackend = Literal['auto', 'ghostscript', 'internal']
 
 
@@ -190,6 +192,7 @@ class OcrOptions(BaseModel):
     input_file: PathOrIO
     output_file: PathOrIO
     sidecar: PathOrIO | None = None
+    sidecar_format: SidecarFormat = 'text'
     output_folder: Path | None = None
     work_folder: Path | None = None
 
