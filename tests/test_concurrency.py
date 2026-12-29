@@ -109,6 +109,24 @@ def test_progress_bar_releases_console_on_exception():
         assert pbar.progress.disable is False
 
 
+def test_progress_bar_releases_console_on_interrupted_start(monkeypatch):
+    """An interrupt during entry skips __exit__ but must free the console."""
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    pbar_class = get_progressbar_class()
+    kwargs = dict(total=1, unit='page', disable=False)
+    bar = pbar_class(desc='interrupted', **kwargs)
+    monkeypatch.setattr(bar.progress, 'start', interrupt)
+
+    with pytest.raises(KeyboardInterrupt), bar:
+        pytest.fail('The interrupted progress bar should not enter')
+
+    with pbar_class(desc='next', **kwargs) as next_bar:
+        assert next_bar.progress.disable is False
+
+
 def test_two_api_jobs_overlap_in_pipeline(monkeypatch, resources, tmp_path):
     """Two OCR jobs in one process must be able to be in the pipeline at once.
 
