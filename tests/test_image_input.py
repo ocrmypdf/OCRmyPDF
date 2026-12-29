@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 import img2pdf
 import pikepdf
+import pypdfium2
 import pytest
-from PIL import Image, ImageCms, TiffImagePlugin
+from PIL import Image, ImageChops, ImageCms, ImageDraw, TiffImagePlugin
 
 import ocrmypdf
 
@@ -180,6 +181,39 @@ def test_cmyk_second_page_without_icc(resources, outdir, outpdf, cmyk_profile):
         for page in pdf.pages:
             (image,) = page.get_images().values()
             assert image.ColorSpace[1].read_bytes() == cmyk_profile
+
+
+@pytest.mark.parametrize('suffix', ['.png', '.gif'])
+@pytest.mark.parametrize('colors', [2, 3, 16, 17, 200])
+def test_palette_with_transparency(outdir, outpdf, suffix, colors):
+    # Bars of different colors on a transparent background, drawn at 1 px = 1 pt
+    im = Image.new('P', (400, 200), 0)
+    im.putpalette([255, 255, 255] + [n % 128 for n in range(3 * (colors - 1))])
+    draw = ImageDraw.Draw(im)
+    for n in range(1, colors):
+        draw.rectangle((2 * n - 2, 50, 2 * n - 1, 150), fill=n)
+    input_image = (outdir / 'palette').with_suffix(suffix)
+    im.save(input_image, dpi=(72, 72), transparency=0)
+    with Image.open(input_image) as saved:
+        assert saved.mode == 'P'
+        assert saved.info['transparency'] == 0
+
+    check_ocrmypdf(
+        input_image,
+        outpdf,
+        '--image-dpi',
+        '72',
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+
+    with pypdfium2.PdfDocument(outpdf) as pdf:
+        page = pdf[0].render().to_pil().convert('RGB')
+    assert page.size == im.size
+    difference = ImageChops.difference(page, im.convert('RGB'))
+    assert max(high for _low, high in difference.getextrema()) <= 2
 
 
 def test_img2pdf_fails(resources, no_outpdf):
