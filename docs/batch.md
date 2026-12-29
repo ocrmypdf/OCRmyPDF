@@ -185,7 +185,10 @@ header-rows: 1
 * - OCR\_JSON\_SETTINGS
   - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`. Set languages with `languages`, which takes a list: `{"languages": ["deu", "eng"]}`.
 * - OCR\_POLL\_NEW\_FILE\_SECONDS
-  - Polling interval
+  - Seconds to wait before checking an incomplete file again (default 1)
+* - OCR\_RETRIES\_LOADING\_FILE
+  - How many times to check an incomplete file again after it last changed
+    (default 5)
 * - OCR\_USE\_POLLING
   - Set to 1 to poll for new files instead of using filesystem events
 * - OCR\_LOGLEVEL
@@ -201,6 +204,11 @@ directory and `OCR_USE_POLLING=1`, then move or copy the files in.
 
 Polling matters if you add whole folders. Without it, the watcher may miss
 files inside a folder that is moved or copied into the input directory.
+
+The watcher waits for a file that is written slowly, and other files wait
+meanwhile. If the file stops changing for 5 seconds before it is complete, the
+watcher processes what can be read and keeps the original. If your scanner pauses
+for longer than that, increase `OCR_POLL_NEW_FILE_SECONDS`.
 
 #### File names and network shares
 

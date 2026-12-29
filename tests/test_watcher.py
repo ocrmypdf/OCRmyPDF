@@ -359,6 +359,73 @@ def test_failed_ocr_is_reported(
     assert 'OCR is done' not in caplog.text
 
 
+@pytest.fixture
+def pdf_bytes(resources, tmp_path):
+    """Return a PDF that pikepdf can repair and open if its end is missing."""
+    path = tmp_path / 'complete.pdf'
+    with pikepdf.open(resources / 'multipage.pdf') as pdf:
+        pdf.save(path, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+    return path.read_bytes()
+
+
+def test_waits_for_slowly_written_file(
+    watcher_module, tmp_path, pdf_bytes, monkeypatch
+):
+    file = tmp_path / 'slow.pdf'
+    size = step = len(pdf_bytes) // 5 + 1
+    file.write_bytes(pdf_bytes[:size])
+    pauses = 0
+
+    def sleep(_seconds):
+        nonlocal pauses, size
+        pauses += 1
+        if pauses % 2 == 0:
+            size += step
+            file.write_bytes(pdf_bytes[:size])
+
+    monkeypatch.setattr(watcher_module.time, 'sleep', sleep)
+    assert watcher_module.wait_for_file_ready(file, 1, 2)
+    assert file.read_bytes() == pdf_bytes
+    assert pauses > 2  # more than the retries, which start again when it grows
+
+
+@pytest.mark.parametrize('on_success', ['delete', 'archive'])
+@pytest.mark.parametrize('damage', [None, 'wrong offset', 'cut off'])
+def test_cut_off_original_is_kept(
+    watcher_module, data_dirs, pdf_bytes, monkeypatch, on_success, damage
+):
+    input_dir, output_dir, archive_dir, _work_dir = data_dirs
+    if damage == 'wrong offset':
+        pdf_bytes = pdf_bytes.replace(b'startxref\n', b'startxref\n9')
+    elif damage == 'cut off':
+        pdf_bytes = pdf_bytes[: len(pdf_bytes) // 2]
+    input_file = input_dir / 'scan.pdf'
+    input_file.write_bytes(pdf_bytes)
+    ocr_calls = []
+    monkeypatch.setattr(
+        watcher_module.ocrmypdf,
+        'ocr',
+        lambda options: ocr_calls.append(options) or ExitCode.ok,
+    )
+
+    watcher_module.execute_ocrmypdf(
+        file_path=input_file,
+        input_dir=input_dir,
+        archive_dir=archive_dir,
+        output_dir=output_dir,
+        ocrmypdf_kwargs={},
+        on_success_delete=on_success == 'delete',
+        on_success_archive=on_success == 'archive',
+        poll_new_file_seconds=0,
+        retries_loading_file=1,
+        output_structure=watcher_module.OutputStructure.FLAT,
+        on_conflict=watcher_module.ConflictPolicy.SUFFIX,
+    )
+
+    assert ocr_calls
+    assert input_file.exists() == (damage == 'cut off')
+
+
 @pytest.mark.parametrize('year_month', [True, False])
 def test_watcher(data_dirs, watcher_log, resources, year_month):
     input_dir, output_dir, processed_dir, work_dir = data_dirs

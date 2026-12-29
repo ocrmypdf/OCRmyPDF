@@ -159,6 +159,14 @@ def apply_conflict_policy(path: Path, policy: ConflictPolicy) -> Path | None:
         counter += 1
 
 
+def is_cut_off(file_path: Path) -> bool:
+    """Return True if the startxref entry that ends every PDF is missing."""
+    with file_path.open('rb') as f:
+        # qpdf also looks for it in the last 1054 bytes
+        f.seek(max(0, file_path.stat().st_size - 1054))
+        return b'startxref' not in f.read()
+
+
 def wait_for_file_ready(
     file_path: Path, poll_new_file_seconds: int, retries_loading_file: int
 ):
@@ -167,11 +175,21 @@ def wait_for_file_ready(
     # disk before attempting to read. Docker sometimes will publish the
     # watchdog event before the file is actually fully on disk, causing
     # pikepdf to fail.
+    # pikepdf can repair and open a file that is still being written, so only
+    # allow repair on the last try, when the file has stopped changing.
 
     tries = retries_loading_file + 1
+    last_seen = None
     while tries:
         try:
-            with pikepdf.Pdf.open(file_path, conversion_mode='explicit') as pdf:
+            stat = file_path.stat()
+            seen = (stat.st_size, stat.st_mtime_ns)
+            if seen != last_seen:
+                last_seen = seen
+                tries = retries_loading_file + 1
+            with pikepdf.Pdf.open(
+                file_path, conversion_mode='explicit', attempt_recovery=tries == 1
+            ) as pdf:
                 log.debug(f"{file_path} ready with {pdf.pages} pages")
                 return True
         except pikepdf.PasswordError as e:
@@ -232,6 +250,12 @@ def execute_ocrmypdf(
     if not wait_for_file_ready(file_path, poll_new_file_seconds, retries_loading_file):
         log.info(f"Gave up waiting for {file_path} to become ready")
         return
+    if is_cut_off(file_path):
+        log.warning(
+            f"{file_path} is cut off, so the output may lack pages. "
+            "The original will be kept"
+        )
+        on_success_delete = on_success_archive = False
 
     if not is_safe_write_target(output_path, output_dir):
         log.error(
