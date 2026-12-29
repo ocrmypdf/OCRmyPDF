@@ -769,6 +769,9 @@ def ocr(  # noqa: D417
     if isinstance(input_file_or_options, OcrOptions):
         # New-style API: OcrOptions passed directly
         options = input_file_or_options.model_copy()
+        # The copy is shallow. This run records its own state in extra_attrs, such
+        # as the plugin options built from the fields, so it needs its own dict.
+        options.extra_attrs = options.extra_attrs.copy()
 
         # Check for conflicting parameters
         # (all should be None except plugins/plugin_manager)
