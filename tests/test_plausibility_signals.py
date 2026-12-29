@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from ocrmypdf._plausibility._ngram import NgramModel
+from ocrmypdf._plausibility._ngram import Lexicon, NgramModel
 from ocrmypdf._plausibility._signals import (
     Token,
     confidence,
@@ -233,6 +233,19 @@ class TestNgram:
         model.save(path)
         loaded = NgramModel.load(path)
         assert loaded.llr('thinking') == pytest.approx(model.llr('thinking'))
+
+
+class TestLexicon:
+    @pytest.mark.parametrize(
+        ('listed', 'read'),
+        [
+            ("l'été", 'l’été'),
+            ('aujourd’hui', "aujourd'hui"),
+            ("don't", 'Don’t'),
+        ],
+    )
+    def test_either_apostrophe_matches(self, listed, read):
+        assert read in Lexicon([listed])
 
 
 class TestLanguageCache:

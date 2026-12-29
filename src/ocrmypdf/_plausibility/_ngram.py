@@ -48,12 +48,14 @@ _EOS = '\x03'
 _LAMBDAS = (0.6, 0.3, 0.1)  # trigram, bigram, unigram interpolation
 _MIN_COVERAGE = 0.6  # share of letters the model must know to judge a word
 _LETTER_RUN = re.compile(r'[^\W\d_]+')
+# Word lists and text write the apostrophe either way: l'été, l’été
+_APOSTROPHE = str.maketrans('’', "'")
 # Increase when the model or its cached files change form, to build them again
 _FORMAT = 1
 
 
 def _normalize(word: str) -> str:
-    return unicodedata.normalize('NFC', word).casefold()
+    return unicodedata.normalize('NFC', word).casefold().translate(_APOSTROPHE)
 
 
 def letter_runs(word: str) -> list[str]:
