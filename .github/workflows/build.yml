@@ -165,6 +165,8 @@ jobs:
           env_vars: OS,PYTHON
 
   test_macos:
+    # Temporarily disabled due to macOS capacity issues on GitHub - check again in 2027-02
+    if: false
     name: Test macOS
     needs: lint
     runs-on: ${{ matrix.os }}
