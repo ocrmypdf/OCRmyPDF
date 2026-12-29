@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2024 James R. Barlow
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MPL-2.0
 
 """OCRmyPDF PDF annotation cleanup."""
@@ -47,6 +48,7 @@ def remove_broken_goto_annotations(pdf: Pdf) -> bool:
 
     # Create a set of all named destinations
     names = set(k for k in nametree.keys())
+    catalog_dests = pdf.Root.get(Name.Dests)
 
     for n, page in enumerate(pdf.pages):
         for annot in page.obj.get_list(Name.Annots, []):
@@ -65,16 +67,23 @@ def remove_broken_goto_annotations(pdf: Pdf) -> bool:
             # file, so this file's destinations say nothing about it.
             if annot.get(ACTION_TYPE) in (Name.GoToR, Name.GoToE):
                 continue
-            # We found an annotation that points to a named destination
-            named_destination = str(destination)
-            if named_destination not in names:
+            # Name objects resolve in the catalog /Dests dictionary, while
+            # strings resolve in /Names/Dests (ISO 32000-1, 12.3.2.4).
+            if isinstance(destination, Name):
+                found = (
+                    isinstance(catalog_dests, Dictionary)
+                    and destination in catalog_dests
+                )
+            else:
+                found = str(destination) in names
+            if not found:
                 # If there is no corresponding named destination, remove the
                 # annotation. Having no destination set is still valid and just
                 # makes the link non-functional.
                 log.warning(
                     f"Disabling a hyperlink annotation on page {n + 1} to a "
                     "non-existent named destination "
-                    f"{named_destination}."
+                    f"{destination}."
                 )
                 del annot[Name.A][Name.D]
                 modified = True
