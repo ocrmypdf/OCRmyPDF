@@ -453,6 +453,48 @@ class TestFpdf2RendererWithHocr:
 
         assert extract_text(str(output_path)).strip() == 'Hello World'
 
+    def test_render_lines_around_paragraph(self, multi_font_manager, tmp_path):
+        """A standalone header and footer must survive alongside a paragraph."""
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "mixed.hocr"
+        hocr_path.write_text(
+            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <div class="ocr_page" title="bbox 0 0 1000 500">
+              <div class="ocr_carea">
+                <span class="ocr_header" title="bbox 10 10 110 40">
+                  <span class="ocrx_word" title="bbox 10 10 110 40">Header</span>
+                </span>
+                <p class="ocr_par" lang="en" title="bbox 10 100 110 130">
+                  <span class="ocr_line" title="bbox 10 100 110 130">
+                    <span class="ocrx_word" title="bbox 10 100 110 130">Body</span>
+                  </span>
+                </p>
+              </div>
+              <span class="ocr_footer" title="bbox 10 200 110 230">
+                <span class="ocrx_word" title="bbox 10 200 110 230">Footer</span>
+              </span>
+            </div></body></html>""",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+        assert [child.ocr_class for child in page.children] == [
+            'ocr_header',
+            'ocr_par',
+            'ocr_footer',
+        ]
+        assert [line.language for line in page.lines] == [None, 'en', None]
+        assert [word.text for word in page.words] == ['Header', 'Body', 'Footer']
+
+        output_path = tmp_path / "mixed.pdf"
+        Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        ).render(output_path)
+        assert extract_text(str(output_path)).split() == ['Header', 'Body', 'Footer']
+
     def test_render_hocr_words_only_on_two_rows(self, multi_font_manager, tmp_path):
         """Words with no lines are grouped into one line per row.
 

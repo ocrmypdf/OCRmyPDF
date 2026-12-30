@@ -368,14 +368,10 @@ class Fpdf2PdfRenderer:
             )
         )
 
-        # Render all paragraphs
-        for para in self.page.paragraphs:
-            self._render_paragraph(pdf, para)
-
-        # If no paragraphs, render lines directly
-        if not self.page.paragraphs:
-            for line in self.page.lines:
-                self._render_line(pdf, line)
+        # The depth-first traversal includes both standalone and paragraph
+        # lines, in reading order, with inherited properties already resolved.
+        for line in self.page.lines:
+            self._render_line(pdf, line)
 
         # Words that belong to no line, as when the OCR engine reported words
         # only, are grouped into lines by row. This runs even after paragraphs
@@ -420,17 +416,6 @@ class Fpdf2PdfRenderer:
             self._registered_fonts[font_path_str] = family_name
 
         return self._registered_fonts[font_path_str]
-
-    def _render_paragraph(self, pdf: FPDF, para: OcrElement) -> None:
-        """Render a paragraph element.
-
-        Args:
-            pdf: FPDF instance
-            para: Paragraph OCR element
-        """
-        for line in para.children:
-            if line.ocr_class in OcrClass.LINE_TYPES:
-                self._render_line(pdf, line)
 
     def _render_line(self, pdf: FPDF, line: OcrElement) -> None:
         """Render a line element with baseline support.
