@@ -185,10 +185,12 @@ header-rows: 1
 * - OCR\_JSON\_SETTINGS
   - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`. Set languages with `languages`, which takes a list: `{"languages": ["deu", "eng"]}`.
 * - OCR\_POLL\_NEW\_FILE\_SECONDS
-  - Seconds to wait before checking an incomplete file again (default 1)
+  - Seconds between looks at new files, and the wait before a file that looks
+    incomplete is checked again (default 1). The wait doubles after each check.
+* - OCR\_SETTLE\_SECONDS
+  - Seconds that a new file must stay unchanged before it is opened (default 5)
 * - OCR\_RETRIES\_LOADING\_FILE
-  - How many times to check an incomplete file again after it last changed
-    (default 5)
+  - How many times to check a file that looks incomplete again (default 5)
 * - OCR\_USE\_POLLING
   - Set to 1 to poll for new files instead of using filesystem events
 * - OCR\_LOGLEVEL
@@ -205,10 +207,26 @@ directory and `OCR_USE_POLLING=1`, then move or copy the files in.
 Polling matters if you add whole folders. Without it, the watcher may miss
 files inside a folder that is moved or copied into the input directory.
 
-The watcher waits for a file that is written slowly, and other files wait
-meanwhile. If the file stops changing for 5 seconds before it is complete, the
-watcher processes what can be read and keeps the original. If your scanner pauses
-for longer than that, increase `OCR_POLL_NEW_FILE_SECONDS`.
+#### When a new file is processed
+
+A new file is not processed at once, because it may still be being written. The
+watcher logs each of these decisions:
+
+1. It waits until the size and modification time of the file have not changed
+   for `OCR_SETTLE_SECONDS`. It does not open the file before that. Other files
+   can be processed meanwhile.
+2. It then checks that the PDF is complete. If so, it is processed.
+3. If not, it is checked again after 1, 2, 4, 8 and 16 seconds, with the default
+   settings. Whenever the file changes, the watcher starts again at step 1.
+4. If the file is still incomplete, the watcher processes what can be read. If
+   the end of the file is missing, it keeps the original, even if
+   `OCR_ON_SUCCESS_DELETE` or `OCR_ON_SUCCESS_ARCHIVE` is set.
+
+A file that is empty or cannot be read at all is left alone until it changes.
+The original is also kept if it changes during OCR.
+
+If your scanner pauses for long periods while it writes a file, increase
+`OCR_SETTLE_SECONDS`.
 
 #### File names and network shares
 
