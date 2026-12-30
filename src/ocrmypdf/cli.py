@@ -176,6 +176,12 @@ Online documentation is located at:
         "sensible DPI, this option will be required.",
     )
     parser.add_argument(
+        '--output-dpi',
+        metavar='DPI',
+        type=numeric(int, 1),
+        help="Limit the resolution of images in the output PDF after OCR.",
+    )
+    parser.add_argument(
         '--output-type',
         choices=['auto', 'pdfa', 'pdf', 'pdfa-1', 'pdfa-2', 'pdfa-3', 'none'],
         default='auto',
