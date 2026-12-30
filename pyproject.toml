@@ -182,6 +182,7 @@ convention = "google"
 "tests/*.py" = ["D100", "D101", "D102", "D103", "D105", "E501"]
 "examples/*.py" = ["D103", "D101", "D102"]
 "scripts/*.py" = ["D103", "D101", "D102"]
+"misc/screencast/*.py" = ["D103", "D101", "D102"]
 "src/ocrmypdf/builtin_plugins/*.py" = ["D103", "D102", "D105"]
 
 [tool.ruff.format]
