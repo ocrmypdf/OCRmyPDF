@@ -60,7 +60,7 @@ from warnings import warn
 
 from pydantic import BaseModel
 
-from ocrmypdf._logging import PageNumberFilter
+from ocrmypdf._logging import PageNumberFilter, RichLoggingHandler
 from ocrmypdf._options import OcrOptions
 from ocrmypdf._pipelines.hocr_to_ocr_pdf import run_hocr_to_ocr_pdf_pipeline
 from ocrmypdf._pipelines.ocr import run_pipeline, run_pipeline_cli
@@ -302,6 +302,9 @@ def configure_logging(
 
     if not console:
         console = logging.StreamHandler(stream=sys.stderr)
+
+    if isinstance(console, RichLoggingHandler):
+        console.show_path = verbosity >= 1
 
     if verbosity < 0:
         console.setLevel(logging.ERROR)
