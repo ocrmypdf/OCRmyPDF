@@ -79,6 +79,19 @@ def test_same_path_spelled_differently(tmp_path):
     assert a.same_target(b)
 
 
+def test_hard_linked_paths_are_the_same_target(tmp_path):
+    # A sidecar hard-linked to the input would overwrite it, so the
+    # different names must still be recognised as the same file.
+    original = tmp_path / 'in.pdf'
+    original.write_bytes(b'%PDF')
+    link = tmp_path / 'sidecar.txt'
+    try:
+        os.link(original, link)
+    except OSError:
+        pytest.skip('hard links not supported here')
+    assert IOTarget.destination(link).same_target(IOTarget.source(original))
+
+
 def test_different_paths(tmp_path):
     a = IOTarget.destination(tmp_path / 'a.txt')
     b = IOTarget.destination(tmp_path / 'b.txt')

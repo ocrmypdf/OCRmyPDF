@@ -109,7 +109,14 @@ class IOTarget:
             return False
         if self.kind is IOKind.PATH:
             assert self.path is not None and other.path is not None
-            return _canonical(self.path) == _canonical(other.path)
+            if _canonical(self.path) == _canonical(other.path):
+                return True
+            # Different names can still be the same file (hard links), which
+            # canonicalising the paths cannot see.
+            try:
+                return os.path.samefile(self.path, other.path)
+            except OSError:
+                return False
         if self.kind is IOKind.STREAM:
             return self.stream is other.stream
         return True
