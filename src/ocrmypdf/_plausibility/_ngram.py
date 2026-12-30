@@ -294,7 +294,7 @@ def _run(args: list) -> subprocess.CompletedProcess:
     """Run a Tesseract program, found as OCRmyPDF finds it, as on Windows."""
     from ocrmypdf.subprocess import run
 
-    return run(args, capture_output=True, text=True, check=True)
+    return run(args, capture_output=True, check=True)
 
 
 def _find_program(name: str) -> str | None:
@@ -316,7 +316,9 @@ def word_list_tools_available() -> bool:
 
 
 def _list_langs_output() -> str:
-    return _run(['tesseract', '--list-langs']).stdout
+    from ocrmypdf._exec.tesseract import list_languages_output
+
+    return list_languages_output()
 
 
 def _has_languages(path: Path) -> bool:
