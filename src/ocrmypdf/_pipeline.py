@@ -174,6 +174,26 @@ def _check_cmyk_icc_profile(im: Image.Image) -> None:
         )
 
 
+def _fix_palette_soft_masks(pdf_file: Path) -> None:
+    """Correct the bit depth of the soft masks in a PDF made by img2pdf.
+
+    img2pdf (as of 0.6.3) always stores transparency with 8 bits per pixel, but
+    declares the bit depth of the image it belongs to. That is less than 8 for
+    a palette of 16 colors or fewer, so the mask is misread and hides the image.
+    """
+    with pikepdf.open(
+        pdf_file, allow_overwriting_input=True, conversion_mode='explicit'
+    ) as pdf:
+        for page in pdf.pages:
+            for image in page.get_images().values():
+                mask = image.get(pikepdf.Name.SMask)
+                if mask is not None:
+                    mask.BitsPerComponent = 8
+                    if pikepdf.Name.DecodeParms in mask:
+                        mask.DecodeParms.BitsPerComponent = 8
+        pdf.save(pdf_file)
+
+
 def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) -> None:
     """Triage the input image file.
 
@@ -234,6 +254,7 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
         for page in ImageSequence.Iterator(im) if im.format == 'TIFF' else [im]:
             if page.mode == 'CMYK':
                 _check_cmyk_icc_profile(page)
+        transparent_palette = im.mode == 'P' and 'transparency' in im.info
 
     try:
         log.info("Image seems valid. Try converting to PDF...")
@@ -249,6 +270,8 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
                 outputstream=outf,
                 **IMG2PDF_KWARGS,
             )
+        if transparent_palette:
+            _fix_palette_soft_masks(output_file)
         log.info("Successfully converted to PDF, processing...")
     except img2pdf.ImageOpenError as e:
         raise UnsupportedImageFormatError() from e
