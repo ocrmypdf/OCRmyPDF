@@ -50,6 +50,7 @@ def test_process_page_only_converts_visible_image(monkeypatch, tmp_path):
         lossless_reconstruction=False,
         rotate_pages=False,
         is_force_mode=True,
+        oversample=0,
     )
     page_context = SimpleNamespace(
         options=options,
