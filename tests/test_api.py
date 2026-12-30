@@ -624,6 +624,18 @@ def test_ocr_with_options_changed_between_runs(tmp_path, outpdf, caplog):
     assert 'pagesegmode you selected will disable OCR' in caplog.text
 
 
+def test_ocr_ignores_plugin_options_read_before_a_change(tmp_path, outpdf, caplog):
+    """Reading a plugin's options does not freeze them for later runs."""
+    job = make_options(tmp_path, outpdf, ocr_engine='none')
+    with Pdf.new() as pdf:
+        pdf.add_blank_page(page_size=(72, 72))
+        pdf.save(job.input_file)
+    assert job.tesseract.pagesegmode is None
+    job.tesseract_pagesegmode = 0
+    ocrmypdf.ocr(job)
+    assert 'pagesegmode you selected will disable OCR' in caplog.text
+
+
 def test_ocr_leaves_extra_attrs_of_options_alone(tmp_path, outpdf):
     """What one run records about itself does not reach the next one."""
     job = make_options(tmp_path, outpdf, ocr_engine='none')
