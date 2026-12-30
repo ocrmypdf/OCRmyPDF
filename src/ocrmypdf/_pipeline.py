@@ -743,7 +743,8 @@ def _select_raster_device(
     color as required by the page's images, image masks, and vector content.
     Image masks are painted with the current fill color, so a mask painted in
     gray or color escalates the device even though the mask itself is 1-bit.
-    The same is true of a 1-bit image whose palette is not black and white.
+    The same is true of a 1-bit image whose palette is not black and white, or
+    that has several channels.
 
     If the raster will be the visible page, it must also keep the color of text
     and annotations.
@@ -761,8 +762,8 @@ def _select_raster_device(
 
     for image in pageinfo.images:
         if image.type_ == 'stencil' or image.ink is not None:
-            # The fill color used to paint a mask, or the palette of a 1-bit
-            # image, not the 1-bit data, determines the color depth needed.
+            # The fill color used to paint a mask, or the palette or channels of
+            # a 1-bit image, not its bit depth, determine the color depth needed.
             if image.ink == Ink.color:
                 device_idx = at_least(GhostscriptRasterDevice.PNG16M)
             elif image.ink == Ink.gray:

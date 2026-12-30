@@ -208,6 +208,19 @@ def extract_image_filter(
     return pim, filtdp
 
 
+def _has_one_channel(pim: PdfImage) -> bool:
+    """Check if an image has only one channel, such as gray or a palette index."""
+    if pim.image_mask or pim.indexed:
+        return True
+    if pim.is_device_n:
+        colorants = pim.obj.ColorSpace[1]
+        return isinstance(colorants, Array) and len(colorants) == 1
+    try:
+        return pim.mode in ('1', 'L', 'Separation')
+    except (NotImplementedError, UnsupportedImageTypeError):
+        return False
+
+
 def extract_image_jbig2(
     *, pdf: Pdf, root: Path, image: Stream, xref: Xref, options
 ) -> XrefExt | None:
@@ -221,6 +234,7 @@ def extract_image_jbig2(
 
     if (
         pim.bits_per_component == 1
+        and _has_one_channel(pim)  # A color image can have 1 bit per channel
         and filtdp[0] != Name.JBIG2Decode
         and jbig2enc.available()
     ):

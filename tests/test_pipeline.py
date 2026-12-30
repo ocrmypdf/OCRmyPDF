@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -338,6 +339,44 @@ def test_select_device_1bit_palette(tmp_path, base, palette, device):
     pdf.save(tmp_path / 'palette.pdf')
 
     pageinfo = pdfinfo.PdfInfo(tmp_path / 'palette.pdf')[0]
+    assert _select_raster_device(pageinfo) == device
+
+
+@pytest.mark.parametrize(
+    'colorspace, device',
+    [
+        ('/DeviceRGB', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceCMYK', GhostscriptRasterDevice.PNG16M),
+        ('[/Lab << /WhitePoint [0.95 1 1.09] >>]', GhostscriptRasterDevice.PNG16M),
+        (
+            '[/DeviceN [/Red /Blue] /DeviceRGB << /FunctionType 4 >>]',
+            GhostscriptRasterDevice.PNG16M,
+        ),
+        (
+            '[/DeviceN [/Black] /DeviceGray << /FunctionType 4 >>]',
+            GhostscriptRasterDevice.PNGMONOD,
+        ),
+        ('/DeviceGray', GhostscriptRasterDevice.PNGMONOD),
+    ],
+)
+def test_select_device_1bit_channels(tmp_path, colorspace, device):
+    """One bit in each of several channels is not black and white."""
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(72, 72))
+    image = pikepdf.Stream(pdf, b'\xf0' * 32)
+    image.Type = pikepdf.Name.XObject
+    image.Subtype = pikepdf.Name.Image
+    image.Width = 8
+    image.Height = 8
+    image.BitsPerComponent = 1
+    image.ColorSpace = pikepdf.Object.parse(colorspace.encode())
+    name = pdf.pages[0].add_resource(image, pikepdf.Name.XObject)
+    pdf.pages[0].Contents = pikepdf.Stream(
+        pdf, b"q 72 0 0 72 0 0 cm %s Do Q" % bytes(name)
+    )
+    pdf.save(tmp_path / 'channels.pdf')
+
+    pageinfo = pdfinfo.PdfInfo(tmp_path / 'channels.pdf')[0]
     assert _select_raster_device(pageinfo) == device
 
 

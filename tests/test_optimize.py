@@ -8,6 +8,7 @@ import errno
 import logging
 import random
 import zlib
+from importlib.resources import files
 from io import BytesIO
 from os import fspath
 from pathlib import Path
@@ -1136,6 +1137,58 @@ def test_one_bit_iccbased_image_is_extracted_for_jbig2(tmp_path):
     assert result.ext.startswith('.prejbig2')
     # The image's own colorspace must be restored after extraction.
     assert image.ColorSpace[0] == Name.ICCBased
+
+
+def _one_bit_colorspace(pdf, name):
+    if name == 'ICCBased':
+        profile = files('ocrmypdf.data').joinpath('sRGB.icc').read_bytes()
+        return Array([Name.ICCBased, pikepdf.Stream(pdf, profile, N=3)])
+    if name == 'Lab':
+        return Array([Name.Lab, Dictionary(WhitePoint=[0.95, 1, 1.09])])
+    if name == 'Indexed':
+        return Array([Name.Indexed, Name.DeviceRGB, 1, b'\xff\xff\xff\xff\x00\x00'])
+    if name == 'Indexed DeviceN':
+        devicen = _one_bit_colorspace(pdf, 'DeviceN')
+        return Array([Name.Indexed, devicen, 1, b'\x00\x00\xff\xff'])
+    tint = Dictionary(FunctionType=2, Domain=[0, 1], C0=[1, 1, 1], C1=[1, 0, 0], N=1)
+    if name == 'Separation':
+        return Array([Name.Separation, Name.Red, Name.DeviceRGB, tint])
+    if name == 'DeviceN with 1 colorant':
+        return Array([Name.DeviceN, [Name.Red], Name.DeviceRGB, tint])
+    if name == 'DeviceN':
+        tint = pikepdf.Stream(
+            pdf, b'{ 0 }', FunctionType=4, Domain=[0, 1, 0, 1], Range=[0, 1] * 3
+        )
+        return Array([Name.DeviceN, [Name.Red, Name.Blue], Name.DeviceRGB, tint])
+    return Name('/' + name)
+
+
+@pytest.mark.parametrize(
+    'colorspace, channels',
+    [
+        ('DeviceRGB', 3),
+        ('DeviceCMYK', 4),
+        ('ICCBased', 3),
+        ('Lab', 3),
+        ('DeviceN', 2),
+        ('DeviceGray', 1),
+        ('Indexed', 1),
+        ('Indexed DeviceN', 1),
+        ('Separation', 1),
+        ('DeviceN with 1 colorant', 1),
+    ],
+)
+def test_jbig2_needs_one_channel(tmp_path, monkeypatch, colorspace, channels):
+    """JBIG2 has one bit per pixel, so it cannot hold one bit per channel."""
+    monkeypatch.setattr(jbig2enc, 'available', lambda: True)
+    pdf, image = _pdf_with_one_bit_iccbased_image(width=64 * channels)
+    image.Width = 64
+    image.ColorSpace = _one_bit_colorspace(pdf, colorspace)
+
+    result = opt.extract_image_jbig2(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(1)
+    )
+    assert (result is not None) == (channels == 1)
 
 
 @pytest.mark.parametrize('growth, expected', [(-1, Name.JBIG2Decode), (1, None)])
