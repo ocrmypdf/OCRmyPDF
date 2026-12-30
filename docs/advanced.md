@@ -459,6 +459,8 @@ curves. In this case, you may want to use a different color conversion
 strategy. The `--color-conversion-strategy` option allows you to select a
 different strategy, such as `RGB`.
 
+(advanced-ghostscript-tuning)=
+
 ## Advanced Ghostscript tuning
 
 :::{versionadded} 17.5.0

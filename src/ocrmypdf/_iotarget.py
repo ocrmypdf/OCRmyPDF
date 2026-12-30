@@ -22,6 +22,13 @@ from typing import BinaryIO, cast
 STDIO_SENTINEL = '-'
 """The option value that selects standard input or standard output."""
 
+STDOUT_PATHS = (Path('/dev/stdout'), Path('/dev/fd/1'), Path('/proc/self/fd/1'))
+"""Paths that name standard output.
+
+They follow file descriptor 1, so once :mod:`ocrmypdf._stdoutprotect` has
+redirected it, opening one of them reaches standard error instead.
+"""
+
 
 class IOKind(Enum):
     """What an :class:`IOTarget` refers to."""
@@ -37,7 +44,7 @@ class IOTarget:
     """An input source or output destination: a path, stdin/stdout or a stream.
 
     Build one with :meth:`source` for the input file, or :meth:`destination`
-    for the output file and sidecar; they differ only in what ``'-'`` means.
+    for the output file and sidecar; they differ only in which values mean stdio.
     """
 
     kind: IOKind
@@ -53,8 +60,11 @@ class IOTarget:
 
     @classmethod
     def destination(cls, value: object) -> IOTarget:
-        """Resolve an output option; ``'-'`` means standard output."""
-        return cls._resolve(value, IOKind.STDOUT)
+        """Resolve an output option; ``'-'`` or ``/dev/stdout`` is standard output."""
+        target = cls._resolve(value, IOKind.STDOUT)
+        if target.path in STDOUT_PATHS:
+            return cls(IOKind.STDOUT)
+        return target
 
     @classmethod
     def _resolve(cls, value: object, stdio_kind: IOKind) -> IOTarget:

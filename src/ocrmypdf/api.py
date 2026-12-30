@@ -60,7 +60,7 @@ from warnings import warn
 
 from pydantic import BaseModel
 
-from ocrmypdf._logging import PageNumberFilter
+from ocrmypdf._logging import PageNumberFilter, RichLoggingHandler
 from ocrmypdf._options import OcrOptions
 from ocrmypdf._pipelines.hocr_to_ocr_pdf import run_hocr_to_ocr_pdf_pipeline
 from ocrmypdf._pipelines.ocr import run_pipeline, run_pipeline_cli
@@ -302,6 +302,9 @@ def configure_logging(
 
     if not console:
         console = logging.StreamHandler(stream=sys.stderr)
+
+    if isinstance(console, RichLoggingHandler):
+        console.show_path = verbosity >= 1
 
     if verbosity < 0:
         console.setLevel(logging.ERROR)
@@ -769,6 +772,14 @@ def ocr(  # noqa: D417
     if isinstance(input_file_or_options, OcrOptions):
         # New-style API: OcrOptions passed directly
         options = input_file_or_options.model_copy()
+        # The copy is shallow. This run records its own state in extra_attrs, so it
+        # needs its own dict. Leave out plugin options that were already built, as
+        # the fields they were built from may have changed since.
+        options.extra_attrs = {
+            k: v
+            for k, v in options.extra_attrs.items()
+            if not k.startswith('_plugin_cache_')
+        }
 
         # Check for conflicting parameters
         # (all should be None except plugins/plugin_manager)

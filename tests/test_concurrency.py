@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import io
 import itertools
 import multiprocessing
 import os
@@ -13,11 +14,13 @@ import threading
 
 import pikepdf
 import pytest
+from rich.console import Console
 
 import ocrmypdf
 import ocrmypdf.api
 from ocrmypdf import ExitCode
 from ocrmypdf._concurrent import SerialExecutor
+from ocrmypdf._progressbar import RichProgressBar
 from ocrmypdf.builtin_plugins.concurrency import get_progressbar_class
 
 from .conftest import TESTS_ROOT, run_ocrmypdf_api
@@ -107,6 +110,45 @@ def test_progress_bar_releases_console_on_exception():
 
     with pbar_class(desc='next', **kwargs) as pbar:
         assert pbar.progress.disable is False
+
+
+def test_progress_bar_releases_console_on_interrupted_start(monkeypatch):
+    """An interrupt during entry skips __exit__ but must free the console."""
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    pbar_class = get_progressbar_class()
+    kwargs = dict(total=1, unit='page', disable=False)
+    bar = pbar_class(desc='interrupted', **kwargs)
+    monkeypatch.setattr(bar.progress, 'start', interrupt)
+
+    with pytest.raises(KeyboardInterrupt), bar:
+        pytest.fail('The interrupted progress bar should not enter')
+
+    with pbar_class(desc='next', **kwargs) as next_bar:
+        assert next_bar.progress.disable is False
+
+
+def test_empty_progress_bar_is_not_shown():
+    """A bar with no work to do (total=0) is noise, so it is not displayed."""
+    console = Console(file=io.StringIO(), force_terminal=True, width=80)
+    with RichProgressBar(console=console, desc='Nothing to do', total=0) as pbar:
+        assert pbar.progress.disable is True
+    assert 'Nothing to do' not in console.file.getvalue()
+
+    with RichProgressBar(console=console, desc='Some work', total=1) as pbar:
+        pbar.update()
+    assert 'Some work' in console.file.getvalue()
+
+
+def test_empty_progress_bar_does_not_claim_console():
+    """An empty bar must not take the console away from a bar with work."""
+    pbar_class = get_progressbar_class()
+    with pbar_class(desc='empty', total=0, unit='image') as empty:
+        assert empty.progress.disable is True
+        with pbar_class(desc='busy', total=5, unit='page') as busy:
+            assert busy.progress.disable is False
 
 
 def test_two_api_jobs_overlap_in_pipeline(monkeypatch, resources, tmp_path):

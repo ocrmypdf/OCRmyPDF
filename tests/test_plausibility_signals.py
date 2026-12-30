@@ -10,12 +10,13 @@ import os
 
 import pytest
 
-from ocrmypdf._plausibility._ngram import NgramModel
+from ocrmypdf._plausibility._ngram import Lexicon, NgramModel
 from ocrmypdf._plausibility._signals import (
     Token,
     confidence,
     geometry,
     hygiene,
+    script_of,
     shape,
     tokenize,
 )
@@ -45,6 +46,28 @@ class TestHygiene:
         assert hygiene(Token('क्‍ष')) > 0  # zero width joiner in Devanagari
 
 
+class TestScriptOf:
+    @pytest.mark.parametrize(
+        ('char', 'script'),
+        [
+            ('a', 'LATIN'),
+            ('\u00aa', 'LATIN'),  # feminine ordinal indicator
+            ('\u00ba', 'LATIN'),  # masculine ordinal indicator
+            ('\u212b', 'LATIN'),  # angstrom sign
+            ('\U0001d400', 'LATIN'),  # mathematical bold capital A
+            ('\u2126', 'GREEK'),  # ohm sign
+            ('\u2135', 'HEBREW'),  # alef symbol
+            ('\u30fc', 'CJK'),  # prolonged sound mark
+        ],
+    )
+    def test_letters_standing_for_another_letter(self, char, script):
+        assert script_of(char) == script
+
+    @pytest.mark.parametrize('char', ['1', '-', '\u00b5', '\u02b0'])
+    def test_no_script(self, char):
+        assert script_of(char) is None  # digits, punctuation, micro sign, modifier
+
+
 class TestShape:
     @pytest.mark.parametrize(
         'word',
@@ -63,6 +86,20 @@ class TestShape:
         ],
     )
     def test_prolonged_sound_mark_is_not_a_script_mix(self, word):
+        assert shape(Token(word)) > 0
+
+    @pytest.mark.parametrize(
+        'word',
+        [
+            'µm',  # micro sign, Script=Common in Unicode
+            'µg',
+            'Nº',  # masculine ordinal indicator, Script=Latin
+            'nª',
+            '\u2135\u2136',  # alef and bet symbols, Script=Hebrew
+            '\U0001d465y',  # mathematical italic small x with a plain letter
+        ],
+    )
+    def test_sign_letters_are_not_a_script_mix(self, word):
         assert shape(Token(word)) > 0
 
     @pytest.mark.parametrize(
@@ -233,6 +270,19 @@ class TestNgram:
         model.save(path)
         loaded = NgramModel.load(path)
         assert loaded.llr('thinking') == pytest.approx(model.llr('thinking'))
+
+
+class TestLexicon:
+    @pytest.mark.parametrize(
+        ('listed', 'read'),
+        [
+            ("l'été", 'l’été'),
+            ('aujourd’hui', "aujourd'hui"),
+            ("don't", 'Don’t'),
+        ],
+    )
+    def test_either_apostrophe_matches(self, listed, read):
+        assert read in Lexicon([listed])
 
 
 class TestLanguageCache:

@@ -1135,12 +1135,12 @@ def ocr_engine_textonly_pdf(
 
 def _adjust_pagebox(
     page: pikepdf.Page,
-    media_box: FloatRect,
+    default_box: FloatRect,
     name: pikepdf.Name,
     target_box: FloatRect,
     map_point: Callable[[float, float], tuple[float, float]],
 ):
-    if media_box == target_box:
+    if default_box == target_box:
         return
     xa, ya = map_point(target_box[0], target_box[1])
     xb, yb = map_point(target_box[2], target_box[3])
@@ -1180,9 +1180,13 @@ def fix_pagepdf_boxes(
             map_point = page_point_mapper(mediabox, rotation, new_size)
             boxes = ['CropBox', 'TrimBox', 'ArtBox', 'BleedBox']
             for box_name in boxes:
+                # CropBox defaults to MediaBox. The other boxes default to CropBox.
+                default_box = (
+                    mediabox if box_name == 'CropBox' else page_context.pageinfo.cropbox
+                )
                 _adjust_pagebox(
                     page,
-                    mediabox,
+                    default_box,
                     pikepdf.Name(f"/{box_name}"),
                     getattr(page_context.pageinfo, box_name.lower()),
                     map_point,

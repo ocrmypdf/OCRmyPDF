@@ -207,6 +207,8 @@ class RichProgressBar:
         **kwargs,
     ):
         self._entered = False
+        if total == 0:
+            disable = True  # an empty bar is noise
         self.progress = Progress(
             TextColumn(
                 "[progress.description]{task.description}",

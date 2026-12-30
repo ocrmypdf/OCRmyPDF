@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
 
+import errno
 import logging
 import random
 import zlib
@@ -938,17 +940,21 @@ def test_optimize_output_unchanged_by_png_repackaging(resources, outdir, monkeyp
     assert via_repackaging == via_pillow
 
 
-def _pdf_with_jpeg(width=64, height=64):
-    """A one-image PDF whose image is a DeviceRGB JPEG."""
+def _pdf_with_jpeg(width=64, height=64, mode='RGB'):
+    """A one-image PDF whose image is a JPEG, in DeviceRGB unless mode is given."""
     buf = BytesIO()
-    Image.new('RGB', (width, height), 'red').save(buf, format='JPEG')
+    Image.new(mode, (width, height), 'red').save(buf, format='JPEG')
     pdf = pikepdf.new()
     image = pikepdf.Stream(pdf, buf.getvalue())
     image.Subtype = Name.Image
     image.Width = width
     image.Height = height
     image.BitsPerComponent = 8
-    image.ColorSpace = Name.DeviceRGB
+    image.ColorSpace = {
+        'L': Name.DeviceGray,
+        'RGB': Name.DeviceRGB,
+        'CMYK': Name.DeviceCMYK,
+    }[mode]
     image.Filter = Name.DCTDecode
     return pdf, image
 
@@ -957,6 +963,47 @@ def _optimize_options(level):
     return SimpleNamespace(
         optimize=level, extra_attrs={}, jpeg_quality=75, png_quality=70
     )
+
+
+@pytest.mark.parametrize('mode', ['L', 'RGB', 'CMYK'])
+@pytest.mark.parametrize('mask', ['SMask', 'Mask'])
+def test_jpeg_with_mask_is_extracted_as_jpeg(tmp_path, mode, mask):
+    """The mask stays in the PDF, so it must not be applied to the image."""
+    pdf, image = _pdf_with_jpeg(mode=mode)
+    image[f'/{mask}'] = pikepdf.Stream(
+        pdf,
+        b'\xff' * 8 * 64,
+        Subtype=Name.Image,
+        Width=64,
+        Height=64,
+        BitsPerComponent=1,
+        **({'ImageMask': True} if mask == 'Mask' else {'ColorSpace': Name.DeviceGray}),
+    )
+    result = opt.extract_image_generic(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
+    )
+    assert result is not None and result.ext == '.jpg'
+    with Image.open(opt.jpg_name(tmp_path, 1)) as im:
+        assert im.mode == mode
+
+
+@pytest.mark.parametrize(
+    'key, value',
+    [
+        # A .jpg file cannot express this, so pikepdf would decode the image
+        ('/DecodeParms', Dictionary(ColorTransform=0)),
+        # The transparent color would change when the JPEG is recompressed
+        ('/Mask', Array([254, 255, 0, 1, 0, 1])),
+    ],
+)
+def test_jpeg_that_cannot_be_recompressed_is_left_alone(tmp_path, key, value):
+    pdf, image = _pdf_with_jpeg()
+    image[key] = value
+    result = opt.extract_image_generic(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
+    )
+    assert result is None
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('level', [1, 2, 3])
@@ -984,6 +1031,60 @@ def test_jpeg_extracted_as_jpeg_when_jpegs_are_optimized(tmp_path):
         pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
     )
     assert result is not None and result.ext == '.jpg'
+
+
+@pytest.mark.parametrize('level', [2, 3])
+@pytest.mark.parametrize('damage', ['truncated', 'not a JPEG'])
+def test_damaged_jpeg_is_left_unchanged(tmp_path, caplog, level, damage):
+    """One JPEG that Pillow cannot decode must not stop the optimization."""
+    rng = random.Random(0)
+    buf = BytesIO()
+    noise = Image.frombytes('RGB', (128, 128), rng.randbytes(128 * 128 * 3))
+    noise.save(buf, format='JPEG', quality=95)
+    good_jpeg = buf.getvalue()
+    if damage == 'truncated':
+        bad_jpeg = good_jpeg[: len(good_jpeg) // 2]
+    else:
+        bad_jpeg = b'\x00' * 200 + good_jpeg
+
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        for jpeg in (bad_jpeg, good_jpeg):
+            page = pdf.add_blank_page()
+            image = pikepdf.Stream(pdf, jpeg)
+            image.Type = Name.XObject
+            image.Subtype = Name.Image
+            image.Width = image.Height = 128
+            image.BitsPerComponent = 8
+            image.ColorSpace = Name.DeviceRGB
+            image.Filter = Name.DCTDecode
+            page.add_resource(image, Name.XObject, Name.Im0)
+            page.Contents = pdf.make_stream(b'q 612 0 0 612 0 0 cm /Im0 Do Q')
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, level)
+
+    assert 'could not be optimized' in caplog.text
+    with pikepdf.open(out_pdf) as pdf:
+        bad, good = (page.Resources.XObject.Im0 for page in pdf.pages)
+        assert good.get_int(Name.Length) < len(good_jpeg)
+        bad_out = bad.read_raw_bytes()
+        if opt._already_flate_encoded(bad):  # which is lossless
+            bad_out = zlib.decompress(bad_out)
+        assert bad_out == bad_jpeg
+
+
+def test_jpeg_write_error_is_not_mistaken_for_damage(tmp_path, monkeypatch):
+    """A full disk, for example, must not be reported as a damaged image."""
+    in_jpg = tmp_path / 'in.jpg'
+    Image.new('RGB', (64, 64), 'red').save(in_jpg)
+
+    def disk_full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(Image.Image, 'save', disk_full)
+    with pytest.raises(OSError, match='No space left'):
+        opt._optimize_jpeg(1, in_jpg, tmp_path / 'opt.jpg', 75)
 
 
 def _pdf_with_one_bit_iccbased_image(width=64, height=64):
