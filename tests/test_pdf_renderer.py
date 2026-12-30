@@ -934,15 +934,17 @@ class TestRtlTextExtraction:
         assert len(text.strip()) > 0, "Visible RTL should produce extractable text"
 
 
-class TestLatinInvisibleTextUnshaped:
-    """Invisible Latin text is encoded 1:1 without ligature glyphs (issue #1744).
+class TestInvisibleTextUnshaped:
+    """Invisible text is encoded 1:1 without ligature glyphs (issue #1744).
 
     HarfBuzz shaping turns "fi" and "ff" into single ligature glyphs whose
     ToUnicode entries expand to two characters. Ghostscript 10.05.0 through
     10.06.0 (Ghostscript bug 709030) silently drop such entries from composite
     fonts while converting to PDF/A, so extraction yields "con dentiality".
-    Invisible text gains nothing from optional Latin ligatures, so the renderer
-    must not form them; complex scripts that need shaping are unaffected.
+
+    In scripts such as Devanagari, shaping also draws a cluster of characters
+    with several glyphs. Only the first one gets a ToUnicode entry, so readers
+    extract junk for the others. Invisible text gains nothing from any of this.
     """
 
     def test_latin_tounicode_one_to_one(self, tmp_path, multi_font_manager):
@@ -969,28 +971,40 @@ class TestLatinInvisibleTextUnshaped:
         assert "effects" in text
 
     @pytest.mark.parametrize(
-        ('text', 'complex_script'),
+        ('script', 'words'),
         [
-            ("confidentiality", False),
-            ("Straße naïve", False),
-            ("Ελληνικά", False),
-            ("Кириллица", False),
-            ("日本語", False),
-            ("नमस्ते", True),
-            ("বাংলা", True),
-            ("தமிழ்", True),
-            ("ภาษาไทย", True),
-            ("ខ្មែរ", True),
-            ("မြန်မာ", True),
-            ("سلام", True),
-            ("שלום", True),
-            ("hello नमस्ते", True),
+            ('Devanagari', ['निम्नलिखित', 'विद्यार्थी', 'सूर्य', 'में']),
+            ('Bengali', ['প্রশ্নের', 'দিন', 'কোথায়']),
+            ('Gurmukhi', ['ਲਿਖੇ', 'ਪ੍ਰਸ਼ਨਾਂ']),
+            ('Tamil', ['கேள்வி', 'கொடு']),
+            ('Malayalam', ['ചോദ്യങ്ങൾക്ക്', 'കൊടുത്തിരിക്കുന്ന']),
+            ('Thai', ['น้ำ', 'ที่', 'คำถาม']),
+            ('Khmer', ['ខ្មែរ', 'ខាងក្រោម']),
+            ('Myanmar', ['မြန်မာ', 'မေးခွန်း']),
         ],
     )
-    def test_needs_complex_shaping(self, text, complex_script):
-        from ocrmypdf.fpdf_renderer.renderer import _needs_complex_shaping
+    def test_complex_script_extraction(
+        self, tmp_path, multi_font_manager, script, words
+    ):
+        if not multi_font_manager.has_font(f'NotoSans{script}-Regular'):
+            pytest.skip(f"{script} font not available")
+        page = create_simple_page(
+            words=[
+                (word, (100 + 200 * i, 100, 280 + 200 * i, 150))
+                for i, word in enumerate(words)
+            ]
+        )
+        output_pdf = tmp_path / "complex_script.pdf"
+        Fpdf2PdfRenderer(
+            page=page,
+            dpi=72.0,
+            multi_font_manager=multi_font_manager,
+            invisible_text=True,
+        ).render(output_pdf)
 
-        assert _needs_complex_shaping(text) is complex_script
+        assert _pdfium_text(output_pdf).split() == words
+        cmap, _ = _decode_tounicode_stream(output_pdf)
+        assert {len(chars) for chars in cmap.values()} == {1}
 
 
 def _render_rtl_line(tmp_path, multi_font_manager, words, language='heb') -> Path:
