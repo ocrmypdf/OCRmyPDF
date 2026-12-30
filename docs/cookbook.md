@@ -377,9 +377,9 @@ Things to know:
 - **Languages.** `-l` takes Tesseract's language codes. The bundled
   PP-OCRv6 model reads English, Chinese (`chi_sim`, `chi_tra`), Japanese and
   about 45 Latin-script languages, such as `deu`, `fra`, `spa`, `ita`, `por`,
-  `nld`, `pol`, `ces`, `tur` and `vie`. Korean, Cyrillic (`rus`, `ukr`, `bul`,
+  `nld`, `pol`, `ces` and `tur`. Korean, Cyrillic (`rus`, `ukr`, `bul`,
   ...), Arabic-script (`ara`, `fas`, `urd`), Devanagari (`hin`, `mar`, `nep`),
-  Thai, Greek, Tamil, Telugu and Georgian use separate models, which RapidOCR
+  Thai, Greek, Tamil and Telugu use separate models, which RapidOCR
   downloads from ModelScope the first time they are needed, into its own
   package directory. That needs network access and a writable install. To
   download them in advance, for example before going offline, run
