@@ -1306,7 +1306,9 @@ def pdftotext():
 
     def extract(pdf: Path, *args) -> str:
         return subprocess.check_output(
-            ['pdftotext', '-enc', 'UTF-8', *args, str(pdf), '-'], text=True
+            ['pdftotext', '-enc', 'UTF-8', *args, str(pdf), '-'],
+            text=True,
+            encoding='utf-8',
         )
 
     return extract
