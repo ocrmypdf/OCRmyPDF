@@ -216,6 +216,32 @@ def test_palette_with_transparency(outdir, outpdf, suffix, colors):
     assert max(high for _low, high in difference.getextrema()) <= 2
 
 
+def test_palette_with_transparency_and_icc(outdir, outpdf):
+    # img2pdf creates no soft mask for a palette image that has an ICC profile
+    im = Image.new('P', (400, 200), 0)
+    im.putpalette([255, 255, 255, 0, 0, 0])
+    ImageDraw.Draw(im).rectangle((50, 50, 150, 150), fill=1)
+    input_image = outdir / 'palette.png'
+    im.save(input_image, dpi=(72, 72), transparency=0, icc_profile=SRGB_PROFILE)
+
+    check_ocrmypdf(
+        input_image,
+        outpdf,
+        '--image-dpi',
+        '72',
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+
+    with pypdfium2.PdfDocument(outpdf) as pdf:
+        page = pdf[0].render().to_pil().convert('RGB')
+    assert page.size == im.size
+    difference = ImageChops.difference(page, im.convert('RGB'))
+    assert max(high for _low, high in difference.getextrema()) <= 2
+
+
 def test_img2pdf_fails(resources, no_outpdf):
     with patch(
         'ocrmypdf._pipeline.img2pdf.convert', side_effect=img2pdf.ImageOpenError()
