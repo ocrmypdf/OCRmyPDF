@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import locale
 import logging
 import os
 import subprocess
@@ -69,6 +70,62 @@ def test_no_languages(tmp_path, monkeypatch):
     (tmp_path / 'tessdata').mkdir()
     monkeypatch.setenv('TESSDATA_PREFIX', fspath(tmp_path))
     with pytest.raises(MissingDependencyError):
+        tesseract.get_languages()
+
+
+def _mock_language_list(monkeypatch, payload: bytes, *, fail=False):
+    from ocrmypdf.subprocess import _run
+
+    def emit_listing(args, **kwargs):
+        assert args[-1] == '--list-langs'
+        # Simulate Python's UTF-8 mode at the subprocess boundary.
+        output = payload.decode('utf-8') if kwargs.get('text') else payload
+        if fail:
+            assert kwargs['stderr'] == subprocess.STDOUT
+            raise subprocess.CalledProcessError(1, args, output=output)
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(_run, 'subprocess_run', emit_listing)
+    monkeypatch.setattr(locale, 'getencoding', lambda: 'cp936')
+
+
+@pytest.mark.parametrize('encoding', ['cp936', 'utf-8'])
+def test_non_ascii_tessdata_path(monkeypatch, encoding):
+    """Tesseract can print the tessdata path in the Windows code page."""
+    from ocrmypdf._plausibility import _ngram
+
+    directory = Path('中文') / 'tessdata'
+    listing = f'List of available languages in "{directory}" (2):\neng\nfra\n'
+    _mock_language_list(monkeypatch, listing.encode(encoding))
+    assert tesseract.get_languages() == {'eng', 'fra'}
+    assert _ngram.tessdata_dir() == directory
+
+
+@pytest.mark.parametrize('encoding', ['cp936', 'utf-8'])
+def test_ambiguous_language_list_path(monkeypatch, encoding):
+    """The CP936 bytes for 目录 also form valid UTF-8 for Ŀ¼."""
+    from ocrmypdf._plausibility import _ngram
+
+    directory = Path('目录') / 'tessdata'
+    monkeypatch.setenv('TESSDATA_PREFIX', str(directory))
+    listing = f'List of available languages in "{directory}/" (1):\neng\n'
+    _mock_language_list(monkeypatch, listing.encode(encoding))
+    assert _ngram.tessdata_dir() == directory
+
+
+def test_language_list_keeps_utf8_when_prefix_does_not_match(monkeypatch):
+    from ocrmypdf._plausibility import _ngram
+
+    monkeypatch.setenv('TESSDATA_PREFIX', '目录')
+    listing = 'List of available languages in "Ŀ¼-other" (1):\neng\n'
+    _mock_language_list(monkeypatch, listing.encode('utf-8'))
+    assert _ngram.tessdata_dir() == Path('Ŀ¼-other')
+
+
+def test_non_ascii_language_list_failure(monkeypatch):
+    error = 'Error opening 中文/eng.traineddata'
+    _mock_language_list(monkeypatch, error.encode('cp936'), fail=True)
+    with pytest.raises(MissingDependencyError, match='中文/eng.traineddata'):
         tesseract.get_languages()
 
 

@@ -191,7 +191,7 @@ def samefile(file1: os.PathLike, file2: os.PathLike) -> bool:
     Attempts to account for different relative paths to the same file.
     """
     if os.name == 'nt':
-        return file1 == file2
+        return Path(file1) == Path(file2)
     else:
         return Path(file1).samefile(file2)
 

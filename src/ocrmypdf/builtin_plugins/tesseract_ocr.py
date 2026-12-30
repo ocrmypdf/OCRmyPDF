@@ -420,6 +420,10 @@ class TesseractOcrEngine(OcrEngine):
         return f"Tesseract OCR {TesseractOcrEngine.version()}"
 
     @staticmethod
+    def confidence_profile() -> str:
+        return 'tesseract'
+
+    @staticmethod
     def languages(options):
         return tesseract.get_languages()
 

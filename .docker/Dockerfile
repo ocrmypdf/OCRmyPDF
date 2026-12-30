@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Needs libleptonica-dev, zlib1g-dev
 RUN \
   mkdir jbig2 \
-  && curl -L https://github.com/agl/jbig2enc/archive/c0141bf.tar.gz | \
+  && curl -L https://github.com/agl/jbig2enc/archive/refs/tags/0.32.tar.gz | \
   tar xz -C jbig2 --strip-components=1 \
   && cd jbig2 \
   && ./autogen.sh && ./configure && make && make install \
@@ -40,7 +40,7 @@ RUN \
 WORKDIR /app
 
 # Copy uv from ghcr
-COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 
@@ -99,7 +99,7 @@ COPY --from=builder /usr/local/bin/ /usr/local/bin/
 COPY --from=builder --chown=app:app /app /app
 
 RUN rm -rf /app/.git && \
-ln -s /app/misc/webservice.py /app/webservice.py && \
+ln -s /app/examples/webservice.py /app/webservice.py && \
 ln -s /app/misc/watcher.py /app/watcher.py && \
 chown app:app /app
 
@@ -115,6 +115,14 @@ ENV PATH="/app/.venv/bin:${PATH}"
 # overridden) as the unprivileged app user. Override with `--user root` if you
 # need root inside a running container (e.g. to apt install extra packages).
 USER app
+
+# Build the models behind the estimate of OCR accuracy now, so that runs need
+# not build them on first use. They are cached in the app user's home, where
+# they can be rebuilt if the language data changes, and are made readable to
+# whichever user the container runs as (see --user in docs/docker.md).
+RUN python -m ocrmypdf.quality build \
+  && chmod a+rx /home/app \
+  && chmod -R a+rX /home/app/.cache
 
 ENTRYPOINT ["/app/.venv/bin/ocrmypdf"]
 

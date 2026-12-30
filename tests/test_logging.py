@@ -24,6 +24,20 @@ def test_debug_logging(tmp_path):
     remover()
 
 
+def test_debug_log_is_utf8(tmp_path):
+    # describe_rotation() puts arrows in log messages. The debug log must hold
+    # them whatever the locale's code page is, e.g. cp1252 on Windows.
+    prefix = 'test_debug_log_is_utf8'
+    log = logging.getLogger(prefix)
+    log.setLevel(logging.DEBUG)
+    message = "page is facing \u21e6 - will rotate \u2b11"
+    handler, remover = configure_debug_logging(tmp_path / 'test.log', prefix)
+    log.info(message)
+    remover()
+    assert handler.encoding == 'utf-8'
+    assert message in (tmp_path / 'test.log').read_text(encoding='utf-8')
+
+
 def make_record(**attrs) -> logging.LogRecord:
     """Build a log record, optionally with extra attributes attached."""
     record = logging.LogRecord(
@@ -111,3 +125,28 @@ def test_page_number_filter_usable_as_handler_filter(pageno):
     handler.handle(record)
     expected = "    1 hello\n" if pageno == 1 else "hello\n"
     assert buffer.getvalue() == expected
+
+
+def test_rich_logging_handler_hides_source_path_by_default():
+    """The emitting source file is noise to most users, so it is not shown."""
+    buffer = StringIO()
+    console = Console(file=buffer, width=120, no_color=True)
+    handler = RichLoggingHandler(console)
+    handler.setFormatter(logging.Formatter('%(message)s'))
+
+    handler.emit(make_record())
+
+    assert 'test_logging.py' not in buffer.getvalue()
+
+
+def test_rich_logging_handler_can_show_source_path():
+    buffer = StringIO()
+    console = Console(file=buffer, width=120, no_color=True)
+    handler = RichLoggingHandler(console)
+    handler.setFormatter(logging.Formatter('%(message)s'))
+
+    handler.show_path = True
+    handler.emit(make_record())
+
+    assert handler.show_path is True
+    assert 'test_logging.py' in buffer.getvalue()

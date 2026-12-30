@@ -298,6 +298,8 @@ class OcrOptions(BaseModel):
     # Ghostscript options - also accessible via options.ghostscript.<field>
     pdfa_image_compression: str | None = None
     color_conversion_strategy: str = "LeaveColorUnchanged"
+    # Declared so that jpeg_quality, the optimizer's, is not used in its place
+    ghostscript_jpeg_quality: int | None = None
 
     # Optimize/JBIG2 options - also accessible via options.optimize.<field>
     jbig2_threshold: float = 0.85
@@ -317,6 +319,12 @@ class OcrOptions(BaseModel):
         if not v:
             return [DEFAULT_LANGUAGE]
         return v
+
+    @field_validator('jobs')
+    @classmethod
+    def validate_jobs(cls, v):
+        """Use all the CPU cores for 0, as for None."""
+        return v or None
 
     @field_validator('title', 'author', 'keywords', 'subject')
     @classmethod
@@ -527,6 +535,9 @@ class OcrOptions(BaseModel):
                 return None
             elif isinstance(value, list | tuple):
                 return [_serialize_value(item) for item in value]
+            elif isinstance(value, set | frozenset):
+                # e.g. pages, which validation turns into a set of page numbers
+                return {'__type__': 'set', 'value': sorted(value)}
             elif isinstance(value, dict):
                 return {k: _serialize_value(v) for k, v in value.items()}
             else:
@@ -574,6 +585,8 @@ class OcrOptions(BaseModel):
                 elif value['__type__'] == 'Stream':
                     # For streams, we'll use a placeholder string
                     return value['value']
+                elif value['__type__'] == 'set':
+                    return set(value['value'])
                 else:
                     return value['value']
             elif isinstance(value, list):

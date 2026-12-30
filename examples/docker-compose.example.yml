@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-License-Identifier: MIT
 ---
-version: "3.3"
 services:
   ocrmypdf:
     restart: always
@@ -12,6 +11,9 @@ services:
       - "/mnt/scan:/output"
     environment:
       - OCR_OUTPUT_DIRECTORY_YEAR_MONTH=0
+      # OCRmyPDF counts the host's CPUs, not the container's limit, so set
+      # "jobs" to match "cpus" below.
+      - 'OCR_JSON_SETTINGS={"jobs": 2}'
     # The image runs as the non-root "app" user (uid 1000) by default. The
     # correct value here depends on your runtime, so that the watcher can write
     # to the /output bind mount and the files end up owned by you:
@@ -20,5 +22,18 @@ services:
     #   Podman          -> your host uid:gid, plus `userns_mode: "keep-id"`
     # See docs/docker.md ("Bind-mounted volumes") for the reasoning.
     user: "<SET TO YOUR USER ID>:<SET TO YOUR GROUP ID>"
-    entrypoint: python3
-    command: /app/watcher.py
+    entrypoint: ["python3", "-m", "ocrmypdf.watcher"]
+
+    # Example limits, so that a hostile or pathological PDF cannot take over
+    # the host. Adjust them to your hardware and workload; about 2 GB of
+    # memory per job is a reasonable starting point.
+    cpus: 2
+    mem_limit: 4g
+    pids_limit: 256
+    # The watcher needs no network. Remove this if you use an OCR plugin
+    # that downloads model weights, or download them in advance.
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

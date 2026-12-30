@@ -311,6 +311,59 @@ def test_force_ocr_link_follows_content(tmp_path, outpdf, rotate):
     assert _pixel_under_rect_center(outpdf, after) < 64
 
 
+@pytest.mark.parametrize(
+    ('rotate', 'expected'),
+    [(0, (43.2, 108)), (90, (108, 172.8)), (180, (172.8, 36)), (270, (36, 43.2))],
+)
+def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
+    """The link is on page 1, but only its target on page 2 changes coordinates."""
+    original = _make_linked_pdf(
+        tmp_path / 'original.pdf', origin=(50, 70), rotate=rotate
+    )
+    infile = tmp_path / 'in.pdf'
+    with Pdf.open(original) as pdf:
+        target = pdf.pages[1].obj
+        # The black square's center, offset by the MediaBox origin.
+        xyz = pdf.make_indirect(Array([target, Name.XYZ, 93.2, 178, 1.25]))
+        rect = [55, 75, 65, 85]
+        pdf.pages[0].Annots = Array(
+            [
+                _link(pdf, rect, Dest=xyz),
+                _link(pdf, rect, A=Dictionary(S=Name.GoTo, D=xyz)),
+                _link(
+                    pdf, rect, Dest=Array([target, Name.FitR, 83.2, 173, 103.2, 183])
+                ),
+                _link(pdf, rect, Dest=Array([target, Name.XYZ, None, 178, None])),
+            ]
+        )
+        pdf.save(infile)
+
+    check_ocrmypdf(
+        infile,
+        outpdf,
+        '--pages',
+        '2',
+        '--force-ocr',
+        '--ocr-engine',
+        'none',
+        '--output-type',
+        'pdf',
+    )
+    with Pdf.open(outpdf) as pdf:
+        direct, action, fit, partial = _links(pdf.pages[0])
+        assert list(direct.Rect) == rect
+        assert direct.Dest.objgen == action.A.D.objgen
+        assert list(map(float, direct.Dest[2:])) == pytest.approx((*expected, 1.25))
+        x, y = expected
+        w, h = (5, 10) if rotate % 180 else (10, 5)
+        assert list(map(float, fit.Dest[2:])) == pytest.approx(
+            (x - w, y - h, x + w, y + h)
+        )
+        assert list(partial.Dest[2:]) == (
+            [x, None, None] if rotate % 180 else [None, y, None]
+        )
+
+
 def test_force_ocr_no_links_mode_options(tmp_path):
     options, _ = get_options_and_plugins(
         ['--mode', 'force-ocr-no-links', 'in.pdf', 'out.pdf']
