@@ -1,4 +1,5 @@
 % SPDX-FileCopyrightText: 2025 James R. Barlow
+% SPDX-FileCopyrightText: 2026 Sviatoslav Barbutsa
 % SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Cookbook
@@ -210,6 +211,12 @@ might remove desirable content, especially from poor quality scans.
 -   `--clean-final` uses unpaper to clean up pages before OCR and
     inserts the page into the final output. You will want to review each
     page to ensure that unpaper did not remove something important.
+-   `--force-grayscale` converts color pages in the final PDF to grayscale.
+    It uses contrast-preserving decolorization so that text, highlights, and
+    stamps with similar luminance remain distinguishable. The image sent to
+    the OCR engine remains in color. Pages that OCRmyPDF does not rasterize
+    keep their color: those left out by `--pages` or `--skip-text`, and pages
+    that contain only vector graphics.
 
 :::{note}
 In many cases image processing will rasterize PDF pages as images,
@@ -220,9 +227,9 @@ but they are still OCRed in case they contain text converted to outlines.
 :::
 
 :::{warning}
-`--clean-final` and `--remove-background` may leave undesirable visual
-artifacts in some images where their algorithms have shortcomings. Files
-should be visually reviewed after using these options.
+`--clean-final`, `--force-grayscale`, and `--remove-background` may leave
+undesirable visual artifacts in some images where their algorithms have
+shortcomings. Files should be visually reviewed after using these options.
 :::
 
 ### Example: OCR and correct document skew (crooked scan)
@@ -243,7 +250,7 @@ page before OCR avoids the problem.
 Image processing commands can be combined. The order in which options
 are given does not matter. OCRmyPDF always applies the steps of the
 image processing pipeline in the same order (rotate, remove background,
-deskew, clean).
+deskew, clean, force grayscale).
 
 ```bash
 ocrmypdf --deskew --clean --rotate-pages input.pdf output.pdf
@@ -580,6 +587,27 @@ OCR quality will suffer if the resolution of input images is not correct
 will also be incorrect).
 
 ## PDF optimization
+
+If you scan at 600 DPI to recognize small print but want to deliver a
+300 DPI copy, use `--output-dpi`:
+
+```bash
+ocrmypdf --output-dpi 300 scan.pdf searchable.pdf
+```
+
+OCR runs at its usual resolution. The output uses fewer pixels for the
+scan, keeping the page size and the position of the searchable text.
+An image below 300 DPI keeps its pixels. In Python, pass `output_dpi=300`
+to `ocrmypdf.ocr()`.
+
+The cap applies throughout the output document, including with `--optimize 0`.
+When the same image is drawn at several sizes, OCRmyPDF sizes it for its
+largest placement. Smaller copies can therefore have a higher effective DPI.
+Images used by annotations, patterns, glyphs, or soft masks keep their original
+pixels. So do images with transparency, masks, or unsupported color encodings.
+JBIG2 images need `jbig2dec` to be resized. Black-and-white scans may take
+more space because OCRmyPDF uses gray pixels to preserve thin strokes when
+reducing their resolution.
 
 By default OCRmyPDF will attempt to perform lossless optimizations on
 the images inside PDFs after OCR is complete. Optimization is performed

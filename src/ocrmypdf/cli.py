@@ -176,6 +176,12 @@ Online documentation is located at:
         "sensible DPI, this option will be required.",
     )
     parser.add_argument(
+        '--output-dpi',
+        metavar='DPI',
+        type=numeric(int, 1),
+        help="Limit the resolution of images in the output PDF after OCR.",
+    )
+    parser.add_argument(
         '--output-type',
         choices=['auto', 'pdfa', 'pdf', 'pdfa-1', 'pdfa-2', 'pdfa-3', 'none'],
         default='auto',
@@ -329,6 +335,11 @@ Online documentation is located at:
         action='store_true',
         help="Clean page as above, and incorporate the cleaned image in the final "
         "PDF.  Might remove desired content.",
+    )
+    preprocessing.add_argument(
+        '--force-grayscale',
+        action='store_true',
+        help="Convert color pages to contrast-preserving grayscale in the final PDF",
     )
     preprocessing.add_argument(
         '--unpaper-args',

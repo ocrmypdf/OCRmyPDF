@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2023 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Sviatoslav Barbutsa
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -28,10 +29,12 @@ from pikepdf import Pdf
 
 from ocrmypdf._annots import remove_broken_goto_annotations
 from ocrmypdf._concurrent import Executor, setup_executor
+from ocrmypdf._grayscale import convert_to_grayscale
 from ocrmypdf._jobcontext import PageContext, PdfContext
 from ocrmypdf._logging import PageNumberFilter
 from ocrmypdf._metadata import PikepdfProgress
 from ocrmypdf._options import OcrOptions
+from ocrmypdf._output_dpi import downsample_output_images
 from ocrmypdf._pageboxes import _format_pages
 from ocrmypdf._pipeline import (
     FinishedPdf,
@@ -523,6 +526,10 @@ def process_page(page_context: PageContext) -> PageImages:
     if not page_is_lossless(page_context):
         assert preprocess_out
         visible_image_out = undo_visible_page_oversampling(preprocess_out, page_context)
+        if options.force_grayscale:
+            visible_image_out = convert_to_grayscale(
+                visible_image_out, page_context.get_path('grayscale.png')
+            )
         if should_visible_page_image_use_jpg(page_context.pageinfo):
             visible_image_out = create_visible_page_jpg(visible_image_out, page_context)
         filtered_image = page_context.plugin_manager.filter_page_image(
@@ -548,14 +555,18 @@ def process_page(page_context: PageContext) -> PageImages:
 def postprocess(pdf_file: Path, context: PdfContext, executor: Executor) -> FinishedPdf:
     """Postprocess the PDF file.
 
-    Repairs broken annotations, then produces the output file of the
-    requested type with `finish_output_pdf`.
+    Repair broken annotations and apply the requested image resolution
+    before producing the output file with `finish_output_pdf`.
     """
     with Pdf.open(pdf_file, conversion_mode='explicit') as pdf:
-        fix_annots = context.get_path('fix_annots.pdf')
-        if remove_broken_goto_annotations(pdf):
-            pdf.save(fix_annots)
-            pdf_out = fix_annots
+        changed = remove_broken_goto_annotations(pdf)
+        if context.options.output_dpi and downsample_output_images(
+            pdf, context.options.output_dpi
+        ):
+            changed = True
+        if changed:
+            pdf_out = context.get_path('postprocessed.pdf')
+            pdf.save(pdf_out)
         else:
             pdf_out = pdf_file
     return finish_output_pdf(pdf_out, context, executor)
