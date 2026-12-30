@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -140,6 +141,30 @@ def test_jpeg_quality_parameter_reaches_options():
         input_file='test.pdf', output_file='output.pdf', parser=parser, jpeg_quality=10
     )
     assert options.jpeg_quality == 10
+
+
+def test_jpeg_quality_does_not_set_ghostscript_jpeg_quality():
+    """jpeg_quality is for the optimizer only, as on the command line."""
+    from ocrmypdf.api import create_options, setup_plugin_infrastructure
+    from ocrmypdf.cli import get_parser
+
+    setup_plugin_infrastructure()
+    parser = get_parser()
+
+    options = create_options(
+        input_file='test.pdf', output_file='output.pdf', parser=parser, jpeg_quality=40
+    )
+    assert options.ghostscript.jpeg_quality is None
+
+    options = create_options(
+        input_file='test.pdf',
+        output_file='output.pdf',
+        parser=parser,
+        jpeg_quality=40,
+        ghostscript_jpeg_quality=60,
+    )
+    assert options.ghostscript.jpeg_quality == 60
+    assert options.jpeg_quality == 40
 
 
 def test_jpg_quality_parameter_deprecated_alias():
