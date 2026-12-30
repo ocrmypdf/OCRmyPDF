@@ -18,12 +18,11 @@ import logging
 import os
 import shutil
 import sys
-import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
-
-import pikepdf
 
 try:
     import cyclopts
@@ -46,6 +45,7 @@ from ocrmypdf._watcher_security import (
     is_safe_write_target,
     resolve_critical_paths,
 )
+from ocrmypdf._watcher_settle import SettleChecker, SettledFile
 
 # pylint: disable=logging-format-interpolation
 app = cyclopts.App(name="ocrmypdf-watcher")
@@ -159,57 +159,41 @@ def apply_conflict_policy(path: Path, policy: ConflictPolicy) -> Path | None:
         counter += 1
 
 
-def wait_for_file_ready(
-    file_path: Path, poll_new_file_seconds: int, retries_loading_file: int
-):
-    """Wait until a new file can be opened as a PDF; return False to skip it."""
-    # This loop waits to make sure that the file is completely loaded on
-    # disk before attempting to read. Docker sometimes will publish the
-    # watchdog event before the file is actually fully on disk, causing
-    # pikepdf to fail.
-
-    tries = retries_loading_file + 1
-    while tries:
-        try:
-            with pikepdf.Pdf.open(file_path, conversion_mode='explicit') as pdf:
-                log.debug(f"{file_path} ready with {pdf.pages} pages")
-                return True
-        except pikepdf.PasswordError as e:
-            # PasswordError derives from Exception, not PdfError, so it must be
-            # caught explicitly. Waiting cannot produce the password, so give up
-            # immediately rather than burning the retry budget.
-            log.error(f"File {file_path} is password protected, skipping")
-            log.debug("Exception was", exc_info=e)
-            return False
-        except (FileNotFoundError, OSError) as e:
-            log.info(f"File {file_path} is not ready yet")
-            log.debug("Exception was", exc_info=e)
-            time.sleep(poll_new_file_seconds)
-            tries -= 1
-        except pikepdf.PdfError as e:
-            log.info(f"File {file_path} is not full written yet")
-            log.debug("Exception was", exc_info=e)
-            time.sleep(poll_new_file_seconds)
-            tries -= 1
-
-    return False
+def add_new_file(
+    checker: SettleChecker,
+    file_path: Path,
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    output_structure: OutputStructure,
+    on_conflict: ConflictPolicy,
+) -> None:
+    """Hand a new file to the settle checker, unless it will not be processed."""
+    if not is_safe_regular_file(file_path, input_dir):
+        log.warning(f'Ignoring {file_path}: not a regular file within {input_dir}')
+        return
+    # A file that will be skipped should not cost the wait
+    output = get_output_path(output_dir, input_dir, file_path, output_structure)
+    if apply_conflict_policy(output, on_conflict) is None:
+        log.info(f'Skipping {file_path}: output {output} already exists')
+        return
+    checker.add(file_path)
 
 
 def execute_ocrmypdf(
     *,
-    file_path: Path,
+    settled: SettledFile,
     input_dir: Path,
     archive_dir: Path,
     output_dir: Path,
     ocrmypdf_kwargs: dict[str, Any],
     on_success_delete: bool,
     on_success_archive: bool,
-    poll_new_file_seconds: int,
-    retries_loading_file: int,
     output_structure: OutputStructure,
     on_conflict: ConflictPolicy,
 ):
     """OCR one file from the input directory, then delete or archive it."""
+    file_path = settled.path
     # Re-check right before use to shrink the TOCTOU window: reject symlinks and
     # non-regular files, and anything that resolves outside the watched tree.
     if not is_safe_regular_file(file_path, input_dir):
@@ -218,19 +202,12 @@ def execute_ocrmypdf(
 
     log.info("-" * 20)
 
-    # Settle the destination before waiting for the file: a skipped file should
-    # cost neither the wait nor the OCR run.
     intended_output = get_output_path(
         output_dir, input_dir, file_path, output_structure
     )
     output_path = apply_conflict_policy(intended_output, on_conflict)
     if output_path is None:
         log.info(f'Skipping {file_path}: output {intended_output} already exists')
-        return
-
-    log.info(f'New file: {file_path}. Waiting until fully written...')
-    if not wait_for_file_ready(file_path, poll_new_file_seconds, retries_loading_file):
-        log.info(f"Gave up waiting for {file_path} to become ready")
         return
 
     if not is_safe_write_target(output_path, output_dir):
@@ -254,7 +231,14 @@ def execute_ocrmypdf(
         )
     )
     if exit_code == 0:
-        if on_success_delete:
+        if (on_success_delete or on_success_archive) and settled.cut_off:
+            log.warning(f'OCR is done. Keeping {file_path}, because it is cut off')
+        elif (on_success_delete or on_success_archive) and settled.has_changed():
+            log.warning(
+                f'OCR is done. Keeping {file_path}, because it changed during OCR '
+                'and the output may be out of date'
+            )
+        elif on_success_delete:
             log.info(f'OCR is done. Deleting: {file_path}')
             file_path.unlink()
         elif on_success_archive:
@@ -328,6 +312,19 @@ class PdfFilter(DefaultFilter):
             return False
         name = Path(path).name
         return any(fnmatch.fnmatch(name, pattern) for pattern in self._patterns)
+
+
+@contextmanager
+def log_errors(path: Path | str) -> Iterator[None]:
+    """Log any error while processing a file, and carry on.
+
+    A watched folder is unattended, so no single bad file may take the watcher
+    down with it.
+    """
+    try:
+        yield
+    except Exception:  # noqa: BLE001
+        log.exception(f"Error while processing {path}, continuing")
 
 
 @app.default
@@ -409,9 +406,17 @@ def main(
         int,
         cyclopts.Parameter(
             env_var='OCR_POLL_NEW_FILE_SECONDS',
-            help='Seconds to wait before polling a new file',
+            help='Seconds between looks at new files, and before an incomplete '
+            'file is checked again. The latter wait doubles after each check',
         ),
     ] = 1,
+    settle_seconds: Annotated[
+        int,
+        cyclopts.Parameter(
+            env_var='OCR_SETTLE_SECONDS',
+            help='Seconds that a new file must stay unchanged before it is opened',
+        ),
+    ] = 5,
     use_polling: Annotated[
         bool,
         cyclopts.Parameter(
@@ -423,7 +428,8 @@ def main(
         int,
         cyclopts.Parameter(
             env_var='OCR_RETRIES_LOADING_FILE',
-            help='Number of times to retry loading a file before giving up',
+            help='Number of times to check an incomplete file again before '
+            'processing what can be read of it',
         ),
     ] = 5,
     loglevel: Annotated[
@@ -487,6 +493,7 @@ def main(
         f"DESKEW: {deskew}\n"
         f"ARGS: {ocr_json_settings}\n"
         f"POLL_NEW_FILE_SECONDS: {poll_new_file_seconds}\n"
+        f"SETTLE_SECONDS: {settle_seconds}\n"
         f"RETRIES_LOADING_FILE: {retries_loading_file}\n"
         f"USE_POLLING: {use_polling}\n"
         f"LOGLEVEL: {loglevel.value}"
@@ -534,27 +541,48 @@ def main(
         'ocrmypdf_kwargs': ocrmypdf_kwargs(json_settings, deskew),
         'on_success_delete': on_success_delete,
         'on_success_archive': on_success_archive,
-        'poll_new_file_seconds': poll_new_file_seconds,
-        'retries_loading_file': retries_loading_file,
         'output_structure': output_structure,
         'on_conflict': on_conflict,
     }
 
+    checker = SettleChecker(
+        settle_seconds=settle_seconds,
+        retry_seconds=poll_new_file_seconds,
+        retries=retries_loading_file,
+    )
+    is_new_pdf = PdfFilter(patterns.split(','))
+    if loglevel != LoggingLevelEnum.DEBUG:
+        # It reports every batch of changes, including those we ignore
+        logging.getLogger('watchfiles').setLevel(logging.WARNING)
+
     print(f"Watching {input_dir} for new PDFs. Press Ctrl+C to exit.")
     try:
+        # The filter is applied here, not by watch(), which does not return while
+        # all changes are filtered out. A file that is being written would then
+        # hold up the files that are ready.
         for changes in watch(
             input_dir,
-            watch_filter=PdfFilter(patterns.split(',')),
+            watch_filter=None,
             force_polling=use_polling,
             recursive=True,
+            rust_timeout=max(100, poll_new_file_seconds * 1000),
+            yield_on_timeout=True,
         ):
-            for _change, path in changes:
-                try:
-                    execute_ocrmypdf(file_path=Path(path), **settings)
-                except Exception:  # noqa: BLE001
-                    # A watched folder is unattended, so no single bad file may
-                    # take the watcher down with it. Log and keep watching.
-                    log.exception(f"Error while processing {path}, continuing")
+            for change, path in changes:
+                if not is_new_pdf(change, path):
+                    continue
+                with log_errors(path):
+                    add_new_file(
+                        checker,
+                        Path(path),
+                        input_dir=input_dir,
+                        output_dir=output_dir,
+                        output_structure=output_structure,
+                        on_conflict=on_conflict,
+                    )
+            while (settled := checker.next_ready()) is not None:
+                with log_errors(settled.path):
+                    execute_ocrmypdf(settled=settled, **settings)
     except KeyboardInterrupt:
         pass
 
