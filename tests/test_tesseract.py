@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Ludovic Berset
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -17,7 +18,11 @@ import ocrmypdf
 from ocrmypdf import pdfinfo
 from ocrmypdf._exec import tesseract
 from ocrmypdf._options import OcrOptions
-from ocrmypdf.builtin_plugins.tesseract_ocr import _thresholding_method_converter
+from ocrmypdf.builtin_plugins.tesseract_ocr import (
+    TesseractOcrEngine,
+    _thresholding_method_converter,
+)
+from ocrmypdf.cli import get_options_and_plugins
 from ocrmypdf.exceptions import BadArgsError, ExitCode, MissingDependencyError
 
 from .conftest import RENDERERS, check_ocrmypdf, run_ocrmypdf, run_ocrmypdf_api
@@ -445,6 +450,37 @@ def test_tesseract_argv_thresholding(
         if value.startswith('thresholding_method=')
     ]
     assert settings == ([] if expected is None else [expected])
+
+
+@pytest.mark.parametrize(
+    'thresholding_name, expected',
+    [
+        ('auto', []),
+        ('adaptive-otsu', ['thresholding_method=1']),
+        ('sauvola', ['thresholding_method=2']),
+    ],
+)
+def test_tesseract_deskew_thresholding(
+    thresholding_name, expected, monkeypatch, resources, outpdf
+):
+    """The thresholding method also applies when measuring skew."""
+    captured = []
+
+    def fake_run(args, **kwargs):
+        captured.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=b'Deskew angle: 0.0000')
+
+    monkeypatch.setattr(tesseract, 'run', fake_run)
+    monkeypatch.setattr(tesseract, 'has_thresholding', lambda: True)
+    input_file = resources / 'crom.png'
+    options, _plugin_manager = get_options_and_plugins(
+        ['--tesseract-thresholding', thresholding_name, str(input_file), str(outpdf)]
+    )
+
+    TesseractOcrEngine.get_deskew(input_file, options)
+
+    assert len(captured) == 1, "expected exactly one tesseract invocation"
+    assert _argv_values(captured[0], '-c') == expected
 
 
 @pytest.mark.parametrize('builder', ['hocr', 'pdf'])

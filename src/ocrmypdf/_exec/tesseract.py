@@ -266,14 +266,15 @@ def get_deskew(
     engine_mode: int | None,
     timeout: float,
     omp_thread_limit: int | None = None,
+    thresholding: ThresholdingMethod = ThresholdingMethod.AUTO,
 ) -> float:
     """Gets angle to deskew this page, in degrees."""
-    args_tesseract = tess_base_args(languages, engine_mode) + [
-        '--psm',
-        '2',
-        fspath(input_file),
-        'stdout',
-    ]
+    args_tesseract = tess_base_args(languages, engine_mode) + ['--psm', '2']
+
+    if thresholding != ThresholdingMethod.AUTO and has_thresholding():
+        args_tesseract.extend(['-c', f'thresholding_method={thresholding}'])
+
+    args_tesseract.extend([fspath(input_file), 'stdout'])
 
     try:
         p = run(

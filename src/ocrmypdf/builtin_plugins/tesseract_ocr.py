@@ -444,6 +444,7 @@ class TesseractOcrEngine(OcrEngine):
             engine_mode=options.tesseract.oem,
             timeout=options.tesseract.non_ocr_timeout,
             omp_thread_limit=options.tesseract.omp_thread_limit,
+            thresholding=options.tesseract.thresholding,
         )
 
     @staticmethod
