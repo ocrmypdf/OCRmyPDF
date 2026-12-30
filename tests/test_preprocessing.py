@@ -257,7 +257,8 @@ def test_oversample_deskew_visible_resolution(
         assert report.verdict == 'pass', report.summary()
 
 
-def test_oversample_deskew_userunit(outdir, monkeypatch):
+@pytest.mark.parametrize('rasterizer', ['pypdfium', 'ghostscript'])
+def test_oversample_deskew_userunit(rasterizer, outdir, monkeypatch):
     """The visible-image hook gets the ordinary page DPI even with /UserUnit."""
     scan = outdir / 'userunit.png'
     image = Image.new('L', (600, 360), 255)
@@ -269,7 +270,10 @@ def test_oversample_deskew_userunit(outdir, monkeypatch):
         pdf.pages[0].obj.UserUnit = 2
         pdf.save(source, min_version='1.6')
 
-    for oversample, ocr_size in [(0, (300, 180)), (360, (1800, 1080))]:
+    for oversample, ocr_size in [
+        (0, (600, 360)),
+        (360, (1800, 1080) if rasterizer == 'pypdfium' else (3600, 2160)),
+    ]:
         output = outdir / f'userunit-{oversample}.pdf'
         ocr_log = output.with_suffix('.ocr.log')
         visible_log = output.with_suffix('.visible.log')
@@ -279,6 +283,8 @@ def test_oversample_deskew_userunit(outdir, monkeypatch):
             source,
             output,
             '--deskew',
+            '--rasterizer',
+            rasterizer,
             '--oversample',
             str(oversample),
             '--plugin',
@@ -291,11 +297,11 @@ def test_oversample_deskew_userunit(outdir, monkeypatch):
         assert proc.returncode == 0, proc.stderr
         assert tuple(map(int, ocr_log.read_text().split()[:2])) == ocr_size
         width, height, dpi_x, dpi_y = map(float, visible_log.read_text().split())
-        assert (width, height) == (300, 180)
+        assert (width, height) == (600, 360)
         assert (dpi_x, dpi_y) == pytest.approx((120, 120), abs=0.05)
         page = PdfInfo(output)[0]
         assert (float(page.width_inches), float(page.height_inches)) == (10, 6)
-        assert (page.images[0].width, page.images[0].height) == (300, 180)
+        assert (page.images[0].width, page.images[0].height) == (600, 360)
 
 
 def test_very_high_dpi(resources, outpdf):

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import stat
@@ -480,10 +481,7 @@ def get_page_square_dpi(
 
 
 def get_canvas_square_dpi(
-    page_context: PageContext,
-    image_dpi: Resolution | None = None,
-    *,
-    include_oversample: bool = True,
+    page_context: PageContext, image_dpi: Resolution | None = None
 ) -> Resolution:
     """Get the DPI when we require xres == yres, in Postscript units.
 
@@ -492,15 +490,15 @@ def get_canvas_square_dpi(
     the physical units of the page.
     """
     pageinfo = page_context.pageinfo
+    options = page_context.options
     if not image_dpi:
         image_dpi = pageinfo.dpi
-    oversample = page_context.options.oversample if include_oversample else 0
     units = float(
         max(
             image_dpi.x or VECTOR_PAGE_DPI,
             image_dpi.y or VECTOR_PAGE_DPI,
             _vector_page_dpi(pageinfo),
-            oversample or 0.0,
+            options.oversample or 0.0,
         )
     )
     return Resolution(units, units)
@@ -1062,19 +1060,21 @@ def undo_visible_page_oversampling(image: Path, page_context: PageContext) -> Pa
     if not options.oversample or options.is_force_mode:
         return image
 
-    image_dpi = calculate_image_dpi(page_context)
-    canvas_dpi = get_canvas_square_dpi(
-        page_context, image_dpi, include_oversample=False
-    ).to_scalar()
-    page_dpi = get_page_square_dpi(page_context, image_dpi, include_oversample=False)
-    if options.oversample <= min(canvas_dpi, page_dpi.to_scalar()):
-        return image
-
-    # The canvas controls the pixel dimensions. Use the normal page DPI for
-    # the image metadata, since /UserUnit can scale it independently.
-    scale = min(1.0, canvas_dpi / options.oversample)
+    pageinfo = page_context.pageinfo
+    page_dpi = get_page_square_dpi(
+        page_context, calculate_image_dpi(page_context), include_oversample=False
+    )
+    # The page DPI is per user unit. Compare areas, since the image may be rotated.
+    userunit = float(pageinfo.userunit) or 1.0
+    normal_area = (
+        float(pageinfo.width_inches * pageinfo.height_inches)
+        * (page_dpi.to_scalar() / userunit) ** 2
+    )
     with Image.open(image) as original:
         width, height = original.size
+        scale = math.sqrt(normal_area / (width * height))
+        if scale > 0.99:  # not oversampled, except for rounding to whole pixels
+            return image
         size = max(1, round(width * scale)), max(1, round(height * scale))
         reduced = downsample_image(original, size)
         output_file = page_context.get_path('visible.png')
