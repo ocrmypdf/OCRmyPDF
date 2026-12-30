@@ -189,7 +189,8 @@ def _fix_palette_soft_masks(pdf_file: Path) -> None:
                 mask = image.get(pikepdf.Name.SMask)
                 if mask is not None:
                     mask.BitsPerComponent = 8
-                    mask.DecodeParms.BitsPerComponent = 8
+                    if pikepdf.Name.DecodeParms in mask:
+                        mask.DecodeParms.BitsPerComponent = 8
         pdf.save(pdf_file)
 
 
