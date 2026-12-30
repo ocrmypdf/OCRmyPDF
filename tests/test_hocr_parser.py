@@ -253,6 +253,37 @@ class TestHocrParserBasic:
         assert len(page.lines) == 1
         assert [word.text for word in page.words] == expected
 
+    @pytest.mark.parametrize('in_paragraph', [True, False])
+    @pytest.mark.parametrize(
+        ('outer', 'inner'), [('ocr_line', 'ocrx_line'), ('ocrx_line', 'ocr_line')]
+    )
+    def test_nested_lines_do_not_repeat_words(
+        self, tmp_path, outer, inner, in_paragraph
+    ):
+        """An engine-specific line may wrap, or be wrapped by, a regular line."""
+        block = f"""
+            <span class="{outer}" title="bbox 10 10 110 40">
+              <span class="{inner}" title="bbox 10 10 110 40">
+                <span class="ocrx_word" title="bbox 10 10 110 40">Once</span>
+              </span>
+            </span>
+            <span class="ocr_line" title="bbox 10 50 110 80">
+              <span class="ocrx_word" title="bbox 10 50 110 80">Next</span>
+            </span>"""
+        if in_paragraph:
+            block = f'<p class="ocr_par" title="bbox 0 0 500 500">{block}</p>'
+        hocr_file = tmp_path / "nested_lines.hocr"
+        hocr_file.write_text(
+            f"""<html><body><div class="ocr_page" title="bbox 0 0 500 500">
+            {block}</div></body></html>""",
+            encoding='utf-8',
+        )
+
+        page = HocrParser(hocr_file).parse()
+
+        assert len(page.lines) == 2
+        assert [word.text for word in page.words] == ['Once', 'Next']
+
     def test_parse_word_confidence(self, simple_hocr):
         parser = HocrParser(simple_hocr)
         page = parser.parse()

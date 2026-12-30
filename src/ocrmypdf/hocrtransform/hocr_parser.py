@@ -285,20 +285,18 @@ class HocrParser:
             language=language,
         )
 
-        # Parse child lines
-        line_classes = {
-            'ocr_line',
-            'ocr_header',
-            'ocr_footer',
-            'ocr_caption',
-            'ocr_textfloat',
-        }
-        for span_elem in par_elem.iterfind(self._xpath('span')):
-            elem_class = span_elem.attrib.get('class', '')
-            if elem_class in line_classes:
-                line = self._parse_line(span_elem, elem_class, direction, language)
+        # Parse child lines. A line takes all the words inside it, so do not
+        # descend into one: a line nested in it would repeat those words.
+        pending = list(reversed(par_elem))
+        while pending:
+            elem = pending.pop()
+            elem_class = elem.attrib.get('class', '')
+            if elem.tag == f'{self._xmlns}span' and elem_class in OcrClass.LINE_TYPES:
+                line = self._parse_line(elem, elem_class, direction, language)
                 if line is not None:
                     paragraph.children.append(line)
+            else:
+                pending.extend(reversed(elem))
 
         # Return None if paragraph is empty
         if not paragraph.children:
