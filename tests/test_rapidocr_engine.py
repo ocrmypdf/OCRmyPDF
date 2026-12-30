@@ -1021,6 +1021,14 @@ class TestLanguages:
         with pytest.raises(BadArgsError):
             rec_model_for_languages(['xyz'])
 
+    @pytest.mark.parametrize('lang', ['kat', 'vie'])
+    def test_languages_no_model_reads(self, lang):
+        # RapidOCR's 'ka' model reads Kannada, not Georgian. None has the
+        # Vietnamese letters with tone marks, and they would be left out.
+        assert lang not in rapidocr_ocr.RapidOcrEngine.languages(None)
+        with pytest.raises(BadArgsError, match=lang):
+            rec_model_for_languages([lang])
+
     def test_languages_lists_tesseract_codes(self):
         langs = rapidocr_ocr.RapidOcrEngine.languages(None)
         assert {'eng', 'deu', 'chi_sim', 'jpn', 'kor', 'rus', 'ara'} <= langs
@@ -1144,6 +1152,17 @@ class TestModelDownloadFailure:
             rapidocr_engine._get_engine(
                 rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['kor']))
             )
+
+    def test_missing_package(self, failing, monkeypatch):
+        # RapidOCR looks for python-bidi only when it loads the Arabic model
+        monkeypatch.setattr(
+            failing, 'error', ModuleNotFoundError("needs 'python-bidi'")
+        )
+        with pytest.raises(MissingDependencyError, match="python-bidi") as excinfo:
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['ara']))
+            )
+        assert 'ocrmypdf[rapidocr]' in str(excinfo.value)
 
     def test_programming_errors_not_hidden(self, failing, monkeypatch):
         monkeypatch.setattr(failing, 'error', KeyError('bug'))
