@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2024 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Jonas Walti
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -131,6 +132,19 @@ def test_broken_destination_is_disabled(trivial, caplog):
     assert Name.A in trivial.pages[0].Annots[0], "only /D is removed"
     assert 'non-existent named destination' in caplog.text
     assert 'page 1' in caplog.text
+
+
+def test_catalog_destination_is_kept_alongside_name_tree(trivial):
+    """A name object refers to the catalog /Dests dictionary, unlike a string."""
+    add_named_destinations(trivial)
+    trivial.Root.Dests = Dictionary(Chapter=Array([trivial.pages[0].obj, Name.Fit]))
+    link = link_annot(trivial, A=Dictionary(S=Name.GoTo, D=Name.Chapter))
+    broken = link_annot(trivial, A=Dictionary(S=Name.GoTo, D=String('Chapter')))
+    trivial.pages[0].Annots = Array([link, broken])
+
+    assert remove_broken_goto_annotations(trivial) is True
+    assert link.A[Name.D] == Name.Chapter
+    assert Name.D not in broken.A
 
 
 def test_explicit_destination_array_is_kept(trivial):

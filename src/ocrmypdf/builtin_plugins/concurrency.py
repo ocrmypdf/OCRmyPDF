@@ -220,7 +220,11 @@ class ConsoleOwnerRichProgressBar(RichProgressBar):
 
     def __init__(self, *, disable: bool = False, **kwargs):
         """Claim the shared console, disabling this bar if another owns it."""
-        self._owns_console = _console_owner_lock.acquire(blocking=False)
+        if kwargs.get('total') == 0:
+            # Empty bars are not shown, so must not keep the console from others
+            self._owns_console = False
+        else:
+            self._owns_console = _console_owner_lock.acquire(blocking=False)
         try:
             super().__init__(
                 console=RICH_CONSOLE,
