@@ -253,5 +253,6 @@ class SettleChecker:
         elif last_try and self._retries:
             log.info(f'{path} is damaged, but can be repaired. Processing it')
         else:
-            log.info(f'{path} is complete ({pages} pages). Processing it')
+            count = '1 page' if pages == 1 else f'{pages} pages'
+            log.info(f'{path} is complete ({count}). Processing it')
         return settled
