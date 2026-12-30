@@ -424,6 +424,90 @@ class TestConversion:
         assert line.textangle is None
         assert ocr_tree_to_text(page) == "我们可\n"
 
+    def test_divided_word_is_joined(self):
+        # RapidOCR ends a word where the next character is far away, as after
+        # the wide 'm' of this bold heading.
+        boxes = [rect(124, 229, 427, 256)]
+        words = (
+            (
+                ('1.', 1.0, rect(128, 229, 156, 256)),
+                ('Calibration', 1.0, rect(164, 229, 323, 256)),
+                ('m', 0.5, rect(340, 229, 355, 256)),
+                ('odel', 1.0, rect(367, 229, 427, 256)),
+            ),
+        )
+        page = convert(boxes, ("1. Calibration model",), words)
+        *_, model = page.lines[0].words
+        assert [w.text for w in page.lines[0].words] == ['1.', 'Calibration', 'model']
+        assert (model.bbox.left, model.bbox.right) == (340, 427)
+        # The mean of its characters' scores
+        assert model.confidence == pytest.approx(0.9)
+
+    def test_words_in_cjk_line_are_joined(self):
+        # RapidOCR returns each character of a line with CJK as a word
+        text = '使用 Python 3.12 编写'
+        left = [150, 182, 234, 256, 277, 298, 319, 340, 368, 392, 408, 429, 470, 504]
+        right = [178, 212, 256, 277, 298, 319, 340, 364, 392, 408, 429, 456, 498, 532]
+        words = (
+            tuple(
+                (char, 1.0, rect(x0, 146, x1, 196))
+                for char, x0, x1 in zip(text.replace(' ', ''), left, right, strict=True)
+            ),
+        )
+        page = convert([rect(135, 146, 759, 196)], (text,), words, language='chi_sim')
+        line = page.lines[0].words
+        assert [w.text for w in line] == ['使', '用', 'Python', '3.12', '编', '写']
+        assert line[2].bbox.left == 234
+        assert line[2].bbox.right == 355.5  # leaves room for the space after it
+        assert (line[3].bbox.left, line[3].bbox.right) == (368, 456)
+
+    def test_divided_word_is_joined_in_vertical_line(self):
+        words = (
+            (
+                ('sum', 1.0, rect(400, 850, 450, 1000)),
+                ('mary', 1.0, rect(400, 1010, 450, 1200)),
+                ('two', 1.0, rect(400, 1250, 450, 1400)),
+            ),
+        )
+        page = convert([rect(400, 840, 450, 1600)], ("summary two",), words)
+        summary, two = page.lines[0].words
+        assert (summary.text, two.text) == ('summary', 'two')
+        assert (summary.bbox.top, summary.bbox.bottom) == (850, 1200)
+
+    def test_right_to_left_words(self):
+        # RapidOCR returns words as seen on the page: from left to right, and
+        # spelled backwards. The last of these is also divided.
+        text = 'رقم 2026 السلام'
+        words = (
+            (
+                ('مالسلا'[:3], 1.0, rect(140, 110, 200, 169)),
+                ('مالسلا'[3:], 1.0, rect(210, 110, 260, 169)),
+                ('2026', 1.0, rect(300, 110, 400, 169)),
+                ('مقر', 1.0, rect(440, 110, 549, 169)),
+            ),
+        )
+        page = convert([rect(135, 110, 554, 169)], (text,), words, language='ara')
+        line = page.lines[0].words
+        assert [w.text for w in line] == text.split()
+        assert [(w.bbox.left, w.bbox.right) for w in line] == [
+            (440, 549),
+            (300, 400),
+            (140, 260),
+        ]
+
+    @pytest.mark.parametrize(
+        'texts', [['one'], ['one', 'twothree'], ['one', '', 'two']]
+    )
+    def test_word_results_that_do_not_fit_the_text(self, texts):
+        words = (
+            tuple(
+                (word, 1.0, rect(100 + 200 * n, 100, 250 + 200 * n, 150))
+                for n, word in enumerate(texts)
+            ),
+        )
+        page = convert([rect(100, 100, 700, 150)], ("one two three",), words)
+        assert [w.text for w in page.lines[0].words] == [t for t in texts if t]
+
     def test_abutting_words_are_separated(self):
         # RapidOCR's word boxes divide the line between its words, so
         # neighbours can touch. The renderer appends a space to each word;
@@ -1289,6 +1373,32 @@ class TestRendering:
         page = convert([rect(400, 840, 450, 1600)], ("one two three",))
         text = pdftotext(self.render(page, tmp_path))
         assert text.split() == ['one', 'two', 'three']
+
+    @pytest.mark.parametrize(
+        ('text', 'pieces', 'language'),
+        [
+            ('Calibration model', ['Calibration', 'm', 'odel'], 'eng'),
+            ('Version 3.12 版', [*'Version3.12版'], 'chi_sim'),
+            ('السلام عليكم', ['مكيلع', 'مالسلا'], 'ara'),
+        ],
+    )
+    def test_words_can_be_found(self, tmp_path, pdftotext, text, pieces, language):
+        # One place for each character, with a space between pieces
+        ends = list(itertools.accumulate(len(piece) + 1 for piece in pieces))
+        words = tuple(
+            (piece, 0.9, rect(100 + 30 * (end - len(piece)), 100, 100 + 30 * end, 150))
+            for piece, end in zip(pieces, ends, strict=True)
+        )
+        page = convert(
+            [rect(100, 100, 130 + 30 * ends[-1], 150)],
+            (text,),
+            (words,),
+            language=language,
+        )
+        found = pdftotext(self.render(page, tmp_path))
+        # Leave out the marks that pdftotext puts around right-to-left text
+        found = re.sub('[\u202a-\u202e]', '', found)
+        assert found.split() == text.split()
 
 
 @needs_rapidocr
