@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -938,17 +939,21 @@ def test_optimize_output_unchanged_by_png_repackaging(resources, outdir, monkeyp
     assert via_repackaging == via_pillow
 
 
-def _pdf_with_jpeg(width=64, height=64):
-    """A one-image PDF whose image is a DeviceRGB JPEG."""
+def _pdf_with_jpeg(width=64, height=64, mode='RGB'):
+    """A one-image PDF whose image is a JPEG, in DeviceRGB unless mode is given."""
     buf = BytesIO()
-    Image.new('RGB', (width, height), 'red').save(buf, format='JPEG')
+    Image.new(mode, (width, height), 'red').save(buf, format='JPEG')
     pdf = pikepdf.new()
     image = pikepdf.Stream(pdf, buf.getvalue())
     image.Subtype = Name.Image
     image.Width = width
     image.Height = height
     image.BitsPerComponent = 8
-    image.ColorSpace = Name.DeviceRGB
+    image.ColorSpace = {
+        'L': Name.DeviceGray,
+        'RGB': Name.DeviceRGB,
+        'CMYK': Name.DeviceCMYK,
+    }[mode]
     image.Filter = Name.DCTDecode
     return pdf, image
 
@@ -957,6 +962,47 @@ def _optimize_options(level):
     return SimpleNamespace(
         optimize=level, extra_attrs={}, jpeg_quality=75, png_quality=70
     )
+
+
+@pytest.mark.parametrize('mode', ['L', 'RGB', 'CMYK'])
+@pytest.mark.parametrize('mask', ['SMask', 'Mask'])
+def test_jpeg_with_mask_is_extracted_as_jpeg(tmp_path, mode, mask):
+    """The mask stays in the PDF, so it must not be applied to the image."""
+    pdf, image = _pdf_with_jpeg(mode=mode)
+    image[f'/{mask}'] = pikepdf.Stream(
+        pdf,
+        b'\xff' * 8 * 64,
+        Subtype=Name.Image,
+        Width=64,
+        Height=64,
+        BitsPerComponent=1,
+        **({'ImageMask': True} if mask == 'Mask' else {'ColorSpace': Name.DeviceGray}),
+    )
+    result = opt.extract_image_generic(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
+    )
+    assert result is not None and result.ext == '.jpg'
+    with Image.open(opt.jpg_name(tmp_path, 1)) as im:
+        assert im.mode == mode
+
+
+@pytest.mark.parametrize(
+    'key, value',
+    [
+        # A .jpg file cannot express this, so pikepdf would decode the image
+        ('/DecodeParms', Dictionary(ColorTransform=0)),
+        # The transparent color would change when the JPEG is recompressed
+        ('/Mask', Array([254, 255, 0, 1, 0, 1])),
+    ],
+)
+def test_jpeg_that_cannot_be_recompressed_is_left_alone(tmp_path, key, value):
+    pdf, image = _pdf_with_jpeg()
+    image[key] = value
+    result = opt.extract_image_generic(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
+    )
+    assert result is None
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('level', [1, 2, 3])
