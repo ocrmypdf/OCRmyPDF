@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import random
 import zlib
@@ -1025,6 +1026,19 @@ def test_damaged_jpeg_is_left_unchanged(tmp_path, caplog, level, damage):
         if opt._already_flate_encoded(bad):  # which is lossless
             bad_out = zlib.decompress(bad_out)
         assert bad_out == bad_jpeg
+
+
+def test_jpeg_write_error_is_not_mistaken_for_damage(tmp_path, monkeypatch):
+    """A full disk, for example, must not be reported as a damaged image."""
+    in_jpg = tmp_path / 'in.jpg'
+    Image.new('RGB', (64, 64), 'red').save(in_jpg)
+
+    def disk_full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(Image.Image, 'save', disk_full)
+    with pytest.raises(OSError, match='No space left'):
+        opt._optimize_jpeg(1, in_jpg, tmp_path / 'opt.jpg', 75)
 
 
 def _pdf_with_one_bit_iccbased_image(width=64, height=64):

@@ -634,11 +634,8 @@ def _optimize_jpeg(
     xref: Xref, in_jpg: Path, opt_jpg: Path, jpeg_quality: int
 ) -> _JpegResult:
     try:
-        with Image.open(in_jpg) as im:
-            save_kwargs: dict[str, Any] = {'optimize': True}
-            if isinstance(jpeg_quality, int) and 0 < jpeg_quality <= 100:
-                save_kwargs['quality'] = jpeg_quality
-            im.save(opt_jpg, **save_kwargs)
+        im = Image.open(in_jpg)
+        im.load()
     except OSError as e:
         # Pillow does not decode damaged JPEGs, such as truncated ones, although
         # most PDF viewers show them. Like extract_images(), leave the image as
@@ -647,8 +644,13 @@ def _optimize_jpeg(
             f"xref {xref}: this JPEG image could not be optimized and was left "
             f"unchanged: {e}"
         )
-        opt_jpg.unlink(missing_ok=True)
         return _JpegResult(xref, None)
+
+    with im:
+        save_kwargs: dict[str, Any] = {'optimize': True}
+        if isinstance(jpeg_quality, int) and 0 < jpeg_quality <= 100:
+            save_kwargs['quality'] = jpeg_quality
+        im.save(opt_jpg, **save_kwargs)
 
     if opt_jpg.stat().st_size > in_jpg.stat().st_size:
         log.debug(f"xref {xref}, jpeg, made larger - skip")
