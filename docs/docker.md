@@ -57,6 +57,9 @@ if you are using Docker on macOS or Windows, where you may need to
 manually assign more resources. On Linux, all resources will be
 available automatically.
 
+If you process PDFs you did not create, limit the container's memory, CPU
+and network access as described in {ref}`untrusted-pdfs`.
+
 The underlying operating system and other details in Docker images are
 considered implementation details and **subject to change at minor
 releases**. If you are modifying the image, you should pin the version
@@ -190,7 +193,15 @@ USER root
 # Example: add Italian
 RUN apt-get update && apt-get install -y tesseract-ocr-ita
 USER app
+# Build the model OCRmyPDF uses to estimate OCR accuracy in Italian
+RUN python -m ocrmypdf.quality build ita
 :::
+
+The last step builds the model behind the {ref}`estimate of OCR accuracy
+<accuracy>` for the added language, as the image does for its own languages.
+Without it, the model is built the first time the language is used, and
+cached in the `app` user's home. A container running as another user cannot
+save it there, so it builds the model again on each run.
 
 To install language packs (training data) such as the
 [tessdata\_best](https://github.com/tesseract-ocr/tessdata_best) suite

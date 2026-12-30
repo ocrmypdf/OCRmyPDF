@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
 # SPDX-License-Identifier: MPL-2.0
 
-"""Security checks for the watched-folder helper (``misc/watcher.py``).
+"""Security checks for the folder watcher (:mod:`ocrmypdf.watcher`).
 
 The watcher exposes three *data* directories -- input, output and archive --
 that may be writable by less-privileged users, and it drives OCRmyPDF using
@@ -12,11 +12,8 @@ the current working directory, the data directories must never overlap the
 code/interpreter zone.
 
 These helpers enforce a "Harvard architecture": data and code never comingle.
-They are deliberately kept in the installed package (rather than beside the
-script) so that they import identically whether the watcher is run as
-``misc/watcher.py`` or via the ``/app/watcher.py`` symlink used in the Docker
-image, and so they can be unit-tested and type-checked with the rest of the
-package.
+They are kept apart from the watcher so that they can be tested without its
+optional dependencies.
 
 Residual risks that are not portably closable and are accepted here:
 

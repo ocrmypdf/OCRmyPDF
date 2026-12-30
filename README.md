@@ -42,7 +42,7 @@ ocrmypdf                      # it's a scriptable command line program
 - Scales properly to handle files with thousands of pages.
 - Battle-tested on millions of PDFs.
 
-<img src="misc/screencast/demo.svg" alt="Demo of OCRmyPDF in a terminal session">
+<img src="misc/screencast/demo.svg" alt="Demo: a scanned PDF has no searchable text; running ocrmypdf in a terminal adds a text layer that can be searched, selected and copied in many languages">
 
 For details: please consult the [documentation](https://ocrmypdf.readthedocs.io/en/latest/).
 
@@ -156,7 +156,7 @@ In addition to the required Python version, OCRmyPDF requires external program i
 OCRmyPDF provides a plugin interface allowing its capabilities to be extended or replaced. Here are some plugins we are aware of:
 
 - [OCRmyPDF-AppleOCR](https://github.com/mkyt/ocrmypdf-AppleOCR): replaces the standard Tesseract OCR engine with Apple Vision Framework. Requires macOS.
-- [OCRmyPDF-EasyOCR](https://github.com/ocrmypdf/OCRmyPDF-EasyOCR): replaces the standard Tesseract OCR engine with EasyOCR, a newer OCR engine based on PyTorch. GPU strongly recommended.
+- [OCRmyPDF-HeOCR](https://github.com/HeOCR/heocr/tree/main/integrations/ocrmypdf-heocr): replaces the standard Tesseract OCR engine with HeOCR for Hebrew (`-l heb`), using local CPU models.
 - [OCRmyPDF-PaddleOCR](https://github.com/clefru/ocrmypdf-paddleocr): replaces the standard Tesseract OCR engine with PaddleOCR, a powerful GPU accelerated OCR engine.
 
 [paperless-ngx](https://docs.paperless-ngx.com/) provides integration of OCRmyPDF into a searchable document management system.

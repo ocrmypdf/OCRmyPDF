@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
 
 import io
 import logging
+import os
 import pickle
 import sys
 import warnings
@@ -13,11 +15,12 @@ from pathlib import Path
 
 import pytest
 from pdfminer.high_level import extract_text
+from pikepdf import Pdf
 
 import ocrmypdf
 import ocrmypdf._pipelines
 import ocrmypdf.api
-from ocrmypdf import Verbosity
+from ocrmypdf import ExitCode, Verbosity
 from ocrmypdf._logging import PageNumberFilter, RichLoggingHandler
 from ocrmypdf._options import OcrOptions
 from ocrmypdf.api import (
@@ -140,6 +143,30 @@ def test_jpeg_quality_parameter_reaches_options():
     assert options.jpeg_quality == 10
 
 
+def test_jpeg_quality_does_not_set_ghostscript_jpeg_quality():
+    """jpeg_quality is for the optimizer only, as on the command line."""
+    from ocrmypdf.api import create_options, setup_plugin_infrastructure
+    from ocrmypdf.cli import get_parser
+
+    setup_plugin_infrastructure()
+    parser = get_parser()
+
+    options = create_options(
+        input_file='test.pdf', output_file='output.pdf', parser=parser, jpeg_quality=40
+    )
+    assert options.ghostscript.jpeg_quality is None
+
+    options = create_options(
+        input_file='test.pdf',
+        output_file='output.pdf',
+        parser=parser,
+        jpeg_quality=40,
+        ghostscript_jpeg_quality=60,
+    )
+    assert options.ghostscript.jpeg_quality == 60
+    assert options.jpeg_quality == 40
+
+
 def test_jpg_quality_parameter_deprecated_alias():
     """The old 'jpg_quality' API parameter still works but warns."""
     from ocrmypdf.api import create_options, setup_plugin_infrastructure
@@ -177,6 +204,21 @@ def test_sidecar_stringio(resources: Path, outdir: Path, outpdf: Path):
     )
     s.seek(0)
     assert b'the' in s.getvalue()
+
+
+def test_sidecar_stream_without_pdf(resources: Path):
+    """Text can be extracted to memory while the PDF goes to the null device."""
+    s = BytesIO()
+    exitcode = ocrmypdf.ocr(
+        OcrOptions(
+            input_file=resources / 'ccitt.pdf',
+            output_file=os.devnull,
+            output_type='none',
+            sidecar=s,
+            ocr_engine='none',
+        )
+    )
+    assert exitcode == ExitCode.ok
 
 
 def test_hocr_api_multipage(resources: Path, outdir: Path, outpdf: Path):
@@ -376,6 +418,25 @@ def test_configure_logging_matrix(
         assert warnings.showwarning is showwarning_before
 
 
+@pytest.mark.parametrize(
+    'verbosity, show_path',
+    [
+        (Verbosity.quiet, False),
+        (Verbosity.default, False),
+        (Verbosity.debug, True),
+        (Verbosity.debug_all, True),
+    ],
+)
+def test_configure_logging_shows_source_path_only_when_verbose(
+    isolated_loggers, verbosity, show_path
+):
+    """Log lines name their source file only at -v1 and above."""
+    log = configure_logging(verbosity, plugin_manager=setup_plugin_infrastructure())
+    handler = log.handlers[-1]
+    assert isinstance(handler, RichLoggingHandler)
+    assert handler.show_path is show_path
+
+
 def test_configure_logging_without_plugin_manager_logs_to_stderr(isolated_loggers):
     """With no plugin manager there is no custom console, even if asked for one."""
     log = configure_logging(Verbosity.default, progress_bar_friendly=True)
@@ -537,6 +598,53 @@ def test_ocr_with_options_object(resources, outpdf):
     options = make_options(resources, outpdf)
     assert ocrmypdf.ocr(options, plugins=[NOOP_PLUGIN]) == ocrmypdf.ExitCode.ok
     assert outpdf.exists()
+
+
+def test_ocr_resolves_end_for_each_input(tmp_path, outpdf, outtxt):
+    job = make_options(tmp_path, outpdf, pages='end', sidecar=outtxt, ocr_engine='none')
+    with Pdf.new() as pdf:
+        for output in (outpdf, tmp_path / 'second.pdf'):
+            pdf.add_blank_page(page_size=(72, 72))
+            pdf.save(job.input_file)
+            job.output_file = output
+            ocrmypdf.ocr(job)
+    assert outtxt.read_text() == '[OCR skipped on page(s) 1]\f'
+
+
+def test_ocr_with_options_changed_between_runs(tmp_path, outpdf, caplog):
+    """A later run uses the plugin options as they are now, not as they were."""
+    job = make_options(tmp_path, outpdf, ocr_engine='none')
+    with Pdf.new() as pdf:
+        pdf.add_blank_page(page_size=(72, 72))
+        pdf.save(job.input_file)
+    ocrmypdf.ocr(job)
+    assert 'pagesegmode you selected will disable OCR' not in caplog.text
+    job.tesseract_pagesegmode = 0
+    ocrmypdf.ocr(job)
+    assert 'pagesegmode you selected will disable OCR' in caplog.text
+
+
+def test_ocr_ignores_plugin_options_read_before_a_change(tmp_path, outpdf, caplog):
+    """Reading a plugin's options does not freeze them for later runs."""
+    job = make_options(tmp_path, outpdf, ocr_engine='none')
+    with Pdf.new() as pdf:
+        pdf.add_blank_page(page_size=(72, 72))
+        pdf.save(job.input_file)
+    assert job.tesseract.pagesegmode is None
+    job.tesseract_pagesegmode = 0
+    ocrmypdf.ocr(job)
+    assert 'pagesegmode you selected will disable OCR' in caplog.text
+
+
+def test_ocr_leaves_extra_attrs_of_options_alone(tmp_path, outpdf):
+    """What one run records about itself does not reach the next one."""
+    job = make_options(tmp_path, outpdf, ocr_engine='none')
+    job.extra_attrs['some_plugin_setting'] = 'xyzzy'
+    with Pdf.new() as pdf:
+        pdf.add_blank_page(page_size=(72, 72))
+        pdf.save(job.input_file)
+    ocrmypdf.ocr(job)
+    assert job.extra_attrs == {'some_plugin_setting': 'xyzzy'}
 
 
 def test_ocr_with_options_inherits_plugins_from_options(resources, outpdf):

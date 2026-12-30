@@ -407,6 +407,93 @@ class TestFpdf2RendererWithHocr:
         assert output_path.exists()
         assert output_path.stat().st_size > 0
 
+    @pytest.mark.parametrize(
+        'content',
+        [
+            pytest.param(
+                """<span class='ocr_line' title='bbox 100 100 300 150'>
+                    <span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                    <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>
+                </span>""",
+                id='lines-without-paragraph',
+            ),
+            pytest.param(
+                """<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>""",
+                id='words-only',
+            ),
+        ],
+    )
+    def test_render_hocr_without_paragraphs(
+        self, content, multi_font_manager, tmp_path
+    ):
+        """Text is rendered when the hOCR has no ocr_par elements.
+
+        Not every OCR engine groups lines into paragraphs, and some output has
+        words with no lines at all.
+        """
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "no_paragraphs.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            f"{content}</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "no_paragraphs.pdf"
+        renderer.render(output_path)
+
+        assert extract_text(str(output_path)).strip() == 'Hello World'
+
+    def test_render_hocr_words_only_on_two_rows(self, multi_font_manager, tmp_path):
+        """Words with no lines are grouped into one line per row.
+
+        Each row is drawn as one text object, so its words share one font size
+        and baseline instead of each word being sized on its own.
+        """
+        import pikepdf
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "words_only.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            "<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>"
+            "<span class='ocrx_word' title='bbox 210 104 300 152'>World</span>"
+            "<span class='ocrx_word' title='bbox 100 300 200 350'>Second</span>"
+            "<span class='ocrx_word' title='bbox 210 300 300 350'>row</span>"
+            "</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "words_only.pdf"
+        renderer.render(output_path)
+
+        lines = extract_text(str(output_path)).split('\n')
+        assert [ln.strip() for ln in lines if ln.strip()] == [
+            'Hello World',
+            'Second row',
+        ]
+
+        with pikepdf.open(output_path) as pdf:
+            ops = pikepdf.parse_content_stream(pdf.pages[0])
+            text_objects = [op for _, op in ops if str(op) == 'BT']
+        assert len(text_objects) == 2
+
 
 class TestWordSegmentation:
     """Test that rendered PDFs have proper word segmentation for pdfminer.six."""
@@ -695,6 +782,67 @@ class TestRotatedLines:
         output_path = self._render(page, multi_font_manager, tmp_path)
         text = pdftotext(output_path)
         assert "そのまま男" in text
+
+    def test_gently_sloped_line_keeps_reading_order(
+        self, multi_font_manager, tmp_path, pdftotext
+    ):
+        """Regression test for #1812.
+
+        poppler keeps a line's words together only while each word's
+        baseline stays within 0.5 x the font size of the line's first
+        word (TextOutputDev.cc, maxIntraLineDelta). Before 17.14 the
+        box-derived font size of a sloped line was inflated enough that
+        this window covered the baseline drift of a ~1 degree slope; the
+        cap by the engine's line metrics (#1778) shrank the window, and
+        pdftotext now splits such a line in half and prints its right
+        half before its left. The renderer must flatten the written
+        baseline enough to keep the words inside the window.
+        """
+        from math import radians, tan
+
+        # A 1 degree rise over ~470pt of line: ~8pt of drift against a
+        # ~4pt window, so without flattening the line's tail escapes.
+        slope = -tan(radians(1.0))
+        word_texts = ["The", "Lessee", "hereby", "covenants", "with", "the", "Lessor"]
+        word_elements = []
+        x = 72.0
+        for text in word_texts:
+            width = 10.0 * len(text)
+            bottom = 400.0 + slope * (x - 72.0)
+            word_elements.append(
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    text=text,
+                    bbox=BoundingBox(
+                        left=x, top=bottom - 12, right=x + width, bottom=bottom
+                    ),
+                )
+            )
+            x += width + 6.0
+        line = OcrElement(
+            ocr_class=OcrClass.LINE,
+            bbox=BoundingBox(
+                left=72,
+                top=400.0 + slope * (x - 72.0) - 12,
+                right=x - 6.0,
+                bottom=400.0,
+            ),
+            baseline=Baseline(slope=slope, intercept=0),
+            # Engine metrics of a real Tesseract line, so the font-size
+            # cap of #1778 fires: a true size of ~8pt against the ~20pt
+            # hull the slope inflates the line box to.
+            x_size=9.0,
+            x_descenders=1.5,
+            children=word_elements,
+        )
+        page = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=612, bottom=792),
+            children=[line],
+        )
+        output_path = self._render(page, multi_font_manager, tmp_path)
+        extracted = " ".join(pdftotext(output_path).split())
+        assert " ".join(word_texts) in extracted
 
     @pytest.mark.parametrize('slope', [-912.0, 912.0])
     def test_vertical_cjk_no_spaces_pdfium(self, slope, any_font_manager, tmp_path):

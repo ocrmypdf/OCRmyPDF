@@ -40,6 +40,10 @@ apps:
       TESSDATA_PREFIX: $SNAP/usr/share/tesseract-ocr/5/tessdata
       GS_LIB: $SNAP/usr/share/ghostscript/current/Resource/Init
       GS_FONTPATH: $SNAP/usr/share/ghostscript/current/Resource/Font
+      # Models behind the estimate of OCR accuracy are built for each language
+      # on first use. Keep them where they survive snap refreshes; a model is
+      # rebuilt if a refresh changes the language data it came from.
+      XDG_CACHE_HOME: $SNAP_USER_COMMON/.cache
     plugs:
       - home
       - removable-media

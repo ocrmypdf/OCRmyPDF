@@ -865,3 +865,47 @@ def iso_639_2_from_3(iso3: str) -> str:
     if data is None:
         return ""
     return data.alpha_2 or iso3
+
+
+# Tesseract names some language packs with a suffix after the ISO 639 code.
+# Where the suffix names a script, it maps to a BCP 47 script subtag. Other
+# suffixes, such as ``vert`` (vertical text) or ``old`` (historical spelling),
+# have no BCP 47 equivalent, so only the base language is kept.
+_TESSERACT_SCRIPT_SUFFIXES = {
+    'sim': 'Hans',
+    'tra': 'Hant',
+    'latn': 'Latn',
+    'cyrl': 'Cyrl',
+    'latf': 'Latf',
+    'frak': 'Latf',
+}
+
+
+# Tesseract language packs whose names are not ISO 639-2 codes. ``frk`` is
+# Tesseract's German Fraktur pack (now also shipped as ``deu_latf``), not the
+# ISO 639-3 code for Frankish. ``kmr`` (Kurmanji) is an ISO 639-3 code, which
+# BCP 47 accepts as a language subtag.
+_TESSERACT_NON_ISO_639_2 = {
+    'frk': 'de-Latf',
+    'kmr': 'kmr',
+}
+
+
+def bcp47_from_tesseract(lang: str) -> str:
+    """Convert a Tesseract language code to a BCP 47 language tag.
+
+    Handles plain ISO 639 codes such as ``deu``, as well as Tesseract's
+    suffixed codes such as ``chi_sim`` (``zh-Hans``) or ``jpn_vert`` (``ja``).
+    Returns an empty string if the language is not recognized.
+    """
+    if lang in _TESSERACT_NON_ISO_639_2:
+        return _TESSERACT_NON_ISO_639_2[lang]
+    base, *suffixes = lang.split('_')
+    tag = iso_639_2_from_3(base)
+    if not tag:
+        return tag
+    # A pack can carry more than one suffix, such as chi_sim_vert
+    for suffix in suffixes:
+        if suffix in _TESSERACT_SCRIPT_SUFFIXES:
+            return f'{tag}-{_TESSERACT_SCRIPT_SUFFIXES[suffix]}'
+    return tag

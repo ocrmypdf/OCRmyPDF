@@ -76,15 +76,12 @@ architectures.
 
 ### Versioning scheme
 
-OCRmyPDF uses hatch-vcs for versioning, which derives the version from
-Git as a single source of truth. This may be unsuitable for some
-distributions, e.g. to indicate that your distribution modifies OCRmyPDF
-in some way.
+OCRmyPDF's version is static: it is set in `pyproject.toml` and in
+`src/ocrmypdf/_version.py`, and does not depend on Git metadata, so
+builds from source tarballs need no special handling.
 
-You can patch the `__version__` variable in `src/ocrmypdf/_version.py`
-if necessary, or set the environment variable
-`SETUPTOOLS_SCM_PRETEND_VERSION` to the required version, if you need to
-override versioning for some reason.
+If your distribution needs a different version string, e.g. to indicate
+that it modifies OCRmyPDF in some way, patch both of those places.
 
 ### jbig2enc
 

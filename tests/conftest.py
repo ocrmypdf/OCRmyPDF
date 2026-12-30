@@ -21,6 +21,7 @@ import pytest
 
 from ocrmypdf import api, pdfinfo
 from ocrmypdf._exec import unpaper
+from ocrmypdf._plausibility._ngram import word_list_tools_available
 from ocrmypdf.api import setup_plugin_infrastructure
 from ocrmypdf.cli import get_options_and_plugins
 from ocrmypdf.exceptions import ExitCode
@@ -60,6 +61,13 @@ def preserve_pil_max_image_pixels():
     saved = PIL.Image.MAX_IMAGE_PIXELS
     yield
     PIL.Image.MAX_IMAGE_PIXELS = saved
+
+
+needs_word_lists = pytest.mark.skipif(
+    not word_list_tools_available(),
+    reason="needs Tesseract's combine_tessdata and dawg2wordlist",
+)
+"""Skip a test that builds language models for plausibility scoring."""
 
 
 def is_linux():

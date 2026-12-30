@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 if TYPE_CHECKING:
+    from ocrmypdf._plausibility import Evidence
     from ocrmypdf.hocrtransform import OcrElement
 
 import PIL
@@ -112,6 +113,9 @@ class PageResult(NamedTuple):
     ocr_tree: OcrElement | None = None
     """Direct OcrElement tree (when using generate_ocr() API)."""
 
+    plausibility: Evidence | None = None
+    """Evidence on whether the page's OCR is plausible text."""
+
 
 class HOCRResultEncoder(json.JSONEncoder):
     def default(self, obj):
@@ -202,7 +206,7 @@ def configure_debug_logging(
         log_filename: Where to the put the log file.
         prefix: The logging domain prefix that should be sent to the log.
     """
-    log_file_handler = logging.FileHandler(log_filename, delay=True)
+    log_file_handler = logging.FileHandler(log_filename, delay=True, encoding='utf-8')
     log_file_handler.setLevel(logging.DEBUG)
     formatter = logging.Formatter(
         '[%(asctime)s] - %(name)s - %(levelname)7s -%(pageno)s %(message)s'
@@ -444,7 +448,7 @@ def make_intermediate_images(
 
     ocr_image = preprocess_out = None
     rasterize_out = rasterize(
-        page_context.origin,
+        page_context.raster_source,
         page_context,
         correction=orientation_correction,
         remove_vectors=False,
@@ -469,7 +473,7 @@ def make_intermediate_images(
             )
         if options.remove_vectors:
             rasterize_ocr_out = rasterize(
-                page_context.origin,
+                page_context.raster_source,
                 page_context,
                 correction=orientation_correction,
                 remove_vectors=True,
@@ -502,7 +506,9 @@ def process_page(page_context: PageContext) -> PageImages:
     orientation_correction = 0
     if options.rotate_pages:
         # Rasterize
-        rasterize_preview_out = rasterize_preview(page_context.origin, page_context)
+        rasterize_preview_out = rasterize_preview(
+            page_context.raster_source, page_context
+        )
         orientation_correction = get_orientation_correction(
             rasterize_preview_out, page_context
         )
@@ -560,9 +566,10 @@ def report_output_pdf(
     *,
     plugin_manager: OcrmypdfPluginManager,
 ) -> ExitCode:
-    if options.output_file == '-':
+    destination = options.output_target
+    if destination.is_stdio:
         log.info("Output sent to stdout")
-    elif hasattr(options.output_file, 'writable') and options.output_file.writable():
+    elif destination.is_stream:
         log.info("Output written to stream")
     elif samefile(options.output_file, Path(os.devnull)):
         pass  # Say nothing when sending to dev null
