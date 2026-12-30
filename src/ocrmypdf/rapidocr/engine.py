@@ -206,6 +206,11 @@ def _create_engine(config: EngineConfig) -> Any:
     try:
         engine._load_det_model()
         engine._load_rec_model()
+    except ModuleNotFoundError as e:
+        raise MissingDependencyError(
+            "The RapidOCR engine requires the rapidocr, onnxruntime and, to read "
+            "Arabic script, python-bidi packages. " + INSTALL_HINT
+        ) from e
     except _model_load_errors() as e:
         rec = config.rec
         if config.model_dir is None:

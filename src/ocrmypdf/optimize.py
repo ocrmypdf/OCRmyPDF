@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 """Post-processing image optimization of OCR PDFs.
@@ -207,6 +208,19 @@ def extract_image_filter(
     return pim, filtdp
 
 
+def _has_one_channel(pim: PdfImage) -> bool:
+    """Check if an image has only one channel, such as gray or a palette index."""
+    if pim.image_mask or pim.indexed:
+        return True
+    if pim.is_device_n:
+        colorants = pim.obj.ColorSpace[1]
+        return isinstance(colorants, Array) and len(colorants) == 1
+    try:
+        return pim.mode in ('1', 'L', 'Separation')
+    except (NotImplementedError, UnsupportedImageTypeError):
+        return False
+
+
 def extract_image_jbig2(
     *, pdf: Pdf, root: Path, image: Stream, xref: Xref, options
 ) -> XrefExt | None:
@@ -220,6 +234,7 @@ def extract_image_jbig2(
 
     if (
         pim.bits_per_component == 1
+        and _has_one_channel(pim)  # A color image can have 1 bit per channel
         and filtdp[0] != Name.JBIG2Decode
         and jbig2enc.available()
     ):
@@ -380,25 +395,32 @@ def extract_image_generic(
     if pim.bits_per_component == 1:
         return None
 
+    if isinstance(image.get(Name.Mask), Array):
+        # A color key mask lists the sample values that are transparent. They
+        # would no longer match once quantizing has given the image a palette,
+        # or once a JPEG has been recompressed.
+        log.debug(f"xref {xref}: skipping image with a color key mask")
+        return None
+
     if filtdp[0] == Name.DCTDecode:
         if not _should_optimize_jpeg(options, filtdp):
             # Leave it alone. Re-encoding a JPEG as a PNG throws away its
             # compression for no gain, and hands it to the lossy quantization
             # that transcode_pngs() applies.
             return None
+        imgname = jpg_name(root, xref)
         try:
-            imgname = root / f'{xref:08d}'
             with imgname.open('wb') as f:
-                ext = pim.extract_to(stream=f)
-            imgname.rename(imgname.with_suffix(ext))
+                # The image keeps its mask in the PDF. Applying it here would
+                # turn the JPEG into a PNG with an alpha channel.
+                ext = pim.extract_to(stream=f, apply_mask=False)
         except (UnsupportedImageTypeError, HifiPrintImageNotTranscodableError):
             return None
+        if ext != '.jpg':
+            log.debug(f"xref {xref}: skipping JPEG that pikepdf had to decode")
+            imgname.unlink()
+            return None
         return XrefExt(xref, ext)
-    elif isinstance(image.get(Name.Mask), Array):
-        # A color key mask lists the sample values that are transparent. They
-        # would no longer match once quantizing has given the image a palette.
-        log.debug(f"xref {xref}: skipping image with a color key mask")
-        return None
     elif (
         pim.indexed
         and pim.colorspace in pim.SIMPLE_COLORSPACES
@@ -633,7 +655,20 @@ class _DeflateResult:
 def _optimize_jpeg(
     xref: Xref, in_jpg: Path, opt_jpg: Path, jpeg_quality: int
 ) -> _JpegResult:
-    with Image.open(in_jpg) as im:
+    try:
+        im = Image.open(in_jpg)
+        im.load()
+    except OSError as e:
+        # Pillow does not decode damaged JPEGs, such as truncated ones, although
+        # most PDF viewers show them. Like extract_images(), leave the image as
+        # it is instead of losing the output file.
+        log.warning(
+            f"xref {xref}: this JPEG image could not be optimized and was left "
+            f"unchanged: {e}"
+        )
+        return _JpegResult(xref, None)
+
+    with im:
         save_kwargs: dict[str, Any] = {'optimize': True}
         if isinstance(jpeg_quality, int) and 0 < jpeg_quality <= 100:
             save_kwargs['quality'] = jpeg_quality

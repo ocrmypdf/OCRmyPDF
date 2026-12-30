@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 """Built-in plugin to implement PDF page rasterization using pypdfium2."""
 
@@ -21,6 +22,7 @@ else:
 from PIL import Image, ImageColor
 
 from ocrmypdf import hookimpl
+from ocrmypdf._exec import ghostscript
 from ocrmypdf.exceptions import MissingDependencyError
 from ocrmypdf.helpers import Resolution
 
@@ -51,6 +53,14 @@ def check_options(options):
         raise MissingDependencyError(
             "The --rasterizer pypdfium option requires the pypdfium2 package. "
             "Install it with: pip install pypdfium2"
+        )
+    # Only Ghostscript can leave out vectors, see rasterize_pdf_page
+    uses_pdfium = options.rasterizer == 'pypdfium' or (
+        options.rasterizer == 'auto' and not ghostscript.available()
+    )
+    if options.remove_vectors and pdfium is not None and uses_pdfium:
+        log.warning(
+            "--remove-vectors has no effect because it needs the Ghostscript rasterizer"
         )
 
 
@@ -280,7 +290,6 @@ def _render_page_to_bitmap(
         # samples the nearest image pixel, as Ghostscript does.
         no_smoothimage=mono,
         # Note: pypdfium2 doesn't have a direct equivalent to filter_vector
-        # This would require more complex implementation if needed
     )
     return _RenderedBitmap(bitmap, expected_width, expected_height)
 
@@ -510,6 +519,11 @@ def rasterize_pdf_page(
     if pdfium is None:
         return None  # Fall back to Ghostscript
 
+    # PDFium cannot leave out vectors, so --remove-vectors needs Ghostscript
+    auto = options is not None and options.rasterizer == 'auto'
+    if filter_vector and auto and ghostscript.available():
+        return None
+
     log.debug("Rasterizing page %d with the pypdfium2 rasterizer", pageno)
 
     # Acquire lock to ensure thread-safe access to pypdfium2
@@ -522,9 +536,10 @@ def rasterize_pdf_page(
         except pdfium.PdfiumError as e:
             log.warning("Form fields on page %d cannot be drawn: %s", pageno, e)
         with closing(pdf[pageno - 1]) as page:
-            # Render the page to a bitmap
+            # Render the page to a bitmap. PDFium ignores /UserUnit and measures the
+            # page in user units, so it needs page_dpi, the resolution per user unit.
             rendered = _render_page_to_bitmap(
-                page, raster_device, raster_dpi, rotation, use_cropbox
+                page, raster_device, page_dpi or raster_dpi, rotation, use_cropbox
             )
             with closing(rendered.bitmap):
                 # Convert to PIL Image, which must own its pixels because closing the

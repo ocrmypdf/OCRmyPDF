@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 
 """Interface to Ghostscript executable."""
@@ -278,12 +279,14 @@ def rasterize_pdf(
     # Ghostscript path, especially for small fonts at moderate DPI (#1439).
     # The 1-bit mono devices do not accept alpha bits (older Ghostscript
     # rejects them) and pngmonod performs its own anti-aliased downscaling.
+    # -dGraphicsAlphaBits makes Ghostscript draw the vectors that -dFILTERVECTOR
+    # should leave out, so vectors are not anti-aliased when filtering them.
     mono_devices = (GhostscriptRasterDevice.PNGMONO, GhostscriptRasterDevice.PNGMONOD)
-    antialias_args = (
-        []
-        if raster_device in mono_devices
-        else ['-dTextAlphaBits=4', '-dGraphicsAlphaBits=4']
-    )
+    antialias_args = []
+    if raster_device not in mono_devices:
+        antialias_args = ['-dTextAlphaBits=4']
+        if not filter_vector:
+            antialias_args.append('-dGraphicsAlphaBits=4')
 
     args_gs = (
         [

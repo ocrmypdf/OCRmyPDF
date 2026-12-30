@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2018-2022 James R. Barlow
 # SPDX-FileCopyrightText: 2019 Martin Wind
+# SPDX-FileCopyrightText: 2026 Surfire
 # SPDX-License-Identifier: MPL-2.0
 
 """OCRmyPDF page processing pipeline functions."""
@@ -7,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import stat
@@ -174,6 +176,26 @@ def _check_cmyk_icc_profile(im: Image.Image) -> None:
         )
 
 
+def _fix_palette_soft_masks(pdf_file: Path) -> None:
+    """Correct the bit depth of the soft masks in a PDF made by img2pdf.
+
+    img2pdf (as of 0.6.3) always stores transparency with 8 bits per pixel, but
+    declares the bit depth of the image it belongs to. That is less than 8 for
+    a palette of 16 colors or fewer, so the mask is misread and hides the image.
+    """
+    with pikepdf.open(
+        pdf_file, allow_overwriting_input=True, conversion_mode='explicit'
+    ) as pdf:
+        for page in pdf.pages:
+            for image in page.get_images().values():
+                mask = image.get(pikepdf.Name.SMask)
+                if mask is not None:
+                    mask.BitsPerComponent = 8
+                    if pikepdf.Name.DecodeParms in mask:
+                        mask.DecodeParms.BitsPerComponent = 8
+        pdf.save(pdf_file)
+
+
 def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) -> None:
     """Triage the input image file.
 
@@ -234,6 +256,7 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
         for page in ImageSequence.Iterator(im) if im.format == 'TIFF' else [im]:
             if page.mode == 'CMYK':
                 _check_cmyk_icc_profile(page)
+        transparent_palette = im.mode == 'P' and 'transparency' in im.info
 
     try:
         log.info("Image seems valid. Try converting to PDF...")
@@ -249,6 +272,8 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
                 outputstream=outf,
                 **IMG2PDF_KWARGS,
             )
+        if transparent_palette:
+            _fix_palette_soft_masks(output_file)
         log.info("Successfully converted to PDF, processing...")
     except img2pdf.ImageOpenError as e:
         raise UnsupportedImageFormatError() from e
@@ -451,25 +476,28 @@ def _vector_page_dpi(pageinfo: PageInfo) -> int:
 
 
 def get_page_square_dpi(
-    page_context: PageContext, image_dpi: Resolution | None = None
+    page_context: PageContext,
+    image_dpi: Resolution | None = None,
+    *,
+    include_oversample: bool = True,
 ) -> Resolution:
     """Get the DPI when we require xres == yres, scaled to physical units.
 
     Page DPI includes UserUnit scaling.
     """
     pageinfo = page_context.pageinfo
-    options = page_context.options
     if not image_dpi:
         image_dpi = pageinfo.dpi
     xres = image_dpi.x or 0.0
     yres = image_dpi.y or 0.0
     userunit = float(pageinfo.userunit) or 1.0
+    oversample = page_context.options.oversample if include_oversample else 0
     units = float(
         max(
             (xres * userunit) or VECTOR_PAGE_DPI,
             (yres * userunit) or VECTOR_PAGE_DPI,
             _vector_page_dpi(pageinfo),
-            options.oversample or 0.0,
+            oversample or 0.0,
         )
     )
     return Resolution(units, units)
@@ -505,7 +533,7 @@ def is_vector_only_page(page_context: PageContext) -> bool:
     Such a page has no images or text, which suggests it was produced digitally
     and any text on it was converted to outlines. Unless OCR is forced, the
     visible page is preserved and image preprocessing (deskew, clean-final,
-    remove-background) is not applied to it.
+    remove-background, force-grayscale) is not applied to it.
     """
     pageinfo = page_context.pageinfo
     return (
@@ -743,7 +771,8 @@ def _select_raster_device(
     color as required by the page's images, image masks, and vector content.
     Image masks are painted with the current fill color, so a mask painted in
     gray or color escalates the device even though the mask itself is 1-bit.
-    The same is true of a 1-bit image whose palette is not black and white.
+    The same is true of a 1-bit image whose palette is not black and white, or
+    that has several channels.
 
     If the raster will be the visible page, it must also keep the color of text
     and annotations.
@@ -761,8 +790,8 @@ def _select_raster_device(
 
     for image in pageinfo.images:
         if image.type_ == 'stencil' or image.ink is not None:
-            # The fill color used to paint a mask, or the palette of a 1-bit
-            # image, not the 1-bit data, determines the color depth needed.
+            # The fill color used to paint a mask, or the palette or channels of
+            # a 1-bit image, not its bit depth, determine the color depth needed.
             if image.ink == Ink.color:
                 device_idx = at_least(GhostscriptRasterDevice.PNG16M)
             elif image.ink == Ink.gray:
@@ -897,11 +926,19 @@ def preprocess_clean(input_file: Path, page_context: PageContext) -> Path:
     )
 
 
-def create_ocr_image(image: Path, page_context: PageContext) -> Path:
+def create_ocr_image(
+    image: Path, page_context: PageContext, orientation_correction: int = 0
+) -> Path:
     """Create the image we send for OCR.
 
     Might not be the same as the display image depending on preprocessing.
     This image will never be shown to the user.
+
+    Args:
+        image: The rasterized and preprocessed page image.
+        page_context: The page context object.
+        orientation_correction: The orientation correction angle that the page
+            was rasterized with.
     """
     output_file = page_context.get_path('ocr.png')
     options = page_context.options
@@ -944,20 +981,30 @@ def create_ocr_image(image: Path, page_context: PageContext) -> Path:
             if options.mode == ProcessingMode.redo:
                 mask = True  # Mask visible text, but not invisible text
 
+            # Calculate resolution based on the image size and page dimensions
+            # without regard whatever resolution is in pageinfo (may differ or
+            # be None)
+            xscale, yscale = (float(coord) / 72.0 for coord in im.info['dpi'])
+            page_size = im.width / xscale, im.height / yscale
+            if orientation_correction % 180 == 90:
+                page_size = page_size[1], page_size[0]
+            # Text areas are where the page shows them before it is turned upright
+            map_point = page_point_mapper(
+                (0, 0, *page_size), -orientation_correction, im.size
+            )
+
             draw = None
             for textarea in page_context.pageinfo.get_textareas(
                 visible=mask, corrupt=None
             ):
-                # Calculate resolution based on the image size and page dimensions
-                # without regard whatever resolution is in pageinfo (may differ or
-                # be None)
                 bbox = [float(v) for v in textarea]
-                xyscale = tuple(float(coord) / 72.0 for coord in im.info['dpi'])
+                xa, ya = map_point(bbox[0], bbox[1])
+                xb, yb = map_point(bbox[2], bbox[3])
                 pixcoords = (
-                    bbox[0] * xyscale[0],
-                    im.height - bbox[3] * xyscale[1],
-                    bbox[2] * xyscale[0],
-                    im.height - bbox[1] * xyscale[1],
+                    min(xa, xb),
+                    im.height - max(ya, yb),
+                    max(xa, xb),
+                    im.height - min(ya, yb),
                 )
                 log.debug('blanking %r', pixcoords)
                 if draw is None:
@@ -1049,6 +1096,34 @@ def should_visible_page_image_use_jpg(pageinfo: PageInfo) -> bool:
     )
 
 
+def undo_visible_page_oversampling(image: Path, page_context: PageContext) -> Path:
+    """Restore the visible image to its normal rasterization resolution."""
+    options = page_context.options
+    if not options.oversample or options.is_force_mode:
+        return image
+
+    pageinfo = page_context.pageinfo
+    page_dpi = get_page_square_dpi(
+        page_context, calculate_image_dpi(page_context), include_oversample=False
+    )
+    # The page DPI is per user unit. Compare areas, since the image may be rotated.
+    userunit = float(pageinfo.userunit) or 1.0
+    normal_area = (
+        float(pageinfo.width_inches * pageinfo.height_inches)
+        * (page_dpi.to_scalar() / userunit) ** 2
+    )
+    with Image.open(image) as original:
+        width, height = original.size
+        scale = math.sqrt(normal_area / (width * height))
+        if scale > 0.99:  # not oversampled, except for rounding to whole pixels
+            return image
+        size = max(1, round(width * scale)), max(1, round(height * scale))
+        reduced = downsample_image(original, size)
+        output_file = page_context.get_path('visible.png')
+        reduced.save(output_file, dpi=page_dpi)
+    return output_file
+
+
 def create_visible_page_jpg(image: Path, page_context: PageContext) -> Path:
     """Create a visible page image in JPEG format.
 
@@ -1135,12 +1210,12 @@ def ocr_engine_textonly_pdf(
 
 def _adjust_pagebox(
     page: pikepdf.Page,
-    media_box: FloatRect,
+    default_box: FloatRect,
     name: pikepdf.Name,
     target_box: FloatRect,
     map_point: Callable[[float, float], tuple[float, float]],
 ):
-    if media_box == target_box:
+    if default_box == target_box:
         return
     xa, ya = map_point(target_box[0], target_box[1])
     xb, yb = map_point(target_box[2], target_box[3])
@@ -1180,9 +1255,13 @@ def fix_pagepdf_boxes(
             map_point = page_point_mapper(mediabox, rotation, new_size)
             boxes = ['CropBox', 'TrimBox', 'ArtBox', 'BleedBox']
             for box_name in boxes:
+                # CropBox defaults to MediaBox. The other boxes default to CropBox.
+                default_box = (
+                    mediabox if box_name == 'CropBox' else page_context.pageinfo.cropbox
+                )
                 _adjust_pagebox(
                     page,
-                    mediabox,
+                    default_box,
                     pikepdf.Name(f"/{box_name}"),
                     getattr(page_context.pageinfo, box_name.lower()),
                     map_point,
@@ -1766,10 +1845,11 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
 
     Renaming creates a new file, so this is only done when nothing else about
     the output file would change. Returns False, having changed nothing, if
-    the output is not an existing regular file, has other hard links, cannot
-    keep its owner and permissions, or cannot be renamed over (for example, a
-    file that is bind-mounted into a container). The caller then writes in
-    place. A symbolic link is followed and the file it refers to is replaced.
+    the output is not an existing regular file, has other hard links, is named
+    through a file descriptor such as ``/dev/fd/3``, cannot keep its owner and
+    permissions, or cannot be renamed over (for example, a file that is
+    bind-mounted into a container). The caller then writes in place. A symbolic
+    link is followed and the file it refers to is replaced.
 
     Errors while writing the new contents are raised, since writing in place
     would likely fail in the same way, after emptying the output file.
@@ -1780,6 +1860,9 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
     except OSError:
         return False
     if not stat.S_ISREG(original.st_mode) or original.st_nlink > 1:
+        return False
+    if output_file.parent.resolve().match('/proc/*/fd'):
+        # The descriptor would still refer to the old file after the rename
         return False
     try:
         fd, temp_name = mkstemp(

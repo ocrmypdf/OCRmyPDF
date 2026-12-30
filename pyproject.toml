@@ -61,6 +61,7 @@ webservice = ["streamlit>=1.41.0"]
 rapidocr = [
   "rapidocr>=3.10",
   "onnxruntime>=1.21",
+  "python-bidi>=0.4.2,<1", # RapidOCR requires it to read Arabic script
 ] # Alternative CPU OCR engine (PP-OCR models)
 
 [project.scripts]
@@ -182,6 +183,7 @@ convention = "google"
 "tests/*.py" = ["D100", "D101", "D102", "D103", "D105", "E501"]
 "examples/*.py" = ["D103", "D101", "D102"]
 "scripts/*.py" = ["D103", "D101", "D102"]
+"misc/screencast/*.py" = ["D103", "D101", "D102"]
 "src/ocrmypdf/builtin_plugins/*.py" = ["D103", "D102", "D105"]
 
 [tool.ruff.format]

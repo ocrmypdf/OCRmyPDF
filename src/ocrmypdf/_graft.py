@@ -298,13 +298,19 @@ def _strip_invisible_text_from_form_xobjects(
     pdf: Pdf,
     resources: Object,
     name: Name,
-    inherited_render_mode: int,
     visited: dict[tuple[int, int], bool],
 ) -> bool:
     """Recurse into the Form XObject drawn by ``name Do`` and strip it too.
 
     Returns True if the form paints nothing once stripped, meaning the caller
     should stop drawing it.
+
+    Text in the form that is shown before the form sets its own rendering
+    mode inherits the mode of whatever draws the form. The same form can be
+    drawn by other pages, or elsewhere on this page, in another mode, and
+    stripping rewrites the one stream they all share. So only text that the
+    form itself makes invisible is stripped; text in the inherited mode is
+    kept, since it may be visible where the form is drawn again.
     """
     # None covers a dangling name and a non-dictionary /XObject alike; there is
     # nothing we can strip in either case.
@@ -326,7 +332,7 @@ def _strip_invisible_text_from_form_xobjects(
         xobj,
         xobj.get(Name.Resources, Dictionary()),
         visited,
-        inherited_render_mode,
+        initial_render_mode=_UNKNOWN_RENDER_MODE,
     )
     xobj.write(stripped.content)
     visited[key] = stripped.vestigial
@@ -579,12 +585,13 @@ def _strip_invisible_text_from_content(
     """Strip invisible text from ``obj``'s content stream.
 
     That is text in mode 3, and text in mode 7 whose clip nothing is painted
-    through.
+    through. ``initial_render_mode`` is ``_UNKNOWN_RENDER_MODE`` when the mode is
+    inherited, and text shown in an unknown mode is kept.
     """
     stream: list[_ContentOperation] = []
     in_text_obj = False
     render_mode = initial_render_mode
-    render_mode_stack = []
+    render_mode_stack: list[int] = []
     text_objects: list[_TextObjectOperation] = []
     vestigial_names: list[Name] = []
     instructions = parse_content_stream(obj, '')
@@ -607,16 +614,16 @@ def _strip_invisible_text_from_content(
                 render_mode = render_mode_stack.pop()
 
         # OCRmyPDF grafts its own text layer as a Form XObject, so the invisible
-        # text is not in the page content stream at all. The current render mode
-        # is inherited across the Do, and a form that paints nothing once
-        # stripped is no longer drawn.
+        # text is not in the page content stream at all. Its text sets render
+        # mode 3 itself. A form that paints nothing once stripped is no longer
+        # drawn.
         xobject_name = operands[0] if operands else None
         if (
             operator == Operator('Do')
             and not in_text_obj
             and isinstance(xobject_name, Name)
             and _strip_invisible_text_from_form_xobjects(
-                pdf, resources, xobject_name, render_mode, visited
+                pdf, resources, xobject_name, visited
             )
         ):
             vestigial_names.append(xobject_name)

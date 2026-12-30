@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-FileCopyrightText: 2026 fernandogzp
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 """PDF image analysis."""
 
@@ -10,6 +11,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 
 from pikepdf import (
+    Array,
     Dictionary,
     Matrix,
     Name,
@@ -107,6 +109,7 @@ class ImageInfo:
         self._name = str(name)
         self._shorthand = shorthand
         self._fill_ink = fill_ink
+        self.objgen = pdfimage.objgen if pdfimage is not None else None
 
         pim: PdfInlineImage | PdfImage
 
@@ -146,9 +149,6 @@ class ImageInfo:
             self._type = 'image'
 
         self._bpc = int(pim.bits_per_component)
-        self._palette_ink = None
-        if self._bpc == 1 and pim.indexed:
-            self._palette_ink = _palette_ink(pim)
         if (
             len(pim.filters) == 2
             and pim.filters[0] == '/FlateDecode'
@@ -175,10 +175,26 @@ class ImageInfo:
         else:
             if isinstance(self._color, Colorspace):
                 self._comp = FRIENDLY_COMP.get(self._color)
+            if (
+                self._color == Colorspace.devn
+                and isinstance(pim, PdfImage)
+                and not pim.indexed
+            ):
+                colorants = pim.obj.ColorSpace[1]
+                if isinstance(colorants, Array):
+                    self._comp = len(colorants)
             # Bit of a hack... infer grayscale if component count is uncertain
             # but encoding only supports monochrome.
             if self._comp is None and self._enc in (Encoding.ccitt, Encoding.jbig2):
                 self._comp = FRIENDLY_COMP[Colorspace.gray]
+
+        self._one_bit_ink = None
+        if self._bpc == 1:
+            if pim.indexed:
+                self._one_bit_ink = _palette_ink(pim)
+            elif self._comp is not None and self._comp > 1:
+                # One bit in each of several channels gives more than two colors
+                self._one_bit_ink = Ink.color
 
     def _init_icc(self, pim: PdfImage):
         try:
@@ -218,14 +234,15 @@ class ImageInfo:
 
     @property
     def ink(self) -> Ink | None:
-        """Color classification of stencil masks and 1-bit palettes, else None.
+        """Color classification of stencil masks and some 1-bit images, else None.
 
         A stencil (image mask) is painted with the current fill color, and a
         1-bit indexed image with the two colors of its palette. This reports
         whether those are mono/gray/color so the rasterizer can choose a device
-        that does not discard the distinction. Other images return None.
+        that does not discard the distinction. An image with 1 bit in each of
+        several channels is in color. Other images return None.
         """
-        return self._fill_ink if self._type == 'stencil' else self._palette_ink
+        return self._fill_ink if self._type == 'stencil' else self._one_bit_ink
 
     @property
     def width(self) -> int:

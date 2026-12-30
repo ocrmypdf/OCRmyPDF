@@ -27,7 +27,6 @@ _V6_CODES = (
     'eng chi_sim chi_tra jpn afr aze bos cat ces cym dan deu est eus fin '
     'fra gle glg hrv hun ind isl ita kmr lat lav lit ltz mlt mri msa nld '
     'nor oci pol por que ron slk slv spa sqi srp_latn swa swe tgl tur uzb '
-    'vie '
 )
 _V6_LANGUAGES = frozenset(_V6_CODES.split())
 
@@ -36,6 +35,8 @@ def _v5(lang_type: str) -> RecModel:
     return RecModel('PP-OCRv5', 'mobile', lang_type)
 
 
+# Not here: RapidOCR's 'ka' model, which its model list calls Georgian, reads
+# Kannada, and no model has the Vietnamese letters with tone marks.
 _OTHER_LANGUAGES: dict[str, RecModel] = {
     'kor': _v5('korean'),
     'rus': _v5('eslav'),
@@ -62,7 +63,6 @@ _OTHER_LANGUAGES: dict[str, RecModel] = {
     'ell': _v5('el'),
     'tam': _v5('ta'),
     'tel': _v5('te'),
-    'kat': RecModel('PP-OCRv4', 'mobile', 'ka'),
 }
 
 _LANGUAGE_MODELS: dict[str, RecModel] = {
