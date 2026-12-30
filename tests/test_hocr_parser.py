@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Belal Embaby
 # SPDX-License-Identifier: MPL-2.0
 
 """Unit tests for HocrParser class."""
@@ -225,6 +226,31 @@ class TestHocrParserBasic:
         assert words[0].text == "Hello"
         assert words[1].text == "World"
 
+    @pytest.mark.parametrize(
+        ('ocr_class', 'classes', 'expected'),
+        [
+            ('ocr_page', 'scanned ocr_page', ['Hello', 'World']),
+            ('ocr_par', 'ocr_par highlighted', ['Hello', 'World']),
+            ('ocr_line', 'first ocr_line selected', ['Hello', 'World']),
+            ('ocrx_word', 'ocrx_word corrected', ['Hello', 'World']),
+            ('ocrx_word', ' ocrx_word ', ['Hello', 'World']),
+            ('ocrx_word', 'first&#9;ocrx_word', ['Hello', 'World']),
+            ('ocrx_word', 'not&#160;ocrx_word', ['World']),
+            ('ocrx_word', 'not_ocrx_word', ['World']),
+            ('ocrx_word', 'ocrx_word ocr_line', ['World']),
+        ],
+    )
+    def test_html_class_tokens(self, simple_hocr, ocr_class, classes, expected):
+        content = simple_hocr.read_text(encoding='utf-8')
+        content = content.replace(f"class='{ocr_class}'", f"class='{classes}'", 1)
+        simple_hocr.write_text(content, encoding='utf-8')
+
+        page = HocrParser(simple_hocr).parse()
+
+        assert len(page.paragraphs) == 1
+        assert len(page.lines) == 1
+        assert [word.text for word in page.words] == expected
+
     def test_parse_word_confidence(self, simple_hocr):
         parser = HocrParser(simple_hocr)
         page = parser.parse()
@@ -335,6 +361,72 @@ class TestHocrParserFontInfo:
         assert word.font is not None
         assert word.font.name == "Arial"
         assert word.font.size == pytest.approx(12.5)
+
+
+class TestHocrParserLineMetrics:
+    """Test parsing of the x_size and x_descenders line properties."""
+
+    @staticmethod
+    def _parse_line(title: str, tmp_path: Path):
+        hocr = f"""<?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <div class='ocr_page' title='bbox 0 0 1000 1000'>
+         <p class='ocr_par'>
+          <span class='ocr_line' title="{title}">
+           <span class='ocrx_word' title='bbox 100 100 200 150'>word</span>
+          </span>
+         </p>
+        </div></body></html>"""
+        hocr_file = tmp_path / 'line_metrics.hocr'
+        hocr_file.write_text(hocr, encoding='utf-8')
+        return HocrParser(hocr_file).parse().lines[0]
+
+    def test_fractional_baseline_intercept(self, tmp_path):
+        line = self._parse_line(
+            'bbox 100 100 200 150; baseline 0.015 -7.75; x_size 40', tmp_path
+        )
+        assert line.baseline is not None
+        assert line.baseline.slope == pytest.approx(0.015)
+        assert line.baseline.intercept == pytest.approx(-7.75)
+
+    def test_x_size_and_x_descenders(self, tmp_path):
+        line = self._parse_line(
+            'bbox 100 100 200 150; baseline 0 -10; '
+            'x_size 44.666668; x_descenders 11.166667; x_ascenders 11.5',
+            tmp_path,
+        )
+        assert line.x_size == pytest.approx(44.666668)
+        assert line.x_descenders == pytest.approx(11.166667)
+
+    def test_negative_x_descenders_is_a_depth(self, tmp_path):
+        line = self._parse_line(
+            'bbox 100 100 200 150; x_size 40; x_descenders -9; x_ascenders 10',
+            tmp_path,
+        )
+        assert line.x_descenders == 9
+
+    def test_exponent_notation(self, tmp_path):
+        line = self._parse_line(
+            'bbox 100 100 200 150; x_size 4.0e+01; x_descenders 1.5258789e-05',
+            tmp_path,
+        )
+        assert line.x_size == pytest.approx(40.0)
+        assert line.x_descenders == pytest.approx(1.5258789e-05)
+
+    @pytest.mark.parametrize(
+        'title',
+        [
+            'bbox 100 100 200 150',
+            'bbox 100 100 200 150; x_size 40',
+            'bbox 100 100 200 150; max_size 40; x_descenders 9',
+            'bbox 100 100 200 150; x_descenders 9',
+            'bbox 100 100 200 150; x_size 0; x_descenders 0',
+        ],
+    )
+    def test_incomplete_metrics_are_ignored(self, title, tmp_path):
+        line = self._parse_line(title, tmp_path)
+        assert line.x_size is None
+        assert line.x_descenders is None
 
 
 class TestHocrParserErrors:
@@ -507,6 +599,36 @@ class TestHocrParserEdgeCases:
         assert len(page.children) == 2
         assert page.children[0].text == "Direct"
         assert page.children[1].text == "Word"
+
+    def test_lines_directly_under_page(self, tmp_path):
+        """Test fallback for lines directly under page (no paragraph structure)."""
+        content = dedent("""\
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html>
+            <body>
+                <div class='ocr_page' title='bbox 0 0 1000 500'>
+                    <span class='ocr_line' title='bbox 100 100 300 150; baseline 0 -5'>
+                        <span class='ocrx_word' title='bbox 100 100 200 150'>Direct</span>
+                        <span class='ocrx_word' title='bbox 210 100 300 150'>Line</span>
+                    </span>
+                    <span class='ocr_header' title='bbox 100 200 300 250'>
+                        <span class='ocrx_word' title='bbox 100 200 300 250'>Header</span>
+                    </span>
+                </div>
+            </body>
+            </html>
+        """)
+        hocr_file = tmp_path / "direct_lines.hocr"
+        hocr_file.write_text(content, encoding='utf-8')
+
+        page = HocrParser(hocr_file).parse()
+
+        assert [child.ocr_class for child in page.children] == [
+            OcrClass.LINE,
+            OcrClass.HEADER,
+        ]
+        assert page.children[0].baseline is not None
+        assert [word.text for word in page.words] == ["Direct", "Line", "Header"]
 
     def test_no_namespace(self, tmp_path):
         """Test parsing hOCR without XHTML namespace."""

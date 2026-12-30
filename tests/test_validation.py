@@ -59,14 +59,16 @@ def test_old_tesseract_error():
 
 
 def test_tesseract_not_installed(caplog):
+    caplog.set_level(logging.INFO)
     with patch('ocrmypdf.subprocess.run') as not_found:
         not_found.side_effect = FileNotFoundError('tesseract')
         with pytest.raises(MissingDependencyError, match="Could not find program"):
             vd.check_options(*make_opts_pm())
-            assert "'tesseract' could not be executed" in caplog.text, (
-                "Error message not printed"
-            )
-            assert 'install' in caplog.text, "Install advice not printed"
+
+        assert "'tesseract' could not be executed" in caplog.text, (
+            "Error message not printed"
+        )
+        assert 'install' in caplog.text, "Install advice not printed"
         not_found.assert_called()
 
 
@@ -384,6 +386,19 @@ def test_sidecar_same_as_output_other_spelling():
     """The same aliasing must be caught for the output file."""
     opts = make_opts(input_file='in.pdf', output_file='out.pdf', sidecar='./out.pdf')
     with pytest.raises(BadArgsError, match=r'--sidecar'):
+        vd.check_options_sidecar(opts)
+
+
+def test_sidecar_stdout_with_stdin_input_allowed():
+    """The stdin input ('-') and stdout sidecar ('-') are distinct streams and allowed."""
+    opts = make_opts(input_file='-', output_file='out.pdf', sidecar='-')
+    vd.check_options_sidecar(opts)
+
+
+def test_sidecar_and_output_both_stdout_rejected():
+    """Output PDF and sidecar cannot both use stdout."""
+    opts = make_opts(input_file='in.pdf', output_file='-', sidecar='-')
+    with pytest.raises(BadArgsError, match=r'--sidecar file must be different'):
         vd.check_options_sidecar(opts)
 
 

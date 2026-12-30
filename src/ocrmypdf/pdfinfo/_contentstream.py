@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from math import hypot, inf, isclose
 from typing import NamedTuple
 from warnings import warn
@@ -29,6 +29,7 @@ class XobjectSettings(NamedTuple):
     """Info about an XObject found in a PDF."""
 
     name: str
+    resource_name: Name
     shorthand: tuple[float, float, float, float, float, float]
     stack_depth: int
     fill_ink: Ink
@@ -53,7 +54,12 @@ class ContentsInfo(NamedTuple):
     found_vector: bool
     found_text: bool
     name_index: Mapping[str, list[XobjectSettings]]
-    found_visible_text: bool = False
+    visible_text_inks: Set[Ink] = frozenset()
+
+    @property
+    def found_visible_text(self) -> bool:
+        """Return True if any text is visible."""
+        return bool(self.visible_text_inks)
 
 
 class TextboxInfo(NamedTuple):
@@ -79,6 +85,10 @@ class VisibleTextMarker(TextMarker):
     stroke) or 7 (clip only), or with a glyphless font such as those used by
     OCR engines to place an invisible text layer over a scanned image.
     """
+
+    def __init__(self, inks: Set[Ink]):
+        """Initialize with the inks that paint the text."""
+        self.inks = inks
 
 
 def _is_unit_square(shorthand):
@@ -124,7 +134,7 @@ def _ink_from_components(space: str, comps: list[float]) -> Ink:
     if space == 'cmyk' and len(comps) == 4:
         c, m, y, k = comps
         if c <= eps and m <= eps and y <= eps:
-            return Ink.mono if k <= eps else Ink.gray
+            return Ink.mono if k >= 1 - eps else Ink.gray
         return Ink.color
     return Ink.color  # conservative-to-color
 
@@ -151,6 +161,15 @@ _GLYPHLESS_FONT_NAMES = frozenset({'glyphlessfont', 'occulta', 'occulta-regular'
 _SUBSET_PREFIX = re.compile(r'^[A-Z]{6}\+')
 
 
+def _name_text(name: Name) -> str:
+    """Return a PDF name as text, even if it is not valid UTF-8.
+
+    PDF names are byte sequences in no particular encoding, so str() may
+    raise on non-UTF-8 names; unparse() gives the escaped PDF syntax form.
+    """
+    return name.unparse().decode('ascii', 'replace')
+
+
 def _is_glyphless_font(font: Object | None) -> bool:
     """Check if a font dictionary is a known glyphless font, by its name."""
     if not isinstance(font, Dictionary):
@@ -158,9 +177,7 @@ def _is_glyphless_font(font: Object | None) -> bool:
     basefont = font.get(Name.BaseFont)
     if not isinstance(basefont, Name):
         return False
-    # PDF names are byte sequences in no particular encoding, so str() may
-    # raise on non-UTF-8 names; unparse() gives the escaped PDF syntax form.
-    name = basefont.unparse().decode('ascii', 'replace').removeprefix('/')
+    name = _name_text(basefont).removeprefix('/')
     name = _SUBSET_PREFIX.sub('', name, count=1)
     return name.lower() in _GLYPHLESS_FONT_NAMES
 
@@ -252,7 +269,7 @@ def _interpret_contents(
     name_index = defaultdict(lambda: [])
     found_vector = False
     found_text = False
-    found_visible_text = False
+    visible_text_inks: set[Ink] = set()
     vector_ops = set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*'])
     text_showing_ops = set(["TJ", "Tj", '"', "'"])
     image_ops = set(['BI', 'ID', 'EI', 'q', 'Q', 'Do', 'cm'])
@@ -332,8 +349,11 @@ def _interpret_contents(
                 warn("PDF content stream has a malformed 'Do' - PDF may be malformed")
                 continue
             image_name = operands[0]
+            if not isinstance(image_name, Name):
+                continue  # only a name can refer to a resource
             settings = XobjectSettings(
-                name=image_name,
+                name=_name_text(image_name),
+                resource_name=image_name,
                 shorthand=ctm.shorthand,
                 stack_depth=len(stack),
                 fill_ink=fill_ink,
@@ -341,7 +361,7 @@ def _interpret_contents(
                 glyphless_font=glyphless_font,
             )
             xobject_settings.append(settings)
-            name_index[str(image_name)].append(settings)
+            name_index[settings.name].append(settings)
         elif operator == 'INLINE IMAGE':  # BI/ID/EI are grouped into this
             iimage = operands[0]
             inline = InlineSettings(
@@ -358,7 +378,7 @@ def _interpret_contents(
                 text_render_mode = mode
         elif operator == 'Tf':
             if operands and isinstance(operands[0], Name):
-                font_key = operands[0].unparse().decode('ascii', 'replace')
+                font_key = _name_text(operands[0])
                 if font_key not in glyphless_cache:
                     font = (
                         font_resources.get(operands[0])
@@ -373,7 +393,7 @@ def _interpret_contents(
                 text_render_mode not in _INVISIBLE_TEXT_RENDER_MODES
                 and not glyphless_font
             ):
-                found_visible_text = True
+                visible_text_inks.add(fill_ink)
 
     return ContentsInfo(
         xobject_settings=xobject_settings,
@@ -381,7 +401,7 @@ def _interpret_contents(
         found_vector=found_vector,
         found_text=found_text,
         name_index=name_index,
-        found_visible_text=found_visible_text,
+        visible_text_inks=visible_text_inks,
     )
 
 

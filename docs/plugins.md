@@ -26,8 +26,8 @@ conventions. Note that: plugins installed with as setuptools entrypoints are
 not checked currently, because OCRmyPDF assumes you may not want to enable
 plugins for all files.
 
-See \[OCRmyPDF-EasyOCR\](<https://github.com/ocrmypdf/OCRmyPDF-EasyOCR>) for an
-example of a straightforward, fully working plugin.
+See [`examples/example_plugin.py`](https://github.com/ocrmypdf/OCRmyPDF/blob/main/examples/example_plugin.py)
+for an example of a straightforward, fully working plugin.
 
 ## Script plugins
 
@@ -305,6 +305,58 @@ def some_function(options):
 .. autoclass:: ocrmypdf.pluginspec.OrientationConfidence
 ```
 
+(rapidocr-plugins)=
+
+### Changing how RapidOCR reads a page
+
+:::{versionadded} 17.15.0
+:::
+
+A plugin can show the built-in {ref}`RapidOCR engine <rapidocr-engine>` a
+prepared copy of each page, for example with marks removed that hide text
+from its text detector, by subclassing the engine and overriding
+`detection_image`. RapidOCR then detects and recognizes text in the copy,
+while text lines are still fitted to the ink of the original page image. The
+copy must be the same size as the page image. Orientation (`--rotate-pages`)
+and skew (`--deskew`) are still measured on the original.
+
+```python
+from ocrmypdf import hookimpl
+from ocrmypdf.builtin_plugins.rapidocr_ocr import RapidOcrEngine
+
+
+class PreparedRapidOcrEngine(RapidOcrEngine):
+    @staticmethod
+    def detection_image(page, options):
+        # page is an ocrmypdf.rapidocr.PageImage, with .image (a PIL image)
+        # and .dpi; return a prepared copy, or None to read page.image itself
+        return prepare(page.image, page.dpi)
+
+
+@hookimpl
+def get_ocr_engine(options):
+    if options.ocr_engine != 'rapidocr':
+        return None
+    return PreparedRapidOcrEngine()
+```
+
+Plugins given with `--plugin`, or installed with an entry point, are asked
+for an OCR engine before the built-in plugins, so this engine replaces the
+built-in one whenever `--ocr-engine rapidocr` is given. The built-in plugin
+still parses and checks the RapidOCR options. Since preparing the image costs
+time and may harm other documents, a plugin made for one kind of document is
+best loaded only for that kind.
+
+```{eval-rst}
+.. automethod:: ocrmypdf.builtin_plugins.rapidocr_ocr.RapidOcrEngine.detection_image
+```
+
+A plugin that needs more control can read page images itself with
+{func}`ocrmypdf.rapidocr.read_page`. The names exported by the
+{mod}`ocrmypdf.rapidocr` package are listed in the
+{ref}`API reference <api-rapidocr>`; its submodules are internal and may
+change in any release.
+
 ### PDF/A production
 
 ```{eval-rst}
@@ -379,18 +431,19 @@ from ocrmypdf import OcrElement, OcrClass, BoundingBox
 
 
 class MyOcrEngine(OcrEngine):
+    @staticmethod
     def generate_ocr(
-        self,
         input_file: Path,
         options,
-        context,
-    ) -> OcrElement:
-        # Perform OCR and return OcrElement tree directly
-        # No need to generate hOCR XML
-        return OcrElement(
+        page_number: int = 0,
+    ) -> tuple[OcrElement, str]:
+        # Perform OCR and return the OcrElement tree directly, together with
+        # the page's plain text for the sidecar. No need to generate hOCR XML.
+        page = OcrElement(
             ocr_class=OcrClass.PAGE,
             bbox=BoundingBox(0, 0, width, height),
             dpi=300,
+            page_number=page_number,
             children=[
                 OcrElement(
                     ocr_class=OcrClass.LINE,
@@ -407,10 +460,21 @@ class MyOcrEngine(OcrEngine):
                 # ... more lines
             ],
         )
+        return page, "Hello ...\n"
 
-    def supports_generate_ocr(self) -> bool:
+    @staticmethod
+    def supports_generate_ocr() -> bool:
         return True  # Indicate this engine uses generate_ocr()
 ```
 
 This approach is simpler than generating hOCR and allows modern OCR
 engines to integrate more naturally with OCRmyPDF.
+
+The renderer sizes each line's text from the line's bounding box and baseline.
+If one word's box reaches into a neighbouring line, the line's box is
+stretched and its text rendered too large. An engine that knows its line
+metrics can prevent this by setting `x_size` (the line's text height:
+x-height plus ascenders plus descenders) and `x_descenders` (the depth below
+the baseline), both in source pixels, on line elements, as Tesseract's hOCR
+does. A line whose box is far taller than these metrics is then sized from
+them instead.

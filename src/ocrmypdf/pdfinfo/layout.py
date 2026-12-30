@@ -7,12 +7,9 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
-from math import copysign
 from os import PathLike
 from pathlib import Path
 from typing import Any, BinaryIO
-from unittest.mock import patch
 
 import pdfminer
 import pdfminer.encodingdb
@@ -23,12 +20,28 @@ from pdfminer.layout import LAParams, LTChar, LTPage, LTTextBox
 from pdfminer.pdfcolor import PDFColorSpace
 from pdfminer.pdfdevice import PDFTextSeq
 from pdfminer.pdfdocument import PDFTextExtractionNotAllowed
-from pdfminer.pdffont import FontWidthDict, PDFFont, PDFSimpleFont, PDFUnicodeNotDefined
+from pdfminer.pdffont import (
+    FONT_METRICS,
+    FontWidthDict,
+    PDFFont,
+    PDFSimpleFont,
+    PDFTrueTypeFont,
+    PDFType1Font,
+    PDFUnicodeNotDefined,
+)
 from pdfminer.pdfinterp import PDFGraphicState, PDFResourceManager, PDFTextState
 from pdfminer.pdfpage import PDFPage
+from pdfminer.pdftypes import dict_value, int_value, list_value, num_value, resolve1
+from pdfminer.psexceptions import PSException
+from pdfminer.psparser import PSLiteral, literal_name
 from pdfminer.utils import Matrix, bbox2str, matrix2str
 
 from ocrmypdf.exceptions import EncryptedPdfError, InputFileError
+from ocrmypdf.pdfinfo._symbol_encodings import (
+    BUILTIN_ENCODINGS,
+    glyph_to_unicode,
+    glyph_width,
+)
 
 if sys.version_info >= (3, 13):
     from warnings import deprecated
@@ -38,65 +51,99 @@ else:
 STRIP_NAME = re.compile(r'[0-9]+')
 
 
-original_pdfsimplefont_init = PDFSimpleFont.__init__
+# Font descriptor flags, ISO 32000-2 Table 121
+FLAG_SYMBOLIC = 1 << 2
+FLAG_NONSYMBOLIC = 1 << 5
+
+# Standard fonts that have their own built-in encoding
+SYMBOLIC_STANDARD_FONTS = frozenset({'Symbol', 'ZapfDingbats'})
 
 
-def pdfsimplefont__init__(
-    self,
-    descriptor: Mapping[str, Any],
-    widths: FontWidthDict,
-    spec: Mapping[str, Any],
-) -> None:
-    """Monkeypatch pdfminer.six PDFSimpleFont.__init__.
+def _is_embedded(spec: Mapping[str, Any]) -> bool:
+    """Check if a font dictionary embeds its font program."""
+    descriptor = dict_value(spec.get('FontDescriptor', {}))
+    return any(key in descriptor for key in ('FontFile', 'FontFile2', 'FontFile3'))
 
-    If there is no ToUnicode and no Encoding, pdfminer.six assumes that Unicode
-    conversion is possible. This is incorrect, according to PDF Reference Manual
-    9.10.2. This patch fixes that.
+
+def _has_unknown_encoding(font: PDFSimpleFont, spec: Mapping[str, Any]) -> bool:
+    """Check if there is no way to know which characters a font's codes stand for.
+
+    When a font has neither ToUnicode nor Encoding, pdfminer.six assumes that it
+    uses StandardEncoding or WinAnsiEncoding. ISO 32000-2 9.6.5 and 9.10.2 only
+    support that assumption for fonts that select glyphs by name using a known
+    encoding. Otherwise the encoding is whatever is built in to the font program.
     """
-    # Font encoding is specified either by a name of
-    # built-in encoding or a dictionary that describes
-    # the differences.
-    original_pdfsimplefont_init(self, descriptor, widths, spec)
-    if not self.unicode_map and 'Encoding' not in spec:
-        self.cid2unicode = {}
-    return
+    if font.unicode_map or 'Encoding' in spec:
+        return False
+    if not isinstance(font, PDFType1Font):
+        return True  # Type 3 fonts have no built-in encoding
+    if 'FontFile' in font.descriptor:
+        return False  # pdfminer.six read the encoding from the Type 1 font program
+    if font.basefont in FONT_METRICS:
+        # Not only is the encoding known; pdfminer.six looks up the widths of these
+        # fonts by character, so without a mapping all text would have zero width
+        return False
+    if isinstance(font, PDFTrueTypeFont) or _is_embedded(spec):
+        return True
+    return font.flags & (FLAG_SYMBOLIC | FLAG_NONSYMBOLIC) != FLAG_NONSYMBOLIC
 
 
-PDFSimpleFont.__init__ = pdfsimplefont__init__  # type: ignore[method-assign]
+def _use_builtin_encoding(font: PDFType1Font, spec: Mapping[str, Any]) -> None:
+    """Give a Symbol or ZapfDingbats font its built-in encoding and widths."""
+    basefont = font.basefont
+    if _is_embedded(spec):
+        # The embedded font program may be encoded in some other way. pdfminer.six
+        # uses the standard font's widths by character; use the font's own.
+        first = int_value(spec.get('FirstChar', 0))
+        widths = list_value(spec.get('Widths', []))
+        font.widths = {
+            code: num_value(width) for code, width in enumerate(widths, start=first)
+        }
+        if not font.unicode_map and 'Encoding' not in spec:
+            font.cid2unicode = {}
+        return
+
+    encoding = resolve1(spec.get('Encoding', {}))
+    if not isinstance(encoding, dict) or 'BaseEncoding' in encoding:
+        return  # An explicit base encoding replaces the built-in encoding
+    glyphs = dict(BUILTIN_ENCODINGS[basefont])
+    code = 0
+    for item in map(resolve1, list_value(encoding.get('Differences', []))):
+        if isinstance(item, int):
+            code = item
+        elif isinstance(item, PSLiteral):
+            glyphs[code] = str(literal_name(item))
+            code += 1
+
+    cid2unicode: dict[int, str] = {}
+    code_widths: FontWidthDict = {}
+    for code, glyph in glyphs.items():
+        if (char := glyph_to_unicode(basefont, glyph)) is not None:
+            cid2unicode[code] = char
+        if (width := glyph_width(basefont, glyph)) is not None:
+            code_widths[code] = width
+    font.cid2unicode = cid2unicode
+    font.widths = code_widths
 
 
-def pdftype3font__pscript5_get_height(self):
-    """Monkeypatch for PScript5.dll PDFs.
+class LayoutResourceManager(PDFResourceManager):
+    """Create fonts that only map characters to Unicode if the mapping is known.
 
-    The height of Type3 fonts is known to be incorrect in PScript5.dll
-    generated PDFs. This patch attempts to correct the height by
-    using the bbox height if it is available, otherwise using the
-    ascent and descent.
+    Other users of pdfminer.six in this process must not be affected, so this
+    adjusts individual font objects rather than pdfminer.six's classes.
     """
-    h = self.bbox[3] - self.bbox[1]
-    if h == 0:
-        h = self.ascent - self.descent
-    return h * copysign(1.0, self.vscale)
 
-
-def pdftype3font__pscript5_get_descent(self):
-    """Monkeypatch for PScript5.dll PDFs.
-
-    The descent of Type3 fonts is known to be incorrect in PScript5.dll
-    generated PDFs. This patch attempts to correct the descent by
-    using the vscale.
-    """
-    return self.descent * copysign(1.0, self.vscale)
-
-
-def pdftype3font__pscript5_get_ascent(self):
-    """Monkeypatch for PScript5.dll PDFs.
-
-    The ascent of Type3 fonts is known to be incorrect in PScript5.dll
-    generated PDFs. This patch attempts to correct the ascent by
-    using the vscale.
-    """
-    return self.ascent * copysign(1.0, self.vscale)
+    def get_font(self, objid: object, spec: Mapping[str, object]) -> PDFFont:
+        """Get a font from the cache or create it from its font dictionary."""
+        if objid and objid in self._cached_fonts:
+            return self._cached_fonts[objid]
+        font = super().get_font(objid, spec)
+        if isinstance(font, PDFType1Font) and font.basefont in SYMBOLIC_STANDARD_FONTS:
+            _use_builtin_encoding(font, spec)
+        elif isinstance(font, PDFSimpleFont) and _has_unknown_encoding(font, spec):
+            # Replace, don't clear: this dict is shared by all fonts
+            font.cid2unicode = {}
+        return font
 
 
 def _is_undefined_char(s: str) -> bool:
@@ -273,28 +320,15 @@ class TextPositionTracker(PDFLayoutAnalyzer):
         return self.result
 
 
-@contextmanager
-def patch_pdfminer(pscript5_mode: bool):
-    """Patch pdfminer.six to work around bugs in PDFs created by PScript5."""
-    if pscript5_mode:
-        with patch.multiple(
-            'pdfminer.pdffont.PDFType3Font',
-            spec=True,
-            get_ascent=pdftype3font__pscript5_get_ascent,
-            get_descent=pdftype3font__pscript5_get_descent,
-            get_height=pdftype3font__pscript5_get_height,
-        ):
-            yield
-    else:
-        yield
-
-
 @deprecated('Deprecated since 16.6.0; use PdfMinerState instead.')
 def get_page_analysis(
     infile: PathLike, pageno: int, pscript5_mode: bool
 ) -> LTPage | None:
-    """Get the page analysis for a given page."""
-    rman = pdfminer.pdfinterp.PDFResourceManager(caching=True)
+    """Get the page analysis for a given page.
+
+    The pscript5_mode argument has no effect and is accepted for compatibility.
+    """
+    rman = LayoutResourceManager(caching=True)
     disable_boxes_flow = None
     dev = TextPositionTracker(
         rman,
@@ -304,18 +338,17 @@ def get_page_analysis(
     )
     interp = pdfminer.pdfinterp.PDFPageInterpreter(rman, dev)
 
-    with patch_pdfminer(pscript5_mode):
-        try:
-            with Path(infile).open('rb') as f:
-                page_iter = PDFPage.get_pages(f, pagenos=[pageno], maxpages=0)
-                page = next(page_iter, None)
-                if page is None:
-                    raise InputFileError(
-                        f"pdfminer could not process page {pageno} (counting from 0)."
-                    )
-                interp.process_page(page)
-        except PDFTextExtractionNotAllowed as e:
-            raise EncryptedPdfError() from e
+    try:
+        with Path(infile).open('rb') as f:
+            page_iter = PDFPage.get_pages(f, pagenos=[pageno], maxpages=0)
+            page = next(page_iter, None)
+            if page is None:
+                raise InputFileError(
+                    f"pdfminer could not process page {pageno} (counting from 0)."
+                )
+            interp.process_page(page)
+    except PDFTextExtractionNotAllowed as e:
+        raise EncryptedPdfError() from e
 
     return dev.get_result()
 
@@ -327,19 +360,18 @@ class PdfMinerState:
     from the PDF so that they can be reused if needed, to improve performance.
     """
 
-    def __init__(self, infile: Path, pscript5_mode: bool) -> None:
+    def __init__(self, infile: Path, pscript5_mode: bool = False) -> None:
         """Initialize the context manager.
 
         Args:
             infile: The path to the PDF file to be analyzed.
-            pscript5_mode: Whether the PDF was generated by PScript5.dll.
+            pscript5_mode: Has no effect; accepted for compatibility.
         """
         self.infile = infile
-        self.rman = pdfminer.pdfinterp.PDFResourceManager(caching=True)
+        self.rman = LayoutResourceManager(caching=True)
         self.disable_boxes_flow = None
         self.page_iter: Iterator[PDFPage] | None = None
         self.page_cache: list[PDFPage] = []
-        self.pscript5_mode = pscript5_mode
         self.file: BinaryIO | None = None
 
     def __enter__(self):
@@ -348,14 +380,28 @@ class PdfMinerState:
         self.page_iter = PDFPage.get_pages(self.file)
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
         """Exit the context manager."""
         if self.file:
             self.file.close()
-        return True
 
-    def get_page_analysis(self, pageno: int):
-        """Get the page analysis for a given page."""
+    def get_page_analysis(self, pageno: int) -> LTPage | None:
+        """Get the page analysis for a given page.
+
+        Raises:
+            EncryptedPdfError: If the PDF does not permit text extraction.
+            InputFileError: If pdfminer.six cannot process the page.
+        """
+        try:
+            return self._get_page_analysis(pageno)
+        except PDFTextExtractionNotAllowed as e:
+            raise EncryptedPdfError() from e
+        except PSException as e:
+            raise InputFileError(
+                f"pdfminer could not process page {pageno} (counting from 0): {e}"
+            ) from e
+
+    def _get_page_analysis(self, pageno: int) -> LTPage | None:
         assert self.page_iter is not None, "must be used as a context manager"
         while len(self.page_cache) <= pageno:
             try:
@@ -377,8 +423,7 @@ class PdfMinerState:
         )
         interp = pdfminer.pdfinterp.PDFPageInterpreter(self.rman, dev)
 
-        with patch_pdfminer(self.pscript5_mode):
-            interp.process_page(page)
+        interp.process_page(page)
 
         return dev.get_result()
 

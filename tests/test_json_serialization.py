@@ -105,6 +105,28 @@ def test_json_serialization_multiprocessing():
         assert result['extra_attrs_count'] == 2  # custom_field and numeric_field
 
 
+def test_json_serialization_with_pages():
+    """Test that a pages selection, a set once validated, survives the round trip."""
+    options = OcrOptions(
+        input_file=Path('/test/input.pdf'),
+        output_file=Path('/test/output.pdf'),
+        pages='1,3-4',
+    )
+    assert options.pages == {0, 2, 3}
+
+    options_json = options.model_dump_json_safe()
+    reconstructed = OcrOptions.model_validate_json_safe(options_json)
+    assert reconstructed.pages == {0, 2, 3}
+
+    with multiprocessing.get_context('spawn').Pool(processes=1) as pool:
+        pages = pool.apply(_pages_in_worker, (options_json,))
+    assert pages == [0, 2, 3]
+
+
+def _pages_in_worker(options_json: str) -> list[int]:
+    return sorted(OcrOptions.model_validate_json_safe(options_json).pages)
+
+
 def test_json_serialization_with_streams():
     """Test JSON serialization with stream objects."""
     input_stream = BytesIO(b'fake pdf data')

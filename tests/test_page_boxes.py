@@ -140,6 +140,43 @@ def test_crop_box(
         assert [float(x) for x in page.cropbox] == crop_expected
 
 
+@pytest.mark.parametrize(
+    'rotate, crop_expected',
+    [
+        (0, [50, 100, 400, 600]),
+        (90, [100, 212, 600, 562]),
+        (180, [212, 192, 562, 692]),
+        (270, [192, 50, 692, 400]),
+    ],
+)
+def test_crop_box_follows_rotated_page(resources, outdir, rotate, crop_expected):
+    with pikepdf.open(resources / 'ccitt.pdf') as pdf:
+        page = pdf.pages[0]
+        page.MediaBox = page_rect
+        page.CropBox = [50, 100, 400, 600]
+        page.BleedBox = page_rect
+        page.Rotate = rotate
+        pdf.save(outdir / 'cropped.pdf')
+
+    check_ocrmypdf(
+        outdir / 'cropped.pdf',
+        outdir / 'processed.pdf',
+        '--force-ocr',
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+
+    with pikepdf.open(outdir / 'processed.pdf') as pdf:
+        page = pdf.pages[0]
+        assert page.obj.get('/Rotate', 0) == 0
+        assert [float(x) for x in page.cropbox] == pytest.approx(crop_expected)
+        # The bleed area still covers the full sheet, even with an inset crop.
+        assert list(page.bleedbox) == list(page.mediabox)
+        assert list(page.trimbox) == list(page.cropbox)
+
+
 # --- Unit tests for repair_page_boxes (issues #1398, #1526, #1400) ---
 
 
@@ -225,17 +262,17 @@ def test_summarize_box_repairs_aggregates_and_sets_severity():
     }
     messages = summarize_box_repairs(repairs_by_page)
 
-    discard = [(lvl, m) for lvl, m in messages if 'discarded' in m]
+    discard = [m for m in messages if 'discarded' in m.text]
     assert len(discard) == 1
-    level, text = discard[0]
+    level, text = discard[0].level, discard[0].text
     assert level == logging.WARNING
     assert 'Page(s) 1, 3-4' in text  # 0-based keys shown 1-based, ranges compacted
     assert 'visually inspect' in text
 
-    reordered = [(lvl, m) for lvl, m in messages if 'reversed' in m]
+    reordered = [m for m in messages if 'reversed' in m.text]
     assert len(reordered) == 1
-    assert reordered[0][0] == logging.DEBUG
-    assert 'visually inspect' not in reordered[0][1]
+    assert reordered[0].level == logging.DEBUG
+    assert 'visually inspect' not in reordered[0].text
 
 
 def test_cropbox_outside_mediabox_yields_valid_output(resources, outdir):

@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 """Post-processing image optimization of OCR PDFs.
@@ -29,7 +30,8 @@ import logging
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Iterator, MutableSet, Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableSet, Sequence
+from dataclasses import dataclass
 from os import fspath
 from pathlib import Path
 from struct import pack as struct_pack
@@ -129,7 +131,7 @@ def _filter_parameter(decode_parms: Any, key: Name, default: int) -> int | None:
 
 def extract_image_filter(
     image: Stream, xref: Xref
-) -> tuple[PdfImage, tuple[Name, Object]] | None:
+) -> tuple[PdfImage, tuple[str, Any]] | None:
     """Determine if an image is extractable."""
     if image.get(Name.Subtype) != Name.Image:
         return None
@@ -379,18 +381,30 @@ def extract_image_generic(
     if pim.bits_per_component == 1:
         return None
 
+    if isinstance(image.get(Name.Mask), Array):
+        # A color key mask lists the sample values that are transparent. They
+        # would no longer match once quantizing has given the image a palette,
+        # or once a JPEG has been recompressed.
+        log.debug(f"xref {xref}: skipping image with a color key mask")
+        return None
+
     if filtdp[0] == Name.DCTDecode:
         if not _should_optimize_jpeg(options, filtdp):
             # Leave it alone. Re-encoding a JPEG as a PNG throws away its
             # compression for no gain, and hands it to the lossy quantization
             # that transcode_pngs() applies.
             return None
+        imgname = jpg_name(root, xref)
         try:
-            imgname = root / f'{xref:08d}'
             with imgname.open('wb') as f:
-                ext = pim.extract_to(stream=f)
-            imgname.rename(imgname.with_suffix(ext))
+                # The image keeps its mask in the PDF. Applying it here would
+                # turn the JPEG into a PNG with an alpha channel.
+                ext = pim.extract_to(stream=f, apply_mask=False)
         except (UnsupportedImageTypeError, HifiPrintImageNotTranscodableError):
+            return None
+        if ext != '.jpg':
+            log.debug(f"xref {xref}: skipping JPEG that pikepdf had to decode")
+            imgname.unlink()
             return None
         return XrefExt(xref, ext)
     elif (
@@ -417,7 +431,15 @@ def extract_image_generic(
     return None
 
 
-def _find_image_xrefs(pdf: Pdf):
+@dataclass(frozen=True, slots=True)
+class _ImageXrefs:
+    """The images to consider optimizing, and where each is first used."""
+
+    working_xrefs: frozenset[Xref]
+    pageno_for_xref: Mapping[Xref, int]
+
+
+def _find_image_xrefs(pdf: Pdf) -> _ImageXrefs:
     """Find the xrefs of the images that pages and their Form XObjects use.
 
     Returns the xrefs of the images to consider for optimization, and the
@@ -453,8 +475,10 @@ def _find_image_xrefs(pdf: Pdf):
             if xref not in pageno_for_xref:
                 pageno_for_xref[xref] = pageno
 
-    working_xrefs = include_xrefs - exclude_xrefs
-    return working_xrefs, pageno_for_xref
+    return _ImageXrefs(
+        working_xrefs=frozenset(include_xrefs - exclude_xrefs),
+        pageno_for_xref=pageno_for_xref,
+    )
 
 
 def extract_images(
@@ -479,8 +503,9 @@ def extract_images(
     extension. extract_fn must also extract the file it finds interesting.
     """
     errors = 0
-    working_xrefs, pageno_for_xref = _find_image_xrefs(pdf)
-    for xref in working_xrefs:
+    image_xrefs = _find_image_xrefs(pdf)
+    pageno_for_xref = image_xrefs.pageno_for_xref
+    for xref in image_xrefs.working_xrefs:
         image = pdf.get_object((xref, 0))
         try:
             result = extract_fn(
@@ -528,6 +553,19 @@ def extract_images_jbig2(pdf: Pdf, root: Path, options) -> list[XrefExt]:
 
     log.debug(f"Optimizable images: JBIG2: {len(jbig2_images)}")
     return jbig2_images
+
+
+def _is_larger(compdata: bytes, image: Object) -> bool:
+    """Check if a recompressed image is larger than the one it would replace.
+
+    Compare against the stream in the PDF, not the file we extracted from it.
+    The extracted file can be much larger: a JPEG that was also deflated, or an
+    image that Pillow had to decode and save as a PNG.
+    """
+    size = image.get_int(Name.Length, 0, coerce=True)
+    if size <= 0:  # /Length is not set on a stream that was never saved
+        size = len(image.read_raw_bytes())
+    return len(compdata) > size
 
 
 def _produce_jbig2_images(
@@ -578,13 +616,45 @@ def convert_to_jbig2(
         jbig2_im_file = root / f'{xref:08d}.jbig2'
         jbig2_im_data = jbig2_im_file.read_bytes()
         im_obj = pdf.get_object(xref, 0)
+        if _is_larger(jbig2_im_data, im_obj):
+            log.debug(f"xref {xref}, jbig2, made larger - skip")
+            continue
         im_obj.write(jbig2_im_data, filter=Name.JBIG2Decode, decode_parms=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _JpegResult:
+    """A recompressed JPEG; ``opt_jpg`` is None if it was not made smaller."""
+
+    xref: Xref
+    opt_jpg: Path | None
+
+
+@dataclass(frozen=True, slots=True)
+class _DeflateResult:
+    """A deflated JPEG; ``compdata`` is empty if it was not made smaller."""
+
+    xref: Xref
+    compdata: bytes
 
 
 def _optimize_jpeg(
     xref: Xref, in_jpg: Path, opt_jpg: Path, jpeg_quality: int
-) -> tuple[Xref, Path | None]:
-    with Image.open(in_jpg) as im:
+) -> _JpegResult:
+    try:
+        im = Image.open(in_jpg)
+        im.load()
+    except OSError as e:
+        # Pillow does not decode damaged JPEGs, such as truncated ones, although
+        # most PDF viewers show them. Like extract_images(), leave the image as
+        # it is instead of losing the output file.
+        log.warning(
+            f"xref {xref}: this JPEG image could not be optimized and was left "
+            f"unchanged: {e}"
+        )
+        return _JpegResult(xref, None)
+
+    with im:
         save_kwargs: dict[str, Any] = {'optimize': True}
         if isinstance(jpeg_quality, int) and 0 < jpeg_quality <= 100:
             save_kwargs['quality'] = jpeg_quality
@@ -593,8 +663,8 @@ def _optimize_jpeg(
     if opt_jpg.stat().st_size > in_jpg.stat().st_size:
         log.debug(f"xref {xref}, jpeg, made larger - skip")
         opt_jpg.unlink()
-        return xref, None
-    return xref, opt_jpg
+        return _JpegResult(xref, None)
+    return _JpegResult(xref, opt_jpg)
 
 
 def transcode_jpegs(
@@ -608,12 +678,20 @@ def transcode_jpegs(
             opt_jpg = in_jpg.with_suffix('.opt.jpg')
             yield xref, in_jpg, opt_jpg, options.jpeg_quality
 
-    def finish_jpeg(result: tuple[Xref, Path | None], pbar: ProgressBar):
-        xref, opt_jpg = result
-        if opt_jpg:
-            compdata = opt_jpg.read_bytes()  # JPEG can inserted into PDF as is
-            im_obj = pdf.get_object(xref, 0)
-            im_obj.write(compdata, filter=Name.DCTDecode)
+    def finish_jpeg(result: _JpegResult, pbar: ProgressBar):
+        if result.opt_jpg:
+            # JPEG can inserted into PDF as is
+            compdata = result.opt_jpg.read_bytes()
+            jpeg_filter: Name | list[Name] = Name.DCTDecode
+            im_obj = pdf.get_object(result.xref, 0)
+            if _already_flate_encoded(im_obj):
+                # Deflate the new JPEG as well, so we compare like with like
+                compdata = compress(compdata, 9 if options.optimize == 3 else 6)
+                jpeg_filter = [Name.FlateDecode, Name.DCTDecode]
+            if _is_larger(compdata, im_obj):
+                log.debug(f"xref {result.xref}, jpeg, made larger - skip")
+            else:
+                im_obj.write(compdata, filter=jpeg_filter)
         pbar.update()
 
     executor(
@@ -631,7 +709,7 @@ def transcode_jpegs(
     )
 
 
-def _already_flate_encoded(image: Stream) -> bool:
+def _already_flate_encoded(image: Object) -> bool:
     """Check if the image already has FlateDecode in its filter chain."""
     filt = image.get(Name.Filter)
     if filt is None:
@@ -673,17 +751,17 @@ def _find_deflatable_jpeg(
 
 def _deflate_jpeg(
     pdf: Pdf, lock: threading.Lock, xref: Xref, complevel: int
-) -> tuple[Xref, bytes]:
+) -> _DeflateResult:
     with lock:
         xobj = pdf.get_object(xref, 0)
         try:
             data = xobj.read_raw_bytes()
         except PdfError:
-            return xref, b''
+            return _DeflateResult(xref, b'')
     compdata = compress(data, complevel)
     if len(compdata) >= len(data):
-        return xref, b''
-    return xref, compdata
+        return _DeflateResult(xref, b'')
+    return _DeflateResult(xref, compdata)
 
 
 def deflate_jpegs(pdf: Pdf, root: Path, options, executor: Executor) -> None:
@@ -708,12 +786,11 @@ def deflate_jpegs(pdf: Pdf, root: Path, options, executor: Executor) -> None:
         for xref in jpegs:
             yield pdf, lock, xref, complevel
 
-    def finish(result: tuple[Xref, bytes], pbar: ProgressBar):
-        xref, compdata = result
-        if len(compdata) > 0:
+    def finish(result: _DeflateResult, pbar: ProgressBar):
+        if len(result.compdata) > 0:
             with lock:
-                xobj = pdf.get_object(xref, 0)
-                xobj.write(compdata, filter=[Name.FlateDecode, Name.DCTDecode])
+                xobj = pdf.get_object(result.xref, 0)
+                xobj.write(result.compdata, filter=[Name.FlateDecode, Name.DCTDecode])
         pbar.update()
 
     executor(
@@ -738,14 +815,18 @@ def _transcode_png(pdf: Pdf, filename: Path, xref: Xref) -> bool:
 
     with Pdf.open(output, conversion_mode='explicit') as pdf_image:
         foreign_image = next(iter(pdf_image.pages[0].get_images().values()))
-        local_image = pdf.copy_foreign(foreign_image)
-
         im_obj = pdf.get_object(xref, 0)
+        compdata = foreign_image.read_raw_bytes()
+        if _is_larger(compdata, im_obj):
+            log.debug(f"xref {xref}, png, made larger - skip")
+            return False
+
+        local_image = pdf.copy_foreign(foreign_image)
         # pikepdf's Object attribute access can't statically know Filter/
         # DecodeParms hold these specific subtypes, but a copied image's
         # stream dictionary always does per the PDF spec.
         im_obj.write(
-            local_image.read_raw_bytes(),
+            compdata,
             filter=cast('Name | Array | list[Name] | None', local_image.Filter),
             decode_parms=cast('Dictionary | Array | None', local_image.DecodeParms),
         )

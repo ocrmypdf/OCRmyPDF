@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import platform
 import re
+import shutil
 import sys
 import time
 import warnings
@@ -19,6 +21,7 @@ import pytest
 
 from ocrmypdf import api, pdfinfo
 from ocrmypdf._exec import unpaper
+from ocrmypdf._plausibility._ngram import word_list_tools_available
 from ocrmypdf.api import setup_plugin_infrastructure
 from ocrmypdf.cli import get_options_and_plugins
 from ocrmypdf.exceptions import ExitCode
@@ -60,6 +63,13 @@ def preserve_pil_max_image_pixels():
     PIL.Image.MAX_IMAGE_PIXELS = saved
 
 
+needs_word_lists = pytest.mark.skipif(
+    not word_list_tools_available(),
+    reason="needs Tesseract's combine_tessdata and dawg2wordlist",
+)
+"""Skip a test that builds language models for plausibility scoring."""
+
+
 def is_linux():
     return platform.system() == 'Linux'
 
@@ -74,6 +84,19 @@ def have_unpaper():
     except Exception:  # pylint: disable=broad-except
         return False
     return True
+
+
+@functools.cache
+def have_poppler_pdftotext() -> bool:
+    """Whether the pdftotext on PATH is poppler's.
+
+    xpdf ships a pdftotext too, but it lacks options such as -bbox and orders
+    text differently, so tests written against poppler cannot use it.
+    """
+    if shutil.which('pdftotext') is None:
+        return False
+    proc = run(['pdftotext', '-v'], capture_output=True, text=True, check=False)
+    return 'poppler' in (proc.stdout + proc.stderr).lower()
 
 
 TESTS_ROOT = Path(__file__).parent.resolve()

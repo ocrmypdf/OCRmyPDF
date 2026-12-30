@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -31,6 +32,17 @@ log = logging.getLogger(__name__)
 # pdfium instance, so locking is not needed across processes.
 _pdfium_lock = threading.Lock()
 
+#: Raster devices that produce a 1-bit image.
+_MONO_DEVICES = ('pngmono', 'pngmonod')
+
+#: How far, as a fraction of each dimension, the pixel grid of a page-filling
+#: scan may differ from the requested raster size for the page to be rendered on
+#: the scan's own grid instead. Scans whose two resolutions differ by rounding,
+#: such as 149.96 by 150.02 dpi, are within it; a scan with pixels that are
+#: really not square is not, since steps after this one take one resolution
+#: for both directions.
+_SCAN_GRID_TOLERANCE = 0.002
+
 
 @hookimpl
 def check_options(options):
@@ -48,6 +60,32 @@ def _open_pdf_document(input_file: Path):
     return pdfium.PdfDocument(input_file)
 
 
+def _init_forms(pdf) -> None:
+    """Enable drawing of form fields, which PDFium otherwise omits.
+
+    This must be called before any page is loaded.
+    """
+    # pypdfium2 warns that an XFA form needs a special build of PDFium, but we
+    # only want the form's ordinary fields, which any build can draw.
+    pdfium_log = logging.getLogger('pypdfium2')
+    loggers = [pdfium_log] + [
+        logger
+        for name, logger in logging.root.manager.loggerDict.items()
+        if name.startswith('pypdfium2.') and isinstance(logger, logging.Logger)
+    ]
+    for logger in loggers:
+        logger.addFilter(_not_xfa_message)
+    try:
+        pdf.init_forms()
+    finally:
+        for logger in loggers:
+            logger.removeFilter(_not_xfa_message)
+
+
+def _not_xfa_message(record: logging.LogRecord) -> bool:
+    return 'XFA' not in record.getMessage()
+
+
 def _expand_cropbox_to_mediabox(page) -> None:
     """Set the page's CropBox to its MediaBox so PDFium renders the full page.
 
@@ -62,23 +100,123 @@ def _expand_cropbox_to_mediabox(page) -> None:
     page.set_cropbox(*mediabox)
 
 
+@dataclass(frozen=True, slots=True)
+class _RenderedBitmap:
+    """A rendered page, and the size in pixels it is expected to have."""
+
+    bitmap: pdfium.PdfBitmap
+    expected_width: int
+    expected_height: int
+    #: Ratio of the bitmap's true resolution to the requested one, which is not
+    #: 1 when the page was rendered on a scan's own pixel grid.
+    dpi_scale_x: float = 1.0
+    dpi_scale_y: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class _PixelSize:
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class _OutputImage:
+    """An image ready to save, and the format to save it in."""
+
+    image: Image.Image
+    format_name: Literal['PNG', 'TIFF', 'JPEG']
+
+
+def _scan_grid(page: pdfium.PdfPage) -> _PixelSize | None:
+    """Return the pixel grid of a single image that fills the rendered page.
+
+    The grid is given in the page's displayed orientation. Returns None unless
+    the page holds exactly one image, drawn directly on the page without
+    rotation or skew, whose edges lie within half a pixel of the page edges.
+    """
+    images = list(page.get_objects(filter=(pdfium.raw.FPDF_PAGEOBJ_IMAGE,)))
+    if len(images) != 1 or images[0].level != 0:
+        return None
+    image = images[0]
+    width_px, height_px = image.get_px_size()
+    if not width_px or not height_px:
+        return None
+    m = image.get_matrix()
+    scale = abs(m.a) + abs(m.b) + abs(m.c) + abs(m.d)
+    if abs(m.b) + abs(m.c) <= 1e-6 * scale:
+        columns, rows = width_px, height_px
+        span_x, span_y = abs(m.a), abs(m.d)
+    elif abs(m.a) + abs(m.d) <= 1e-6 * scale:
+        # The image is turned a quarter turn on the page.
+        columns, rows = height_px, width_px
+        span_x, span_y = abs(m.c), abs(m.b)
+    else:
+        return None
+
+    tol_x, tol_y = span_x / columns / 2, span_y / rows / 2
+    image_box = image.get_bounds()  # (left, bottom, right, top)
+    page_box = page.get_bbox()
+    tolerances = (tol_x, tol_y, tol_x, tol_y)
+    if any(
+        abs(edge - page_edge) > tol
+        for edge, page_edge, tol in zip(image_box, page_box, tolerances, strict=True)
+    ):
+        return None
+
+    if page.get_rotation() % 180 == 90:
+        columns, rows = rows, columns
+    return _PixelSize(columns, rows)
+
+
+def _render_to_size(page: pdfium.PdfPage, size: _PixelSize) -> pdfium.PdfBitmap:
+    """Render a page in grayscale, stretched to exactly ``size`` pixels.
+
+    PdfPage.render() takes a single scale for both directions, so it cannot hit a
+    grid whose resolution differs slightly in x and y. Image smoothing is off:
+    with the image's pixels landing one to one on the bitmap's, there is nothing
+    to smooth.
+    """
+    flags = (
+        pdfium.raw.FPDF_GRAYSCALE
+        | pdfium.raw.FPDF_ANNOT
+        | pdfium.raw.FPDF_RENDER_NO_SMOOTHIMAGE
+    )
+    bitmap = pdfium.PdfBitmap.new_native(
+        size.width, size.height, format=pdfium.raw.FPDFBitmap_Gray
+    )
+    bitmap.fill_rect((255, 255, 255, 255), 0, 0, size.width, size.height)
+    # The page's own rotation was already set, so render without more.
+    render_args = (bitmap, page, 0, 0, size.width, size.height, 0, flags)
+    pdfium.raw.FPDF_RenderPageBitmap(*render_args)
+    if page.formenv:
+        pdfium.raw.FPDF_FFLDraw(page.formenv, *render_args)
+    return bitmap
+
+
 def _render_page_to_bitmap(
     page: pdfium.PdfPage,
     raster_device: str,
     raster_dpi: Resolution,
     rotation: int | None,
     use_cropbox: bool,
-) -> tuple[pdfium.PdfBitmap, int, int]:
+) -> _RenderedBitmap:
     """Render a PDF page to a bitmap."""
     # Round DPI to match Ghostscript's precision
     raster_dpi = raster_dpi.round(6)
+
+    # Default (use_cropbox=False) renders MediaBox for consistency with
+    # Ghostscript, so the expected size must be measured after widening the box
+    if not use_cropbox:
+        _expand_cropbox_to_mediabox(page)
 
     # Get page dimensions BEFORE applying rotation
     page_width_pts, page_height_pts = page.get_size()
 
     # Calculate expected output dimensions using separate x/y DPI
-    expected_width = int(round(page_width_pts * raster_dpi.x / 72.0))
-    expected_height = int(round(page_height_pts * raster_dpi.y / 72.0))
+    exact_width = page_width_pts * raster_dpi.x / 72.0
+    exact_height = page_height_pts * raster_dpi.y / 72.0
+    expected_width = int(round(exact_width))
+    expected_height = int(round(exact_height))
 
     # Calculate the scale factor based on DPI
     # pypdfium2 uses points (72 DPI) as base unit
@@ -88,24 +226,48 @@ def _render_page_to_bitmap(
     if rotation:
         # pypdfium2 rotation is in degrees, same as our input
         # we track rotation in CCW, and pypdfium2 expects CW, so negate
-        page.set_rotation(-rotation % 360)
+        page.set_rotation((page.get_rotation() - rotation) % 360)
         # When rotation is 90 or 270, dimensions are swapped in output
         if rotation % 180 == 90:
             expected_width, expected_height = expected_height, expected_width
+            exact_width, exact_height = exact_height, exact_width
+
+    mono = raster_device.lower() in _MONO_DEVICES
+    if mono:
+        # A 1-bit page holds only 1-bit images, typically one page-filling scan.
+        # When the requested size is within a hair of the scan's own pixel grid,
+        # render on that grid: resampling by a fraction of a pixel and then
+        # thresholding back to 1-bit breaks thin strokes, while rendering one
+        # to one reproduces the scan exactly. Oversampling, a minimum DPI or an
+        # image that does not fill the page asks for a different size, and
+        # takes the ordinary path below.
+        grid = _scan_grid(page)
+        if (
+            grid is not None
+            and abs(grid.width - expected_width)
+            <= _SCAN_GRID_TOLERANCE * expected_width
+            and abs(grid.height - expected_height)
+            <= _SCAN_GRID_TOLERANCE * expected_height
+        ):
+            log.debug(
+                "Rendering 1-bit page on its scan's pixel grid, %dx%d instead of %dx%d",
+                grid.width,
+                grid.height,
+                expected_width,
+                expected_height,
+            )
+            return _RenderedBitmap(
+                _render_to_size(page, grid),
+                grid.width,
+                grid.height,
+                dpi_scale_x=grid.width / exact_width,
+                dpi_scale_y=grid.height / exact_height,
+            )
 
     # Render the page to a bitmap
     # The scale parameter controls the resolution
     # Render in grayscale for mono and gray devices (better input for 1-bit conversion)
-    grayscale = raster_device.lower() in (
-        'pngmono',
-        'pngmonod',
-        'pnggray',
-        'jpeggray',
-    )
-
-    # Default (use_cropbox=False) renders MediaBox for consistency with Ghostscript
-    if not use_cropbox:
-        _expand_cropbox_to_mediabox(page)
+    grayscale = mono or raster_device.lower() in ('pnggray', 'jpeggray')
 
     bitmap = page.render(
         scale=scale,
@@ -113,10 +275,14 @@ def _render_page_to_bitmap(
         may_draw_forms=True,
         draw_annots=True,
         grayscale=grayscale,
+        # A 1-bit page's images are 1-bit, so smoothing them only adds gray that
+        # thresholding turns back into ragged strokes. Without smoothing, PDFium
+        # samples the nearest image pixel, as Ghostscript does.
+        no_smoothimage=mono,
         # Note: pypdfium2 doesn't have a direct equivalent to filter_vector
         # This would require more complex implementation if needed
     )
-    return bitmap, expected_width, expected_height
+    return _RenderedBitmap(bitmap, expected_width, expected_height)
 
 
 # PIL image mode to build from each PDFium bitmap format. PDFium hands back
@@ -213,7 +379,7 @@ def _process_image_for_output(
     stop_on_soft_error: bool,
     expected_width: int | None = None,
     expected_height: int | None = None,
-) -> tuple[Image.Image, Literal['PNG', 'TIFF', 'JPEG']]:
+) -> _OutputImage:
     """Process PIL image for output format and set DPI metadata."""
     # Correct dimensions if slightly off (within 2 pixels tolerance)
     if expected_width and expected_height:
@@ -222,7 +388,7 @@ def _process_image_for_output(
         height_diff = abs(actual_height - expected_height)
 
         # Only adjust if off by small amount (1-2 pixels)
-        if (width_diff <= 2 or height_diff <= 2) and (
+        if (width_diff <= 2 and height_diff <= 2) and (
             width_diff > 0 or height_diff > 0
         ):
             log.debug(
@@ -246,12 +412,16 @@ def _process_image_for_output(
     # This ensures pypdfium output matches Ghostscript's native device output
     raster_device_lower = raster_device.lower()
 
-    if raster_device_lower in ('pngmono', 'pngmonod'):
-        # Convert to 1-bit black and white (matches Ghostscript pngmono/pngmonod)
+    if raster_device_lower in _MONO_DEVICES:
+        # Convert to 1-bit black and white (matches Ghostscript pngmono/pngmonod).
+        # These devices are chosen only for pages whose images are all 1-bit, so
+        # any gray in the render comes from smoothing, not from the page.
+        # Threshold it: error diffusion would scatter it into dots that break
+        # thin strokes.
         if pil_image.mode != '1':
             if pil_image.mode not in ('L', '1'):
                 pil_image = pil_image.convert('L')
-            pil_image = pil_image.convert('1')
+            pil_image = pil_image.convert('1', dither=Image.Dither.NONE)
     elif raster_device_lower in ('pnggray', 'jpeggray'):
         # Convert to 8-bit grayscale
         if pil_image.mode not in ('L', '1'):
@@ -297,7 +467,7 @@ def _process_image_for_output(
         else:
             log.warning(f"Unsupported raster device {raster_device}, using PNG")
 
-    return pil_image, format_name
+    return _OutputImage(pil_image, format_name)
 
 
 def _save_image(pil_image: Image.Image, output_file: Path, format_name: str) -> None:
@@ -346,28 +516,45 @@ def rasterize_pdf_page(
     with (
         _pdfium_lock,
         closing(_open_pdf_document(input_file)) as pdf,
-        closing(pdf[pageno - 1]) as page,
     ):
-        # Render the page to a bitmap
-        bitmap, expected_width, expected_height = _render_page_to_bitmap(
-            page, raster_device, raster_dpi, rotation, use_cropbox
+        try:
+            _init_forms(pdf)
+        except pdfium.PdfiumError as e:
+            log.warning("Form fields on page %d cannot be drawn: %s", pageno, e)
+        with closing(pdf[pageno - 1]) as page:
+            # Render the page to a bitmap
+            rendered = _render_page_to_bitmap(
+                page, raster_device, raster_dpi, rotation, use_cropbox
+            )
+            with closing(rendered.bitmap):
+                # Convert to PIL Image, which must own its pixels because closing the
+                # bitmap frees the buffer PIL would otherwise alias.
+                pil_image = _bitmap_to_pil(
+                    rendered.bitmap, rendered.expected_width, rendered.expected_height
+                )
+
+    if rendered.dpi_scale_x != 1.0 or rendered.dpi_scale_y != 1.0:
+        # Record the resolution of the scan's grid that was rendered, so that
+        # what is found in the image maps back onto the page exactly.
+        raster_dpi = Resolution(
+            raster_dpi.x * rendered.dpi_scale_x, raster_dpi.y * rendered.dpi_scale_y
         )
-        with closing(bitmap):
-            # Convert to PIL Image, which must own its pixels because closing the
-            # bitmap frees the buffer PIL would otherwise alias.
-            pil_image = _bitmap_to_pil(bitmap, expected_width, expected_height)
+        if page_dpi:
+            page_dpi = Resolution(
+                page_dpi.x * rendered.dpi_scale_x, page_dpi.y * rendered.dpi_scale_y
+            )
 
     # Process and save image outside the lock (PIL operations are thread-safe)
-    pil_image, format_name = _process_image_for_output(
+    output = _process_image_for_output(
         pil_image,
         raster_device,
         raster_dpi,
         page_dpi,
         stop_on_soft_error,
-        expected_width,
-        expected_height,
+        rendered.expected_width,
+        rendered.expected_height,
     )
 
-    _save_image(pil_image, output_file, format_name)
+    _save_image(output.image, output_file, output.format_name)
 
     return output_file

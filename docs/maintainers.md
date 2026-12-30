@@ -76,15 +76,12 @@ architectures.
 
 ### Versioning scheme
 
-OCRmyPDF uses hatch-vcs for versioning, which derives the version from
-Git as a single source of truth. This may be unsuitable for some
-distributions, e.g. to indicate that your distribution modifies OCRmyPDF
-in some way.
+OCRmyPDF's version is static: it is set in `pyproject.toml` and in
+`src/ocrmypdf/_version.py`, and does not depend on Git metadata, so
+builds from source tarballs need no special handling.
 
-You can patch the `__version__` variable in `src/ocrmypdf/_version.py`
-if necessary, or set the environment variable
-`SETUPTOOLS_SCM_PRETEND_VERSION` to the required version, if you need to
-override versioning for some reason.
+If your distribution needs a different version string, e.g. to indicate
+that it modifies OCRmyPDF in some way, patch both of those places.
 
 ### jbig2enc
 
@@ -113,7 +110,7 @@ The following table summarizes the dependency options introduced in v17.0.0:
 | PDF rasterization | pypdfium2 (Python) | ghostscript (binary) | pypdfium2 preferred when available |
 | PDF/A conversion | pikepdf (`pikepdf.pdfa`) | ghostscript | pikepdf validates speculative conversion |
 | Text rendering | fpdf2 (Python) | - | Required, replaces legacy hOCR renderer |
-| OCR | tesseract-ocr | `--ocr-engine none` | Can be skipped entirely |
+| OCR | tesseract-ocr | RapidOCR (`ocrmypdf[rapidocr]`, `--ocr-engine rapidocr`) | Can be skipped entirely with `--ocr-engine none` |
 
 **Minimum viable installation:**
 
@@ -144,7 +141,7 @@ Depends:
  python3-fonttools (>= 4.40),  # for pikepdf.pdfa
  python3-jsonschema (>= 4.18),  # for pikepdf.pdfa
  python3-pdfminer (>= 20181108+dfsg-3),
- python3-pikepdf (>= 10.17),
+ python3-pikepdf (>= 10.18),
  python3-referencing,  # for pikepdf.pdfa
  python3-pil,
  python3-pluggy,

@@ -8,6 +8,8 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import warnings
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ from pikepdf.models.metadata import PdfMetadata, decode_pdf_date, encode_pdf_dat
 from ocrmypdf._defaults import PROGRAM_NAME
 from ocrmypdf._jobcontext import PdfContext
 from ocrmypdf._version import __version__ as OCRMYPF_VERSION
-from ocrmypdf.languages import iso_639_2_from_3
+from ocrmypdf.languages import bcp47_from_tesseract
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +45,15 @@ def _utc_offset_label(when: dt.datetime) -> str:
     return f'UTC{offset[:3]}:{offset[3:5]}'
 
 
-def assume_local_time_zone(pdf_date: str) -> tuple[str, bool]:
+@dataclass(frozen=True, slots=True)
+class ZonedPdfDate:
+    """A PDF date string, and whether the local time zone was attached to it."""
+
+    value: str
+    zone_assumed: bool
+
+
+def assume_local_time_zone(pdf_date: str) -> ZonedPdfDate:
     """Attach the local time zone to a PDF date string that has none.
 
     PDF dates may omit the time zone, in which case their relation to UTC is
@@ -54,20 +64,21 @@ def assume_local_time_zone(pdf_date: str) -> tuple[str, bool]:
         pdf_date: A PDF date string, such as ``D:20160119123847``.
 
     Returns:
-        The date string, with the local time zone attached if it had none,
-        and True if it was changed. Strings that are not PDF dates, or already
-        have a time zone, are returned unchanged.
+        The date string, with the local time zone attached if it had none.
+        Strings that are not PDF dates, or already have a time zone, are
+        returned unchanged.
     """
+    unchanged = ZonedPdfDate(pdf_date, zone_assumed=False)
     try:
         parsed = decode_pdf_date(pdf_date)
     except (ValueError, TypeError):
-        return pdf_date, False
+        return unchanged
     if parsed.tzinfo is not None:
-        return pdf_date, False
+        return unchanged
     zoned = _attach_local_time_zone(parsed)
     if zoned is None:
-        return pdf_date, False
-    return encode_pdf_date(zoned), True
+        return unchanged
+    return ZonedPdfDate(encode_pdf_date(zoned), zone_assumed=True)
 
 
 def get_docinfo(base_pdf: Pdf, context: PdfContext) -> dict[str, str]:
@@ -85,10 +96,9 @@ def get_docinfo(base_pdf: Pdf, context: PdfContext) -> dict[str, str]:
         k: from_document_info(k)
         for k in ('/Title', '/Author', '/Keywords', '/Subject', '/CreationDate')
     }
-    pdfmark['/CreationDate'], zone_assumed = assume_local_time_zone(
-        pdfmark['/CreationDate']
-    )
-    if zone_assumed:
+    creation_date = assume_local_time_zone(pdfmark['/CreationDate'])
+    pdfmark['/CreationDate'] = creation_date.value
+    if creation_date.zone_assumed:
         created = decode_pdf_date(pdfmark['/CreationDate'])
         log.warning(
             "The input's creation date has no time zone; assumed the local "
@@ -145,9 +155,17 @@ def repair_docinfo_nuls(pdf):
             raise TypeError("DocumentInfo is not a dictionary")
         for k, v in pdf.docinfo.items():
             raw = pikepdf.as_bytes(v)
-            if raw is not None and b'\x00' in raw:
+            if raw is None or b'\x00' not in raw:
+                continue
+            if raw.startswith((BOM_UTF16_BE, BOM_UTF16_LE)):
+                # Most characters of UTF-16 text contain a NUL byte
+                text = str(v)
+                if '\x00' not in text:
+                    continue
+                pdf.docinfo[k] = text.replace('\x00', '')
+            else:
                 pdf.docinfo[k] = raw.replace(b'\x00', b'')
-                modified = True
+            modified = True
     except (TypeError, UnicodeDecodeError):
         # TypeError: DocumentInfo is not a dictionary, or its items are
         # unexpected types.
@@ -294,7 +312,7 @@ def _fix_metadata(meta_original: PdfMetadata, meta_pdf: PdfMetadata):
         del meta_pdf['dc:title']
 
 
-def _unset_empty_metadata(meta: PdfMetadata, options):
+def _unset_empty_metadata(meta: PdfMetadata, options, input_subject: str):
     """Unset metadata fields that were explicitly set to empty strings.
 
     If the user explicitly specified an empty string for any of the
@@ -311,24 +329,25 @@ def _unset_empty_metadata(meta: PdfMetadata, options):
             del meta['pdf:Author']  # PDF
     if options.subject == '':
         if 'dc:description' in meta:
-            del meta['dc:description']  # PDF/A
+            del meta['dc:description']  # PDF/A and PDF
+        # dc:subject holds keywords, but some files repeat the subject there
+        if meta.get('dc:subject') == {input_subject}:
+            del meta['dc:subject']
+    if options.keywords == '':
         if 'dc:subject' in meta:
-            del meta['dc:subject']  # PDF
-    if options.keywords == '' and 'pdf:Keywords' in meta:
-        del meta['pdf:Keywords']  # PDF/A and PDF
+            del meta['dc:subject']  # XMP keyword list, despite the name
+        if 'pdf:Keywords' in meta:
+            del meta['pdf:Keywords']  # PDF/A and PDF
 
 
 def _set_language(pdf: Pdf, languages: list[str]):
     """Set the language of the PDF."""
     if Name.Lang in pdf.Root or not languages:
         return  # Already set or can't change
-    primary_language_iso639_3 = languages[0]
-    if not primary_language_iso639_3:
+    lang_tag = bcp47_from_tesseract(languages[0])
+    if not lang_tag:
         return
-    iso639_2 = iso_639_2_from_3(primary_language_iso639_3)
-    if not iso639_2:
-        return
-    pdf.Root.Lang = iso639_2
+    pdf.Root.Lang = lang_tag
 
 
 class PikepdfProgress:
@@ -400,8 +419,8 @@ def metadata_fixup(
             )
             _fix_metadata(meta_original, meta_pdf)
             keys_before_unset = set(meta_original.keys())
-            _unset_empty_metadata(meta_original, options)
-            _unset_empty_metadata(meta_pdf, options)
+            _unset_empty_metadata(meta_original, options, docinfo['/Subject'])
+            _unset_empty_metadata(meta_pdf, options, docinfo['/Subject'])
             unset_keys = keys_before_unset - set(meta_original.keys())
 
         _set_language(pdf, options.languages)

@@ -102,7 +102,9 @@ If `--mode skip` (or `--skip-text`) is issued, then no image processing or OCR w
 performed on pages that already have text. The page will be copied to
 the output. This may be useful for documents that contain both "born
 digital" and scanned content, or to use OCRmyPDF to normalize and
-convert to PDF/A regardless of their contents.
+convert to PDF/A regardless of their contents. If the file has an
+interactive form, `--mode skip` keeps the form by outputting a regular
+PDF under `--output-type auto`.
 
 If `--mode redo` (or `--redo-ocr`) is issued, then a detailed text analysis is performed.
 Text is categorized as either visible or invisible. Invisible text (OCR)
@@ -457,6 +459,8 @@ curves. In this case, you may want to use a different color conversion
 strategy. The `--color-conversion-strategy` option allows you to select a
 different strategy, such as `RGB`.
 
+(advanced-ghostscript-tuning)=
+
 ## Advanced Ghostscript tuning
 
 :::{versionadded} 17.5.0
@@ -569,6 +573,41 @@ keep the existing text layer, use `--output-type pdf`. To produce PDF/A anyway,
 re-run OCR with `--force-ocr`, which discards the original text layer and
 rebuilds it with embedded fonts. Text layers whose fonts are *already embedded*
 are converted to PDF/A normally.
+
+### Interactive forms and PDF/A
+
+:::{versionchanged} 17.15.0
+`--output-type auto` keeps interactive forms by outputting a regular PDF, and
+an explicit PDF/A output type warns that the form will be removed.
+:::
+
+The PDF/A standard itself permits AcroForm fields that have appearance
+streams (PDF/A forbids XFA forms, `NeedAppearances`, and actions), but
+OCRmyPDF's PDF/A backends cannot carry a form through conversion. Speculative
+conversion does not support `/AcroForm`, so OCRmyPDF falls back to
+Ghostscript, and Ghostscript's PDF/A output drops `/AcroForm` fields and
+widget annotations. A fillable form then becomes a static page even though
+the drawn values remain.
+
+Rather than lose the form silently, OCRmyPDF detects this situation and:
+
+- with `--output-type auto` (the default), produces a regular PDF instead of
+  PDF/A, preserving the fields;
+- with an explicit `--output-type pdfa` (or `pdfa-1`/`pdfa-2`/`pdfa-3`),
+  produces PDF/A as requested and warns that the form fields were removed.
+  What the fields display remains drawn on the page.
+
+A form can set `NeedAppearances` to say that its fields must be redrawn from
+their values, because the drawings stored in the file may be missing or out of
+date. In that case, OCRmyPDF uses pypdfium2 to redraw text and choice fields
+before converting to PDF/A or rasterizing. If a field cannot be redrawn, for
+example because pypdfium2 is not installed or the value needs a CJK font that
+is not embedded in the file, OCRmyPDF warns that its value may be missing or
+out of date when it converts to PDF/A or rasterizes with Ghostscript.
+
+To keep the fields, use `--output-type pdf`. To flatten the form on purpose
+and produce PDF/A, use `--force-ocr` (or `--mode force` / `--mode
+force-ocr-no-links`).
 
 ### Speculative PDF/A conversion
 
@@ -689,6 +728,7 @@ PDF instead of PDF/A. This is a change from previous versions where
 Ghostscript was required and PDF/A was always produced.
 :::
 
+(return-codes)=
 ## Return code policy
 
 OCRmyPDF writes all messages to `stderr`. `stdout` is reserved for

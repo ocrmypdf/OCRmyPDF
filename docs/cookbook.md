@@ -102,18 +102,35 @@ ocrmypdf --sidecar output.txt input.pdf output.pdf
 :::{note}
 The sidecar file contains the **OCR text** found by OCRmyPDF. If the
 document contains pages that already have text, that text will not
-appear in the sidecar. If the option `--pages` is used, only those pages
-on which OCR was performed will be included in the sidecar. If certain
-pages were skipped because of options like `--skip-big` or
-`--tesseract-timeout`, those pages will not be in the sidecar.
+appear in the sidecar. Pages skipped because of `--pages`, `--skip-big`
+or `--tesseract-timeout` contribute no OCR text, but the sidecar can
+still contain skip markers.
 
-If you don\'t want to generate the output PDF, use `--output-type=none`
-to avoid generating one. Set the output filename to `-` (i.e. redirect
-to stdout).
+For example, with `--pages 1` on a three-page scan, the text of page 1
+is followed by a form feed (`\f`) and `[OCR skipped on page(s) 2-3]`.
+Consecutive skipped pages can share one marker, so splitting the file
+on form feeds does not always give one entry per page.
 
 To extract all text from a PDF, whether generated from OCR or otherwise,
 use a program like Poppler\'s `pdftotext` or `pdfgrep`.
 :::
+
+### Produce OCR text without a PDF
+
+Use `--output-type=none` with an explicit `--sidecar` filename. The
+command still requires an output argument. On Linux and macOS, use
+`/dev/null` for that argument:
+
+```bash
+ocrmypdf --sidecar output.txt --output-type=none input.pdf /dev/null
+```
+
+On Windows, use `nul` instead of `/dev/null`.
+
+Only the sidecar is saved. If you use `-` as the output argument instead,
+redirect stdout away from the terminal; OCRmyPDF checks for a terminal
+even when PDF output is disabled. The sidecar contains newly recognized
+OCR text, not text that was already present in the input PDF.
 
 ### OCR images, not PDFs
 
@@ -200,7 +217,10 @@ might remove desirable content, especially from poor quality scans.
 
 :::{note}
 In many cases image processing will rasterize PDF pages as images,
-potentially losing quality.
+potentially losing quality. Pages drawn only with vector graphics, with no
+images or text, are left as they are: they are likely produced digitally, so
+`--deskew`, `--clean-final` and `--remove-background` have no effect on them,
+but they are still OCRed in case they contain text converted to outlines.
 :::
 
 :::{warning}
@@ -216,6 +236,13 @@ Deskew:
 ```bash
 ocrmypdf --deskew input.pdf output.pdf
 ```
+
+Use `--deskew` if text copied or extracted from the output comes out in
+fragments or in the wrong order. When long lines of text are tilted by about 2
+degrees or more, some programs, including Firefox and Poppler's `pdftotext`,
+split each line into pieces, even if OCR recognized the words correctly. Other
+programs, such as Chromium, read the same file correctly. Straightening the
+page before OCR avoids the problem.
 
 Image processing commands can be combined. The order in which options
 are given does not matter. OCRmyPDF always applies the steps of the
@@ -318,6 +345,99 @@ ocrmypdf --rasterizer pypdfium input.pdf output.pdf
 # Explicitly use Ghostscript
 ocrmypdf --rasterizer ghostscript input.pdf output.pdf
 ```
+
+(rapidocr-engine)=
+
+### Use RapidOCR instead of Tesseract
+
+:::{versionadded} 17.14.0
+:::
+
+[RapidOCR](https://github.com/RapidAI/RapidOCR) runs PaddleOCR's PP-OCR
+text detection and recognition models on ONNX Runtime, on the CPU. It is an
+optional engine, installed with OCRmyPDF's `rapidocr` extra and selected with
+`--ocr-engine rapidocr`. Tesseract need not be installed.
+
+```bash
+# Install the ocrmypdf command with RapidOCR
+uv tool install 'ocrmypdf[rapidocr]'
+# Or add it to a project, or install it into the active virtual environment
+uv add 'ocrmypdf[rapidocr]'
+uv pip install 'ocrmypdf[rapidocr]'
+
+ocrmypdf --ocr-engine rapidocr input.pdf output.pdf
+ocrmypdf --ocr-engine rapidocr --rotate-pages --deskew -l deu scan.pdf output.pdf
+```
+
+`pip install 'ocrmypdf[rapidocr]'` works too. Quote the extra, so that your
+shell does not treat the brackets as a wildcard.
+
+RapidOCR often reads numbers, codes and short table cells more accurately
+than Tesseract, so it is worth trying on tables, forms and lab reports.
+Tables are read row by row in the sidecar text, and prose in columns.
+
+Things to know:
+
+- **Languages.** `-l` takes Tesseract's language codes. The bundled
+  PP-OCRv6 model reads English, Chinese (`chi_sim`, `chi_tra`), Japanese and
+  about 45 Latin-script languages, such as `deu`, `fra`, `spa`, `ita`, `por`,
+  `nld`, `pol`, `ces`, `tur` and `vie`. Korean, Cyrillic (`rus`, `ukr`, `bul`,
+  ...), Arabic-script (`ara`, `fas`, `urd`), Devanagari (`hin`, `mar`, `nep`),
+  Thai, Greek, Tamil, Telugu and Georgian use separate models, which RapidOCR
+  downloads from ModelScope the first time they are needed, into its own
+  package directory. That needs network access and a writable install. To
+  download them in advance, for example before going offline, run
+  `python -m ocrmypdf.builtin_plugins.rapidocr_ocr download kor rus` with the
+  languages you need. RapidOCR uses one recognition model at a time, so `-l`
+  may combine languages read by the same model only; English may be added to
+  any.
+- **Download size.** The `rapidocr` package (a 27 MB wheel) bundles the
+  PP-OCRv6 small detection (9.5 MB) and recognition (21 MB) models and a
+  0.6 MB line classifier, which OCRmyPDF does not use. `onnxruntime` is a
+  24 MB wheel, 63 MB installed, and RapidOCR's dependency
+  `opencv-python-headless` takes about 150 MB installed. All told, the extra
+  adds about 340 MB to an installation. Each additional language model is
+  7.5 to 16 MB, stored in `site-packages/rapidocr/models`. The Docker
+  images do not include RapidOCR, but you can
+  {ref}`build one that does <docker-rapidocr>`.
+- **Model directory.** To keep the models somewhere other than RapidOCR's
+  package directory, for example because it is read-only or to share models
+  between installations, give `--rapidocr-model-dir DIR`, set the
+  `OCRMYPDF_RAPIDOCR_MODEL_DIR` environment variable, or pass
+  `rapidocr_model_dir=` to `ocrmypdf.ocr()`. The directory holds all of
+  RapidOCR's models, including the ones it otherwise bundles, and the page
+  orientation model; any that are missing are downloaded into it on first
+  use. `python -m ocrmypdf.builtin_plugins.rapidocr_ocr download --model-dir
+  DIR kor` fills it in advance.
+- **Image size.** Pages whose longer side exceeds `--rapidocr-max-side-len`
+  pixels (default 2000, about 180 dpi for a Letter page scanned at 300 dpi)
+  are downscaled before RapidOCR finds text, with a Lanczos filter so that
+  thin strokes survive. Raising it may help with very small print, at the
+  cost of speed and memory.
+- **Orientation and deskew.** `--rotate-pages` and `--deskew` work without
+  Tesseract. Skew is measured from the angle of the detected lines. For
+  orientation, the shape of the detected lines shows whether a page is
+  sideways, and PaddlePaddle's PP-LCNet_x1_0_doc_ori page orientation model
+  (6.8 MB, Apache-2.0) says which way; an upside down page, or a sideways one
+  the model is unsure of, is confirmed by reading the longest lines both ways
+  up. A page is turned only when both agree, so upright charts, maps and
+  covers stay as they are. The model downloads from Hugging Face on first
+  use, into RapidOCR's model directory, or OCRmyPDF's user cache directory
+  if that cannot be written; without it, orientation is judged by reading
+  lines both ways up on every page, which takes a few seconds longer per page.
+  Confidence is on Tesseract's scale, so `--rotate-pages-threshold` keeps its
+  meaning: clear agreement scores about 27, and the default threshold of 14
+  leaves doubtful pages alone. Lines that are upside down on an otherwise
+  upright page are not read correctly.
+- **Renderer.** Only the default fpdf2 renderer is supported;
+  `--pdf-renderer sandwich` is rejected.
+- **Cost.** RapidOCR uses much more CPU and memory than Tesseract: roughly
+  four times the CPU time per page, and about 1.2 GB of memory per worker
+  at the default `--rapidocr-max-side-len` (about 2 GB at 4000). On a
+  machine with many cores and limited memory, reduce `--jobs`.
+- **Plugins.** A plugin can prepare the image RapidOCR reads, for example to
+  remove marks that hide text from it on a particular kind of document. See
+  {ref}`rapidocr-plugins`.
 
 ### PDF/A without Ghostscript
 

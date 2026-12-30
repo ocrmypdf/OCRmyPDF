@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2010 Jonathan Brinley
 # SPDX-FileCopyrightText: 2013-2014 Julien Pfefferkorn
 # SPDX-FileCopyrightText: 2023-2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Belal Embaby
 # SPDX-License-Identifier: MIT
 
 """Parser for hOCR format files.
@@ -51,6 +52,9 @@ class HocrParser:
     baseline, and confidence scores.
     """
 
+    # HTML class tokens are separated by ASCII whitespace only.
+    _class_separator = re.compile(r'[ \t\n\f\r]+')
+
     # Regex patterns for parsing hOCR title attributes
     _bbox_pattern = re.compile(
         r'''
@@ -67,7 +71,7 @@ class HocrParser:
         r'''
         baseline \s+
         ([\-\+]?\d*\.?\d*) \s+  # slope: +/- decimal float
-        ([\-\+]?\d+)            # intercept: +/- int
+        ([\-\+]?\d*\.?\d+)      # intercept: +/- decimal float
         ''',
         re.VERBOSE,
     )
@@ -76,6 +80,22 @@ class HocrParser:
         r'''
         textangle \s+
         ([\-\+]?\d*\.?\d*)  # angle: +/- decimal float
+        ''',
+        re.VERBOSE,
+    )
+
+    _x_size_pattern = re.compile(
+        r'''
+        \bx_size \s+
+        (\d*\.?\d+(?:[eE][\-\+]?\d+)?)  # line text size: positive float
+        ''',
+        re.VERBOSE,
+    )
+
+    _x_descenders_pattern = re.compile(
+        r'''
+        \bx_descenders \s+
+        ([\-\+]?\d*\.?\d+(?:[eE][\-\+]?\d+)?)  # depth: float, sign varies
         ''',
         re.VERBOSE,
     )
@@ -141,6 +161,17 @@ class HocrParser:
         matches = re.match(r'({.*})html', root_tag)
         self._xmlns = matches.group(1) if matches else ''
 
+        # hOCR 1.2 section 2.2.1 allows other HTML classes alongside one OCR
+        # class. Normalize it once for the exact class matches in our XPaths.
+        for elem in self._tree.iterfind('.//*[@class]'):
+            value = elem.attrib['class']
+            if not self._class_separator.search(value):
+                continue
+            classes = self._class_separator.split(value)
+            ocr_classes = [c for c in classes if c.startswith(('ocr_', 'ocrx_'))]
+            if len(ocr_classes) == 1:
+                elem.set('class', ocr_classes[0])
+
     def parse(self) -> OcrElement:
         """Parse the hOCR file and return an OcrElement tree.
 
@@ -204,7 +235,17 @@ class HocrParser:
             if paragraph is not None:
                 page.children.append(paragraph)
 
-        # If no paragraphs found, check for words directly under page
+        # If no paragraphs found, check for lines directly under the page, as
+        # written by OCR engines that do not group lines into paragraphs
+        if not page.children:
+            for span_elem in page_elem.iterfind(self._xpath('span')):
+                elem_class = span_elem.attrib.get('class', '')
+                if elem_class in OcrClass.LINE_TYPES:
+                    line = self._parse_line(span_elem, elem_class, None, None)
+                    if line is not None:
+                        page.children.append(line)
+
+        # If no lines found either, check for words directly under page
         # (some Tesseract output structures)
         if not page.children:
             for word_elem in page_elem.iterfind(self._xpath('span', 'ocrx_word')):
@@ -288,6 +329,7 @@ class HocrParser:
 
         baseline = self._parse_baseline(title)
         textangle = self._parse_textangle(title)
+        x_size, x_descenders = self._parse_line_metrics(title)
 
         # Inherit direction and language from parent if not specified
         dir_attr = line_elem.attrib.get('dir')
@@ -303,6 +345,8 @@ class HocrParser:
             bbox=bbox,
             baseline=baseline,
             textangle=textangle,
+            x_size=x_size,
+            x_descenders=x_descenders,
             direction=direction,
             language=language,
         )
@@ -426,6 +470,27 @@ class HocrParser:
             )
         except ValueError:
             return None
+
+    def _parse_line_metrics(self, title: str) -> tuple[float | None, float | None]:
+        """Parse the x_size and x_descenders line metrics from a title attribute.
+
+        Args:
+            title: The title attribute value
+
+        Returns:
+            (x_size, x_descenders) in pixels. Either is None if absent; both are
+            None unless x_size is positive and x_descenders is present, since one
+            without the other cannot bound the text size of the line.
+        """
+        size_match = self._x_size_pattern.search(title)
+        desc_match = self._x_descenders_pattern.search(title)
+        if not size_match or not desc_match:
+            return None, None
+        x_size = float(size_match.group(1))
+        x_descenders = abs(float(desc_match.group(1)))
+        if x_size <= 0:
+            return None, None
+        return x_size, x_descenders
 
     def _parse_textangle(self, title: str) -> float | None:
         """Parse textangle from an hOCR title attribute.

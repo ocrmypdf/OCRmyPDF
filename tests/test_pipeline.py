@@ -16,6 +16,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 
 from ocrmypdf import _metadata, _pipeline, pdfinfo
+from ocrmypdf._options import OcrOptions
 from ocrmypdf._pipeline import _select_raster_device
 from ocrmypdf.helpers import Resolution
 from ocrmypdf.pdfinfo import Encoding
@@ -132,8 +133,8 @@ def test_image_dpi_full_page_high_res_layer(outdir, caplog):
     )
     assert _pipeline.calculate_image_dpi(ctx) == Resolution(300, 300)
     with caplog.at_level(logging.WARNING):
-        canvas_dpi, _ = _pipeline.calculate_raster_dpi(ctx)
-    assert canvas_dpi == Resolution(300, 300)
+        raster_dpi = _pipeline.calculate_raster_dpi(ctx)
+    assert raster_dpi.canvas == Resolution(300, 300)
     assert 'Weighted average image DPI' not in caplog.text
 
 
@@ -232,7 +233,9 @@ def test_image_dpi_small_high_res_patch(outdir, caplog):
     ),
 )
 def test_enumerate_compress_ranges(name, input, output):
-    assert output == tuple(_pipeline.enumerate_compress_ranges(input))
+    assert output == tuple(
+        ((r.first, r.last), r.item) for r in _pipeline.enumerate_compress_ranges(input)
+    )
 
 
 @pytest.mark.parametrize(
@@ -293,6 +296,73 @@ def test_select_device_color_mask(tmp_path):
 def test_select_device_black_mask_stays_mono(tmp_path):
     p = _make_image_mask_pdf(tmp_path / 'b.pdf', b"0 g")
     pageinfo = pdfinfo.PdfInfo(p)[0]
+    assert _select_raster_device(pageinfo) == GhostscriptRasterDevice.PNGMONOD
+
+
+@pytest.mark.parametrize(
+    'base, palette, device',
+    [
+        ('/DeviceRGB', '000000 ffffff', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceRGB', 'ffffff 000000', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceRGB', 'ffffff d2aa00', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceRGB', '000078 000000', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceRGB', 'ffffff 808080', GhostscriptRasterDevice.PNGGRAY),
+        ('/DeviceGray', '00 ff', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceGray', '40 c0', GhostscriptRasterDevice.PNGGRAY),
+        ('/DeviceCMYK', '00000000 000000ff', GhostscriptRasterDevice.PNGMONOD),
+        ('/DeviceCMYK', '00000000 0000ff00', GhostscriptRasterDevice.PNG16M),
+        ('/DeviceRGB', 'ffffff', GhostscriptRasterDevice.PNG16M),  # incomplete
+    ],
+)
+def test_select_device_1bit_palette(tmp_path, base, palette, device):
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(72, 72))
+    image = pikepdf.Stream(pdf, b'\xf0' * 8)
+    image.Type = pikepdf.Name.XObject
+    image.Subtype = pikepdf.Name.Image
+    image.Width = 8
+    image.Height = 8
+    image.BitsPerComponent = 1
+    image.ColorSpace = pikepdf.Array(
+        [
+            pikepdf.Name.Indexed,
+            pikepdf.Name(base),
+            1,
+            pikepdf.String(bytes.fromhex(palette)),
+        ]
+    )
+    name = pdf.pages[0].add_resource(image, pikepdf.Name.XObject)
+    pdf.pages[0].Contents = pikepdf.Stream(
+        pdf, b"q 72 0 0 72 0 0 cm %s Do Q" % bytes(name)
+    )
+    pdf.save(tmp_path / 'palette.pdf')
+
+    pageinfo = pdfinfo.PdfInfo(tmp_path / 'palette.pdf')[0]
+    assert _select_raster_device(pageinfo) == device
+
+
+@pytest.mark.parametrize(
+    'content, annotation, device',
+    [
+        (b'BT 0 g (Hi) Tj ET', None, GhostscriptRasterDevice.PNGMONOD),
+        (b'BT 0.5 g (Hi) Tj ET', None, GhostscriptRasterDevice.PNGGRAY),
+        (b'BT 0.8 0.2 0.2 rg (Hi) Tj ET', None, GhostscriptRasterDevice.PNG16M),
+        (b'BT 0.8 0.2 0.2 rg 3 Tr (Hi) Tj ET', None, GhostscriptRasterDevice.PNGMONOD),
+        (b'', '/Highlight', GhostscriptRasterDevice.PNG16M),
+        (b'', '/Link', GhostscriptRasterDevice.PNGMONOD),
+    ],
+)
+def test_select_device_visible_page(tmp_path, content, annotation, device):
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(72, 72))
+    pdf.pages[0].Contents = pikepdf.Stream(pdf, content)
+    if annotation:
+        annot = pikepdf.Dictionary(Subtype=pikepdf.Name(annotation))
+        pdf.pages[0].Annots = pikepdf.Array([annot])
+    pdf.save(tmp_path / 'page.pdf')
+    pageinfo = pdfinfo.PdfInfo(tmp_path / 'page.pdf')[0]
+    assert _select_raster_device(pageinfo, visible=True) == device
+    # The page is kept as it is, so its raster is only used for OCR
     assert _select_raster_device(pageinfo) == GhostscriptRasterDevice.PNGMONOD
 
 
@@ -420,3 +490,77 @@ def test_unwrap_single_filter_arrays():
     assert pikepdf.Name.DecodeParms not in null_dp
     assert isinstance(chain.Filter, pikepdf.Array)
     assert len(chain.Filter) == 2
+
+
+def _make_vector_only_pdf(path, draw_vector=True):
+    canvas = Canvas(str(path), pagesize=(4 * inch, 4 * inch))
+    if draw_vector:
+        canvas.line(1 * inch, 1 * inch, 3 * inch, 3 * inch)
+    canvas.showPage()
+    canvas.save()
+    return path
+
+
+@pytest.mark.parametrize('mode', ['default', 'skip', 'redo'])
+def test_vector_only_page_sent_for_ocr(mode, tmp_path, caplog):
+    pdf = _make_vector_only_pdf(tmp_path / 'vector.pdf')
+    page_context = Mock()
+    page_context.pageinfo = pdfinfo.PdfInfo(pdf)[0]
+    page_context.options = OcrOptions(
+        input_file=pdf, output_file=tmp_path / 'out.pdf', mode=mode
+    )
+    caplog.set_level(logging.INFO)
+
+    assert _pipeline.is_ocr_required(page_context)
+    assert 'text drawn as vector outlines' in caplog.text
+
+
+def test_blank_page_not_reported_as_vector(tmp_path, caplog):
+    pdf = _make_vector_only_pdf(tmp_path / 'blank.pdf', draw_vector=False)
+    page_context = Mock()
+    page_context.pageinfo = pdfinfo.PdfInfo(pdf)[0]
+    page_context.options = OcrOptions(input_file=pdf, output_file=tmp_path / 'o.pdf')
+    caplog.set_level(logging.INFO)
+
+    assert _pipeline.is_ocr_required(page_context)
+    assert 'vector outlines' not in caplog.text
+
+
+@pytest.mark.parametrize('mode', ['default', 'skip'])
+@pytest.mark.parametrize('preproc', ['deskew', 'clean_final', 'remove_background'])
+def test_vector_only_page_image_preprocessing_is_noop(mode, preproc, tmp_path, caplog):
+    pdf = _make_vector_only_pdf(tmp_path / 'vector.pdf')
+    page_context = Mock()
+    page_context.pageinfo = pdfinfo.PdfInfo(pdf)[0]
+    page_context.options = OcrOptions(
+        input_file=pdf, output_file=tmp_path / 'out.pdf', mode=mode, **{preproc: True}
+    )
+    caplog.set_level(logging.INFO)
+
+    assert _pipeline.is_ocr_required(page_context)
+    assert 'text drawn as vector outlines' in caplog.text
+    assert _pipeline.is_vector_only_page(page_context)
+
+
+def test_vector_only_page_force_mode_not_noop(tmp_path):
+    pdf = _make_vector_only_pdf(tmp_path / 'vector.pdf')
+    page_context = Mock()
+    page_context.pageinfo = pdfinfo.PdfInfo(pdf)[0]
+    page_context.options = OcrOptions(
+        input_file=pdf, output_file=tmp_path / 'out.pdf', mode='force', deskew=True
+    )
+    assert not _pipeline.is_vector_only_page(page_context)
+
+
+def test_blank_page_with_deskew_still_skipped(tmp_path, caplog):
+    pdf = _make_vector_only_pdf(tmp_path / 'blank.pdf', draw_vector=False)
+    page_context = Mock()
+    page_context.pageinfo = pdfinfo.PdfInfo(pdf)[0]
+    page_context.options = OcrOptions(
+        input_file=pdf, output_file=tmp_path / 'o.pdf', deskew=True
+    )
+    caplog.set_level(logging.INFO)
+
+    assert not _pipeline.is_ocr_required(page_context)
+    assert not _pipeline.is_vector_only_page(page_context)
+    assert 'vector content' not in caplog.text

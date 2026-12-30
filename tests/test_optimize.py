@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
 
+import errno
 import logging
 import random
 import zlib
@@ -10,10 +12,11 @@ from io import BytesIO
 from os import fspath
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import img2pdf
 import pikepdf
+import pypdfium2
 import pytest
 from packaging.version import Version
 from pikepdf import Array, Dictionary, Name
@@ -279,6 +282,95 @@ def test_multiple_pngs(resources, outdir):
             assert len(outim.read_raw_bytes()) < len(inim.read_raw_bytes()), n
 
 
+@pytest.mark.parametrize('level', [2, 3])
+def test_optimize_never_makes_an_image_larger(resources, tmp_path, level):
+    """Each image must be kept if recompressing it does not make it smaller.
+
+    pngquant leaves the extracted PNG as it is when it cannot improve on it, and
+    that PNG may be larger than the image in the PDF. masks.pdf has JPEGs that
+    are also deflated, which are smaller in the PDF than when extracted.
+    """
+    infile, outfile = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        for name in ('graph.pdf', 'palette.pdf', 'masks.pdf'):
+            with pikepdf.open(resources / name) as source:
+                pdf.pages.extend(source.pages)
+        pdf.save(infile)
+
+    def quantize_rgb_only(input_file, output_file, *_args):
+        with Image.open(input_file) as im:
+            if im.mode == 'RGB':
+                im.quantize(16).save(output_file)
+
+    with patch.object(pngquant, 'quantize', side_effect=quantize_rgb_only):
+        opt.main(infile, outfile, level=level)
+
+    def image_sizes(path):
+        with pikepdf.open(path) as pdf:
+            return {
+                (pageno, name): len(image.read_raw_bytes())
+                for pageno, page in enumerate(pdf.pages)
+                for name, image in page.get_images().items()
+            }
+
+    before, after = image_sizes(infile), image_sizes(outfile)
+    assert before.keys() == after.keys()
+    assert [key for key in before if after[key] > before[key]] == []
+    # One image that grows used to cost the savings on all of the others.
+    assert outfile.stat().st_size < 0.95 * infile.stat().st_size
+
+
+@pytest.mark.parametrize('indexed', [False, True])
+def test_color_key_mask_still_matches(tmp_path, indexed):
+    """The transparent color of an image must stay transparent.
+
+    A color key mask is a range of sample values. Quantizing renumbers the
+    samples, so the mask would make other pixels transparent, or none.
+    """
+    infile, outfile = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    palette = b''.join(bytes([n // 2, n // 3, n // 4]) for n in range(255))
+    palette += b'\xff\xff\xff'
+    im = Image.effect_noise((200, 200), 100).point(lambda v: min(v, 254))
+    im.paste(255, (50, 50, 150, 150))
+    im.putpalette(palette)
+    if indexed:
+        color_key = [255, 255]
+        colorspace = Array([Name.Indexed, Name.DeviceRGB, 255, palette])
+    else:
+        im = im.convert('RGB')
+        color_key = [255] * 6
+        colorspace = Name.DeviceRGB
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 200))
+        image = pdf.make_stream(
+            im.tobytes(),
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            Width=200,
+            Height=200,
+            BitsPerComponent=8,
+            ColorSpace=colorspace,
+            Mask=Array(color_key),
+        )
+        page.Resources = Dictionary(XObject=Dictionary(Im=image))
+        page.Contents = pdf.make_stream(
+            b'0 1 0 rg 0 0 200 200 re f q 200 0 0 200 0 0 cm /Im Do Q'
+        )
+        pdf.save(infile)
+
+    def quantize(input_file, output_file, *_args):
+        with Image.open(input_file) as im:
+            im.convert('RGB').quantize(16).save(output_file)
+
+    with patch.object(pngquant, 'quantize', side_effect=quantize):
+        opt.main(infile, outfile, level=3)
+
+    with pypdfium2.PdfDocument(outfile) as pdf:
+        rendered = pdf[0].render().to_pil().convert('RGB')
+    assert rendered.getpixel((100, 100)) == (0, 255, 0)
+    assert rendered.getpixel((10, 10)) != (0, 255, 0)
+
+
 def test_optimize_off(resources, outpdf):
     check_ocrmypdf(
         resources / 'trivial.pdf',
@@ -306,7 +398,8 @@ def test_group3(resources):
 
 def test_find_formx(resources):
     with pikepdf.open(resources / 'formxobject.pdf') as pdf:
-        working, pagenos = opt._find_image_xrefs(pdf)
+        image_xrefs = opt._find_image_xrefs(pdf)
+        working, pagenos = image_xrefs.working_xrefs, image_xrefs.pageno_for_xref
         assert len(working) == 1
         xref = next(iter(working))
         assert pagenos[xref] == 0
@@ -330,9 +423,9 @@ def test_find_images_in_deeply_nested_form_xobjects(resources, tmp_path):
         pdf.save(out)
 
     with pikepdf.open(out) as pdf:
-        xrefs, pagenos = opt._find_image_xrefs(pdf)
-    assert len(xrefs) == 1
-    assert set(pagenos.values()) == {0}
+        image_xrefs = opt._find_image_xrefs(pdf)
+    assert len(image_xrefs.working_xrefs) == 1
+    assert set(image_xrefs.pageno_for_xref.values()) == {0}
 
 
 def test_find_formx_circular_reference(resources, tmp_path, caplog):
@@ -847,17 +940,21 @@ def test_optimize_output_unchanged_by_png_repackaging(resources, outdir, monkeyp
     assert via_repackaging == via_pillow
 
 
-def _pdf_with_jpeg(width=64, height=64):
-    """A one-image PDF whose image is a DeviceRGB JPEG."""
+def _pdf_with_jpeg(width=64, height=64, mode='RGB'):
+    """A one-image PDF whose image is a JPEG, in DeviceRGB unless mode is given."""
     buf = BytesIO()
-    Image.new('RGB', (width, height), 'red').save(buf, format='JPEG')
+    Image.new(mode, (width, height), 'red').save(buf, format='JPEG')
     pdf = pikepdf.new()
     image = pikepdf.Stream(pdf, buf.getvalue())
     image.Subtype = Name.Image
     image.Width = width
     image.Height = height
     image.BitsPerComponent = 8
-    image.ColorSpace = Name.DeviceRGB
+    image.ColorSpace = {
+        'L': Name.DeviceGray,
+        'RGB': Name.DeviceRGB,
+        'CMYK': Name.DeviceCMYK,
+    }[mode]
     image.Filter = Name.DCTDecode
     return pdf, image
 
@@ -866,6 +963,47 @@ def _optimize_options(level):
     return SimpleNamespace(
         optimize=level, extra_attrs={}, jpeg_quality=75, png_quality=70
     )
+
+
+@pytest.mark.parametrize('mode', ['L', 'RGB', 'CMYK'])
+@pytest.mark.parametrize('mask', ['SMask', 'Mask'])
+def test_jpeg_with_mask_is_extracted_as_jpeg(tmp_path, mode, mask):
+    """The mask stays in the PDF, so it must not be applied to the image."""
+    pdf, image = _pdf_with_jpeg(mode=mode)
+    image[f'/{mask}'] = pikepdf.Stream(
+        pdf,
+        b'\xff' * 8 * 64,
+        Subtype=Name.Image,
+        Width=64,
+        Height=64,
+        BitsPerComponent=1,
+        **({'ImageMask': True} if mask == 'Mask' else {'ColorSpace': Name.DeviceGray}),
+    )
+    result = opt.extract_image_generic(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
+    )
+    assert result is not None and result.ext == '.jpg'
+    with Image.open(opt.jpg_name(tmp_path, 1)) as im:
+        assert im.mode == mode
+
+
+@pytest.mark.parametrize(
+    'key, value',
+    [
+        # A .jpg file cannot express this, so pikepdf would decode the image
+        ('/DecodeParms', Dictionary(ColorTransform=0)),
+        # The transparent color would change when the JPEG is recompressed
+        ('/Mask', Array([254, 255, 0, 1, 0, 1])),
+    ],
+)
+def test_jpeg_that_cannot_be_recompressed_is_left_alone(tmp_path, key, value):
+    pdf, image = _pdf_with_jpeg()
+    image[key] = value
+    result = opt.extract_image_generic(
+        pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
+    )
+    assert result is None
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('level', [1, 2, 3])
@@ -893,6 +1031,60 @@ def test_jpeg_extracted_as_jpeg_when_jpegs_are_optimized(tmp_path):
         pdf=pdf, root=tmp_path, image=image, xref=1, options=_optimize_options(2)
     )
     assert result is not None and result.ext == '.jpg'
+
+
+@pytest.mark.parametrize('level', [2, 3])
+@pytest.mark.parametrize('damage', ['truncated', 'not a JPEG'])
+def test_damaged_jpeg_is_left_unchanged(tmp_path, caplog, level, damage):
+    """One JPEG that Pillow cannot decode must not stop the optimization."""
+    rng = random.Random(0)
+    buf = BytesIO()
+    noise = Image.frombytes('RGB', (128, 128), rng.randbytes(128 * 128 * 3))
+    noise.save(buf, format='JPEG', quality=95)
+    good_jpeg = buf.getvalue()
+    if damage == 'truncated':
+        bad_jpeg = good_jpeg[: len(good_jpeg) // 2]
+    else:
+        bad_jpeg = b'\x00' * 200 + good_jpeg
+
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        for jpeg in (bad_jpeg, good_jpeg):
+            page = pdf.add_blank_page()
+            image = pikepdf.Stream(pdf, jpeg)
+            image.Type = Name.XObject
+            image.Subtype = Name.Image
+            image.Width = image.Height = 128
+            image.BitsPerComponent = 8
+            image.ColorSpace = Name.DeviceRGB
+            image.Filter = Name.DCTDecode
+            page.add_resource(image, Name.XObject, Name.Im0)
+            page.Contents = pdf.make_stream(b'q 612 0 0 612 0 0 cm /Im0 Do Q')
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, level)
+
+    assert 'could not be optimized' in caplog.text
+    with pikepdf.open(out_pdf) as pdf:
+        bad, good = (page.Resources.XObject.Im0 for page in pdf.pages)
+        assert good.get_int(Name.Length) < len(good_jpeg)
+        bad_out = bad.read_raw_bytes()
+        if opt._already_flate_encoded(bad):  # which is lossless
+            bad_out = zlib.decompress(bad_out)
+        assert bad_out == bad_jpeg
+
+
+def test_jpeg_write_error_is_not_mistaken_for_damage(tmp_path, monkeypatch):
+    """A full disk, for example, must not be reported as a damaged image."""
+    in_jpg = tmp_path / 'in.jpg'
+    Image.new('RGB', (64, 64), 'red').save(in_jpg)
+
+    def disk_full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(Image.Image, 'save', disk_full)
+    with pytest.raises(OSError, match='No space left'):
+        opt._optimize_jpeg(1, in_jpg, tmp_path / 'opt.jpg', 75)
 
 
 def _pdf_with_one_bit_iccbased_image(width=64, height=64):
@@ -944,6 +1136,46 @@ def test_one_bit_iccbased_image_is_extracted_for_jbig2(tmp_path):
     assert result.ext.startswith('.prejbig2')
     # The image's own colorspace must be restored after extraction.
     assert image.ColorSpace[0] == Name.ICCBased
+
+
+@pytest.mark.parametrize('growth, expected', [(-1, Name.JBIG2Decode), (1, None)])
+def test_jbig2_made_larger_is_not_used(tmp_path, growth, expected):
+    pdf, image = _pdf_with_one_bit_iccbased_image()
+    image = pdf.make_indirect(image)
+    original = image.read_raw_bytes()
+
+    def convert_single(_cwd, _infile, outfile, _threshold):
+        outfile.write_bytes(b'\x00' * (len(original) + growth))
+
+    options = SimpleNamespace(jobs=1, jbig2_threshold=0.85, progress_bar=False)
+    with patch.object(jbig2enc, 'convert_single', side_effect=convert_single):
+        opt.convert_to_jbig2(
+            pdf,
+            [opt.XrefExt(image.objgen[0], '.prejbig2.png')],
+            tmp_path,
+            options,
+            opt.DEFAULT_EXECUTOR,
+        )
+
+    if expected is None:
+        assert image.Filter == Name.FlateDecode
+        assert image.read_raw_bytes() == original
+    else:
+        assert image.Filter == expected
+
+
+def test_is_larger_does_not_read_the_original_image(tmp_path):
+    pdf, image = _pdf_with_one_bit_iccbased_image()
+    pdf.Root.TestImage = pdf.make_indirect(image)
+    pdf.save(tmp_path / 'saved.pdf')
+    with pikepdf.open(tmp_path / 'saved.pdf') as saved:
+        original = saved.Root.TestImage
+        size = len(original.read_raw_bytes())
+        spy = Mock(wraps=original)
+
+        assert opt._is_larger(b'\x00' * (size + 1), spy)
+        assert not opt._is_larger(b'\x00' * size, spy)
+        spy.read_raw_bytes.assert_not_called()
 
 
 def test_extract_image_filter_with_no_compression_filter():

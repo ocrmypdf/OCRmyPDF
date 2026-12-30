@@ -10,15 +10,16 @@ import os
 import shutil
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from concurrent.futures.process import BrokenProcessPool
 from concurrent.futures.thread import BrokenThreadPool
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 if TYPE_CHECKING:
+    from ocrmypdf._plausibility import Evidence
     from ocrmypdf.hocrtransform import OcrElement
 
 import PIL
@@ -32,13 +33,16 @@ from ocrmypdf._jobcontext import PageContext, PdfContext
 from ocrmypdf._logging import PageNumberFilter
 from ocrmypdf._metadata import PikepdfProgress
 from ocrmypdf._options import OcrOptions
+from ocrmypdf._pageboxes import _format_pages
 from ocrmypdf._pipeline import (
+    FinishedPdf,
     create_ocr_image,
     create_pdf_page_from_image,
     create_visible_page_jpg,
     finish_output_pdf,
     get_orientation_correction,
     get_pdfinfo,
+    is_vector_only_page,
     preprocess_clean,
     preprocess_deskew,
     preprocess_remove_background,
@@ -50,7 +54,7 @@ from ocrmypdf._plugin_manager import OcrmypdfPluginManager
 from ocrmypdf._validation import (
     report_output_file_size,
 )
-from ocrmypdf.exceptions import ExitCode, ExitCodeException
+from ocrmypdf.exceptions import BadArgsError, ExitCode, ExitCodeException
 from ocrmypdf.helpers import (
     check_pdf,
     pikepdf_enable_mmap,
@@ -109,6 +113,9 @@ class PageResult(NamedTuple):
     ocr_tree: OcrElement | None = None
     """Direct OcrElement tree (when using generate_ocr() API)."""
 
+    plausibility: Evidence | None = None
+    """Evidence on whether the page's OCR is plausible text."""
+
 
 class HOCRResultEncoder(json.JSONEncoder):
     def default(self, obj):
@@ -128,7 +135,7 @@ class HOCRResultDecoder(json.JSONDecoder):
         return d
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class HOCRResult:
     """Result when hOCR is finished processing."""
 
@@ -157,7 +164,35 @@ class HOCRResult:
 
     def to_json(self) -> str:
         """Serialize to a JSON string."""
-        return json.dumps(self.__dict__, cls=HOCRResultEncoder)
+        return json.dumps(
+            {field.name: getattr(self, field.name) for field in fields(self)},
+            cls=HOCRResultEncoder,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class IntermediateImages:
+    """The rasterized, preprocessed images of a page."""
+
+    ocr_image: Path
+    """Image to run OCR on."""
+
+    visible_image: Path | None
+    """Image to present in the output; None for lossless reconstruction."""
+
+
+@dataclass(frozen=True, slots=True)
+class PageImages:
+    """The images of a page that are ready for OCR and grafting."""
+
+    ocr_image: Path
+    """Image to run OCR on."""
+
+    pdf_page_from_image: Path | None
+    """Single page PDF from image; None for lossless reconstruction."""
+
+    orientation_correction: int
+    """Orientation correction in degrees."""
 
 
 def configure_debug_logging(
@@ -171,7 +206,7 @@ def configure_debug_logging(
         log_filename: Where to the put the log file.
         prefix: The logging domain prefix that should be sent to the log.
     """
-    log_file_handler = logging.FileHandler(log_filename, delay=True)
+    log_file_handler = logging.FileHandler(log_filename, delay=True, encoding='utf-8')
     log_file_handler.setLevel(logging.DEBUG)
     formatter = logging.Formatter(
         '[%(asctime)s] - %(name)s - %(levelname)7s -%(pageno)s %(message)s'
@@ -351,7 +386,7 @@ def do_get_pdfinfo(pdf_path: Path, executor: Executor, options) -> PdfInfo:
         check_pages = _pages_from_ranges(check_pages, total_pages=total_pages)
         options.pages = check_pages
 
-    return get_pdfinfo(
+    pdfinfo = get_pdfinfo(
         pdf_path,
         executor=executor,
         detailed_analysis=options.redo_ocr,
@@ -360,6 +395,17 @@ def do_get_pdfinfo(pdf_path: Path, executor: Executor, options) -> PdfInfo:
         use_threads=options.use_threads,
         check_pages=check_pages,
     )
+    if check_pages:
+        missing = [pageno for pageno in check_pages if pageno >= len(pdfinfo)]
+        if missing:
+            message = (
+                f"--pages refers to page(s) {_format_pages(missing)}, "
+                f"but the input file has only {len(pdfinfo)} pages"
+            )
+            if len(missing) == len(check_pages):
+                raise BadArgsError(message)
+            log.warning(message)
+    return pdfinfo
 
 
 def preprocess(
@@ -379,40 +425,55 @@ def preprocess(
     return image
 
 
+def page_is_lossless(page_context: PageContext) -> bool:
+    """Check if the page's original content will be kept in the output."""
+    return page_context.options.lossless_reconstruction or is_vector_only_page(
+        page_context
+    )
+
+
 def make_intermediate_images(
     page_context: PageContext, orientation_correction: int
-) -> tuple[Path, Path | None]:
+) -> IntermediateImages:
     """Create intermediate and preprocessed images for OCR."""
     options = page_context.options
+    lossless = page_is_lossless(page_context)
+    if is_vector_only_page(page_context):
+        # Digitally produced; nothing to straighten, clean or flatten
+        remove_background = deskew = clean_final = False
+    else:
+        remove_background = options.remove_background
+        deskew = options.deskew
+        clean_final = options.clean_final
 
     ocr_image = preprocess_out = None
     rasterize_out = rasterize(
-        page_context.origin,
+        page_context.raster_source,
         page_context,
         correction=orientation_correction,
         remove_vectors=False,
     )
 
-    if not any([options.clean, options.clean_final, options.remove_vectors]):
+    if not any([options.clean, clean_final, options.remove_vectors]):
         ocr_image = preprocess_out = preprocess(
             page_context,
             rasterize_out,
-            options.remove_background,
-            options.deskew,
+            remove_background,
+            deskew,
             clean=False,
         )
     else:
-        if not options.lossless_reconstruction:
+        if not lossless:
             preprocess_out = preprocess(
                 page_context,
                 rasterize_out,
-                options.remove_background,
-                options.deskew,
-                clean=options.clean_final,
+                remove_background,
+                deskew,
+                clean=clean_final,
             )
         if options.remove_vectors:
             rasterize_ocr_out = rasterize(
-                page_context.origin,
+                page_context.raster_source,
                 page_context,
                 correction=orientation_correction,
                 remove_vectors=True,
@@ -424,7 +485,7 @@ def make_intermediate_images(
         if (
             preprocess_out
             and rasterize_ocr_out == rasterize_out
-            and options.clean == options.clean_final
+            and options.clean == clean_final
         ):
             # Optimization: image for OCR is identical to presentation image
             ocr_image = preprocess_out
@@ -432,31 +493,32 @@ def make_intermediate_images(
             ocr_image = preprocess(
                 page_context,
                 rasterize_ocr_out,
-                options.remove_background,
-                options.deskew,
+                remove_background,
+                deskew,
                 clean=options.clean,
             )
-    return ocr_image, preprocess_out
+    return IntermediateImages(ocr_image=ocr_image, visible_image=preprocess_out)
 
 
-def process_page(page_context: PageContext) -> tuple[Path, Path | None, int]:
+def process_page(page_context: PageContext) -> PageImages:
     """Process page to create OCR image, visible page image and orientation."""
     options = page_context.options
     orientation_correction = 0
     if options.rotate_pages:
         # Rasterize
-        rasterize_preview_out = rasterize_preview(page_context.origin, page_context)
+        rasterize_preview_out = rasterize_preview(
+            page_context.raster_source, page_context
+        )
         orientation_correction = get_orientation_correction(
             rasterize_preview_out, page_context
         )
 
-    ocr_image, preprocess_out = make_intermediate_images(
-        page_context, orientation_correction
-    )
-    ocr_image_out = create_ocr_image(ocr_image, page_context)
+    images = make_intermediate_images(page_context, orientation_correction)
+    preprocess_out = images.visible_image
+    ocr_image_out = create_ocr_image(images.ocr_image, page_context)
 
     pdf_page_from_image_out = None
-    if not options.lossless_reconstruction:
+    if not page_is_lossless(page_context):
         assert preprocess_out
         visible_image_out = preprocess_out
         if options.force_grayscale:
@@ -478,12 +540,14 @@ def process_page(page_context: PageContext) -> tuple[Path, Path | None, int]:
     # caller starts the OCR engine, whose own peak would otherwise stack on top
     # of buffers we have finished with.
     release_free_memory()
-    return ocr_image_out, pdf_page_from_image_out, orientation_correction
+    return PageImages(
+        ocr_image=ocr_image_out,
+        pdf_page_from_image=pdf_page_from_image_out,
+        orientation_correction=orientation_correction,
+    )
 
 
-def postprocess(
-    pdf_file: Path, context: PdfContext, executor: Executor
-) -> tuple[Path, Sequence[str]]:
+def postprocess(pdf_file: Path, context: PdfContext, executor: Executor) -> FinishedPdf:
     """Postprocess the PDF file.
 
     Repairs broken annotations, then produces the output file of the
@@ -506,9 +570,10 @@ def report_output_pdf(
     *,
     plugin_manager: OcrmypdfPluginManager,
 ) -> ExitCode:
-    if options.output_file == '-':
+    destination = options.output_target
+    if destination.is_stdio:
         log.info("Output sent to stdout")
-    elif hasattr(options.output_file, 'writable') and options.output_file.writable():
+    elif destination.is_stream:
         log.info("Output written to stream")
     elif samefile(options.output_file, Path(os.devnull)):
         pass  # Say nothing when sending to dev null

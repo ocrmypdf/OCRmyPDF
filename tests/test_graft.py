@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Danny Ward
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
 
+from io import BytesIO
 from unittest.mock import patch
 
 import pikepdf
@@ -229,6 +231,273 @@ def test_strip_invisble_text():
     assert count('invisible', page) == 0, 'No invisible elems left'
 
 
+def _stripped(content: bytes, conversion_mode: str = 'implicit') -> bytes:
+    """Strip a one-page PDF with the given content stream and return it."""
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page().Contents = pikepdf.Stream(pdf, content)
+    buffer = BytesIO()
+    pdf.save(buffer)
+    with pikepdf.Pdf.open(buffer, conversion_mode=conversion_mode) as pdf:
+        page = pdf.pages[0]
+        ocrmypdf._graft.strip_invisible_text(pdf, page)
+        return pikepdf.unparse_content_stream(pikepdf.parse_content_stream(page))
+
+
+def test_strip_visible_text_when_render_mode_changes_within_text_object():
+    """Keep visible text when a hidden run ends the same BT/ET block (#1769)."""
+    assert _stripped(b'BT /F0 12 Tf 72 720 Td (visible) Tj 3 Tr (invisible) Tj ET') == (
+        b'BT\n/F0 12 Tf\n72 720 Td\n(visible) Tj\n3 Tr\nET'
+    )
+
+
+def test_strip_invisible_text_before_later_visible_run_preserves_position():
+    """Do not remove hidden text if doing so could shift visible text."""
+    content = b'BT /F0 12 Tf 72 720 Td 3 Tr (hidden) Tj 0 Tr (visible) Tj ET'
+    assert _stripped(content) == (
+        b'BT\n/F0 12 Tf\n72 720 Td\n3 Tr\n(hidden) Tj\n0 Tr\n(visible) Tj\nET'
+    )
+
+
+def test_strip_hidden_text_before_a_new_line():
+    """Hidden text is removed when a new line starts before the visible text.
+
+    Td positions from the text line matrix, which showing text does not move,
+    so the visible text stays where it was.
+    """
+    assert _stripped(
+        b'BT /F1 12 Tf 3 Tr 72 700 Td (hidden) Tj 0 Tr 0 -14 Td (visible) Tj ET'
+    ) == (b'BT\n/F1 12 Tf\n3 Tr\n72 700 Td\n0 Tr\n0 -14 Td\n(visible) Tj\nET')
+
+
+def test_strip_hidden_quote_before_visible_text():
+    """A hidden ' still moves to the next line when its string is removed."""
+    assert _stripped(
+        b"BT /F1 12 Tf 14 TL 72 700 Td 3 Tr (hidden) ' 0 Tr 0 -14 Td (visible) Tj ET"
+    ) == (
+        b'BT\n/F1 12 Tf\n14 TL\n72 700 Td\n3 Tr\nT*\n0 Tr\n0 -14 Td\n(visible) Tj\nET'
+    )
+
+
+def test_strip_trailing_hidden_quotes():
+    """The quote operators keep their line moves and spacing, not their text."""
+    assert _stripped(
+        b"BT /F1 12 Tf 14 TL 72 700 Td (vis) Tj 3 Tr (h1) ' 1 2 (h2) \" ET"
+    ) == (b'BT\n/F1 12 Tf\n14 TL\n72 700 Td\n(vis) Tj\n3 Tr\nT*\n1 Tw\n2 Tc\nT*\nET')
+
+
+def test_strip_keeps_visible_text_before_a_trailing_tr():
+    """Visible text survives a text object that ends in invisible mode."""
+    content = b'BT /F1 12 Tf 72 700 Td (visible) Tj 3 Tr ET'
+    assert _stripped(content) == (b'BT\n/F1 12 Tf\n72 700 Td\n(visible) Tj\n3 Tr\nET')
+
+
+def test_strip_hidden_text_object_keeps_text_state():
+    """Text state set in a removed text object still applies to later text.
+
+    Text state is part of the graphics state, so the font selected in the
+    hidden text object is the one the visible text object uses.
+    """
+    assert _stripped(
+        b'BT /F1 12 Tf 3 Tr 72 700 Td (hidden) Tj ET BT 0 Tr 72 680 Td (visible) Tj ET'
+    ) == (b'/F1 12 Tf\n3 Tr\nBT\n0 Tr\n72 680 Td\n(visible) Tj\nET')
+
+
+@pytest.mark.parametrize('conversion_mode', ['implicit', 'explicit'])
+def test_strip_hidden_text_object_keeps_leading_from_td(conversion_mode):
+    """TD sets the leading as well as moving to a new line."""
+    assert _stripped(
+        b'BT 3 Tr 0 -14.5 TD (hidden) Tj ET BT 0 Tr T* (visible) Tj ET',
+        conversion_mode,
+    ) == (b'3 Tr\n14.5 TL\nBT\n0 Tr\nT*\n(visible) Tj\nET')
+
+
+def test_strip_hidden_text_objects_leave_one_text_state():
+    """A layer of hidden words leaves one set of text state, not one per word."""
+    words = b''.join(
+        b'BT /F1 %d Tf 3 Tr 100 Tz 1 0 0 1 %d 700 Tm (w) Tj ET ' % (10 + i, 72 + i)
+        for i in range(50)
+    )
+    assert _stripped(words) == b'/F1 59 Tf\n3 Tr\n100 Tz'
+
+
+def test_strip_hidden_text_object_keeps_exact_leading():
+    """The leading taken from TD keeps its precision, and is never -0."""
+    assert _stripped(b'BT 3 Tr 0 -14.123456789 TD (h) Tj 0 0 TD (h) Tj ET') == (
+        b'3 Tr\n0 TL'
+    )
+    assert _stripped(b'BT 3 Tr 0 -14.123456789 TD (h) Tj ET') == (
+        b'3 Tr\n14.123456789 TL'
+    )
+
+
+@pytest.mark.parametrize('operand', [b'/X', b'(5)', b'true'])
+def test_strip_hidden_text_object_with_malformed_td(operand):
+    """A TD whose operand is not a number is dropped, not an error."""
+    assert _stripped(b'BT 3 Tr 0 %s TD (h) Tj ET' % operand) == b'3 Tr'
+
+
+@pytest.mark.parametrize(
+    'operand',
+    [b'', b'/X', b'(3)', b'true', b'3.5', b'3.0', b'0.0', b'8', b'-1', b'3 3', b'3 0'],
+)
+def test_strip_keeps_text_after_malformed_tr(operand):
+    """Text after a Tr that is not a valid mode is kept, not an error.
+
+    Viewers disagree on what such a Tr does, so the text after it may be
+    visible, and the Tr itself must stay where it is.
+    """
+    reference = pikepdf.Pdf.new()
+    for before in (b'0', b'3'):
+        content = b'BT %s Tr %s Tr (t) Tj ET' % (before, operand)
+        assert _stripped(content) == pikepdf.unparse_content_stream(
+            pikepdf.parse_content_stream(pikepdf.Stream(reference, content))
+        )
+
+
+def test_strip_malformed_tr_does_not_replace_earlier_tr():
+    """A malformed Tr does not make an earlier valid Tr redundant."""
+    assert _stripped(b'BT 3 Tr (h) Tj ET BT /X Tr ET BT (h2) Tj ET') == (
+        b'3 Tr\n/X Tr\nBT\n(h2) Tj\nET'
+    )
+
+
+@pytest.mark.parametrize(
+    ('content', 'expected'),
+    [
+        pytest.param(b'BT 7 Tr (h) Tj ET', b'7 Tr', id='end-of-stream'),
+        pytest.param(
+            b'q BT 7 Tr (h) Tj ET Q 0 0 9 9 re f',
+            b'q\n7 Tr\nQ\n0 0 9 9 re\nf',
+            id='painting-after-q-restores-clip',
+        ),
+        pytest.param(
+            b'q BT 7 Tr (h) Tj ET q Q Q', b'q\n7 Tr\nq\nQ\nQ', id='nested-empty-q'
+        ),
+        pytest.param(
+            b'BT 7 Tr (a) Tj ET BT (b) Tj ET', b'7 Tr', id='more-clip-text-follows'
+        ),
+        pytest.param(
+            b'BT 7 Tr (a) Tj ET BT 3 Tr (b) Tj ET',
+            b'3 Tr',
+            id='invisible-text-follows',
+        ),
+        pytest.param(
+            b'BT 0 Tr (v) Tj 7 Tr (h) Tj ET',
+            b'BT\n0 Tr\n(v) Tj\n7 Tr\nET',
+            id='visible-text-before-clip-text',
+        ),
+    ],
+)
+def test_strip_clip_text_with_nothing_painted_under_it(content, expected):
+    """Text in mode 7 paints nothing and clips nothing that is drawn, so it goes.
+
+    At ET the glyphs shown in a clipping mode become the clipping path until Q
+    restores the previous one, and a text object that shows no glyphs does not
+    clip (ISO 32000-2, 9.3.6). If nothing is painted while that clip is in
+    effect, removing the text changes nothing on the page.
+    """
+    assert _stripped(content) == expected
+
+
+@pytest.mark.parametrize(
+    'painting',
+    [
+        pytest.param(b'0 0 9 9 re f', id='fill'),
+        pytest.param(b'0 0 9 9 re S', id='stroke'),
+        pytest.param(b'/Im0 Do', id='xobject'),
+        pytest.param(b'/Sh0 sh', id='shading'),
+        pytest.param(b'BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI', id='inline-image'),
+        pytest.param(b'BT 0 Tr (v) Tj ET', id='visible-text'),
+        pytest.param(b'q 0 0 9 9 re f Q', id='nested-fill'),
+    ],
+)
+def test_strip_keeps_clip_text_painted_under(painting):
+    """Text in mode 7 that clips later painting is visible through it, so stays.
+
+    This is how image- or gradient-filled lettering is drawn. Removing the text
+    would remove the clip and paint the whole area instead.
+    """
+    content = b'q BT /F0 24 Tf 7 Tr 72 700 Td (Title) Tj ET ' + painting + b' Q'
+    reference = pikepdf.Pdf.new()
+    assert _stripped(content) == pikepdf.unparse_content_stream(
+        pikepdf.parse_content_stream(pikepdf.Stream(reference, content))
+    )
+
+
+def test_strip_clip_text_layer_in_form_xobject():
+    """A mode 7 OCR text layer in a form is stripped, and the form dropped.
+
+    Drawing a form saves and restores the graphics state around it, so a clip
+    set inside the form does not reach the page content that follows its Do.
+    """
+    pdf = pikepdf.Pdf.new()
+    page = pdf.add_blank_page()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica,
+        )
+    )
+    xobj = pdf.make_stream(b'BT 7 Tr /F0 12 Tf 72 720 Td (old ocr) Tj ET')
+    xobj.Type = pikepdf.Name.XObject
+    xobj.Subtype = pikepdf.Name.Form
+    xobj.BBox = pikepdf.Array([0, 0, 612, 792])
+    xobj.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F0=font))
+    page.obj[pikepdf.Name.Resources] = pikepdf.Dictionary(
+        XObject=pikepdf.Dictionary({'/OCR-old': xobj})
+    )
+    page.Contents = pikepdf.Stream(pdf, b'/OCR-old Do 0 0 9 9 re f')
+
+    ocrmypdf._graft.strip_invisible_text(pdf, page)
+
+    assert b'Tj' not in xobj.read_bytes()
+    assert pikepdf.unparse_content_stream(pikepdf.parse_content_stream(page)) == (
+        b'0 0 9 9 re\nf'
+    )
+    assert '/OCR-old' not in page.obj.Resources.XObject
+
+
+def test_strip_hidden_text_objects_leave_one_state_around_colour():
+    """Colour and other overwritten state does not pile up once per word."""
+    words = b''.join(
+        b'BT 0 g /F1 %d Tf 3 Tr (w) Tj ET 0 Tr ' % (10 + i) for i in range(50)
+    )
+    # The page's own 0 Tr after the last word is not part of a merged run.
+    assert _stripped(words) == b'0 g\n/F1 59 Tf\n3 Tr\n0 Tr'
+
+
+def test_strip_hidden_text_objects_keep_cumulative_state():
+    """State that accumulates rather than being replaced is all kept."""
+    assert _stripped(b'BT 3 Tr /GS1 gs (h) Tj ET BT 3 Tr /GS2 gs (h) Tj ET') == (
+        b'3 Tr\n/GS1 gs\n3 Tr\n/GS2 gs'
+    )
+
+
+def test_strip_hidden_text_objects_keep_colour_space_order():
+    """A colour is never moved before or away from the space it is set in."""
+    assert _stripped(
+        b'BT 3 Tr /CS0 cs 1 0 0 sc (h) Tj ET BT 3 Tr /CS1 cs (h) Tj ET'
+    ) == (b'/CS0 cs\n1 0 0 sc\n3 Tr\n/CS1 cs')
+    assert _stripped(b'BT 3 Tr 0 g (h) Tj ET BT 3 Tr 0.5 g 0 g (h) Tj ET') == (
+        b'0 g\n3 Tr\n0.5 g\n0 g'
+    )
+
+
+def test_strip_unterminated_hidden_text_object():
+    """Invisible text in a text object with no ET is stripped too."""
+    assert _stripped(b'0 0 m 9 9 l S BT /F1 12 Tf 3 Tr (hidden) Tj') == (
+        b'0 0 m\n9 9 l\nS\n/F1 12 Tf\n3 Tr'
+    )
+
+
+def test_strip_keeps_unterminated_text_object():
+    """A text object with no ET is kept as it is."""
+    assert _stripped(b'0 0 m 9 9 l S BT /F1 12 Tf (open) Tj') == (
+        b'0 0 m\n9 9 l\nS\nBT\n/F1 12 Tf\n(open) Tj'
+    )
+
+
 def test_strip_invisible_text_in_form_xobject():
     """Invisible text inside a Form XObject is stripped too.
 
@@ -428,3 +697,16 @@ def test_strip_invisible_text_with_self_referential_form():
     ocrmypdf._graft.strip_invisible_text(pdf, page)
 
     assert b'invisible' not in xobj.read_bytes()
+
+
+def test_hocr_parsing_announcement_is_debug(caplog):
+    """Parsing hOCR is an internal step: it is not reported at the INFO level."""
+    from ocrmypdf._graft import OcrGrafter
+
+    grafter = OcrGrafter.__new__(OcrGrafter)
+    grafter.fpdf2_hocr_pages = []
+    with caplog.at_level('DEBUG', logger='ocrmypdf'):
+        grafter._parse_hocr_pages()
+    records = [r for r in caplog.records if 'HocrParser' in r.getMessage()]
+    assert records
+    assert all(r.levelname == 'DEBUG' for r in records)

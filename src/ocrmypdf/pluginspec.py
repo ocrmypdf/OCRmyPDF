@@ -115,9 +115,11 @@ def register_options() -> dict[str, type[BaseModel]]:
         Dictionary mapping namespace strings to BaseModel classes
 
     Example:
-        @hookimpl
-        def register_options():
-            return {'tesseract': TesseractOptions}
+        .. code-block:: python
+
+            @hookimpl
+            def register_options():
+                return {'tesseract': TesseractOptions}
 
     Note:
         This hook will be called from the main process during plugin
@@ -157,7 +159,7 @@ def get_executor(progressbar_class: type[ProgressBar]) -> Executor:  # type: ign
     distributed environment.
 
     OCRmyPDF's executors are analogous to the standard Python executors in
-    ``conconcurrent.futures``, but they do not work the same way. Executors may
+    ``concurrent.futures``, but they do not work the same way. Executors may
     be reused for different, unrelated batch operations, since all of the context
     for a given job are passed to :meth:`Executor.__call__`.
 
@@ -236,6 +238,12 @@ def rasterize_pdf_page(
     The image is sized to match the integer pixels dimensions implied by
     raster_dpi even if those numbers are noninteger. The image's DPI will
     be overridden with the values in page_dpi.
+
+    An implementation may instead render a 1-bit page that one scanned image
+    fills on that image's own pixel grid, when it is within a hair of the size
+    implied by raster_dpi; the image's DPI then records the grid's resolution,
+    page_dpi scaled to match. The pypdfium rasterizer does this for the mono
+    devices.
 
     Args:
         input_file: The PDF to rasterize.
@@ -398,8 +406,10 @@ class OrientationConfidence(NamedTuple):
     """Expresses an OCR engine's confidence in page rotation.
 
     Attributes:
-        angle: The clockwise angle (0, 90, 180, 270) that the page should be
-            rotated. 0 means no rotation.
+        angle: How far the page content is turned clockwise from upright
+            (0, 90, 180, 270), as Tesseract OSD reports it in "Orientation in
+            degrees". Text that reads from top to bottom is 90. 0 means the
+            page is upright.
         confidence: How confident the OCR engine is that this the correct
             rotation. 0 is not confident, 15 is very confident. Arbitrary units.
     """
@@ -518,6 +528,20 @@ class OcrEngine(ABC):
             override this to return True.
         """
         return False
+
+    @staticmethod
+    def confidence_profile() -> str | None:
+        """Name the scale on which this engine reports word confidence.
+
+        OCRmyPDF judges the plausibility of each page's OCR to estimate its
+        accuracy, and uses word confidences where it knows what they mean on
+        this engine. Engines that share a profile report confidence alike.
+
+        Returns:
+            ``'tesseract'`` or ``'rapidocr'`` for a built-in profile, or None,
+            the default, to have confidence ignored.
+        """
+        return None
 
     @staticmethod
     def generate_ocr(

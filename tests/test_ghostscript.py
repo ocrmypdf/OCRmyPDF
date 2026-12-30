@@ -13,6 +13,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import img2pdf
 import pikepdf
 import pytest
 from packaging.version import Version
@@ -29,6 +30,7 @@ from ocrmypdf.builtin_plugins import ghostscript as gs_plugin
 from ocrmypdf.builtin_plugins.ghostscript import (
     PdfaImageCompression,
     _collect_dctdecode_images,
+    _JpegSignature,
     _repair_gs106_jpeg_corruption,
     _resolve_auto_compression,
 )
@@ -507,8 +509,15 @@ Substituting font Helvetica-BoldOblique for Verdana,BoldItalic.
 """
 
 
+def _style_lost(stderr: str) -> list[tuple[str, str, str]]:
+    return [
+        (sub.requested, sub.substitute, sub.lost_style)
+        for sub in ghostscript.find_style_lost_substitutions(stderr)
+    ]
+
+
 def test_style_lost_substitutions_gs10():
-    assert ghostscript.find_style_lost_substitutions(_GS10_FONT_STDERR) == [
+    assert _style_lost(_GS10_FONT_STDERR) == [
         ('Verdana,Bold', 'NimbusSans-Regular', 'bold'),
         ('Verdana,BoldItalic', 'NimbusSans-Italic', 'bold'),
     ]
@@ -516,7 +525,7 @@ def test_style_lost_substitutions_gs10():
 
 def test_style_lost_substitutions_gs9():
     stderr = _GS9_FONT_STDERR + 'Substituting font Helvetica for Tahoma,Bold.\n'
-    assert ghostscript.find_style_lost_substitutions(stderr) == [
+    assert _style_lost(stderr) == [
         ('Tahoma,Bold', 'Helvetica', 'bold'),
     ]
 
@@ -526,7 +535,7 @@ def test_style_lost_substitutions_both_styles():
         'Loading font Georgia,BoldItalic (or substitute) from '
         '/gs/Resource/Font/NimbusRoman-Regular\n'
     )
-    assert ghostscript.find_style_lost_substitutions(stderr) == [
+    assert _style_lost(stderr) == [
         ('Georgia,BoldItalic', 'NimbusRoman-Regular', 'bold and italic'),
     ]
 
@@ -537,7 +546,7 @@ def test_style_lost_substitutions_trailing_period():
         'Loading font Verdana,Bold (or substitute) from '
         '/usr/share/ghostscript/9.55.0/Resource/Font/NimbusSans-Regular.\n'
     )
-    assert ghostscript.find_style_lost_substitutions(stderr) == [
+    assert _style_lost(stderr) == [
         ('Verdana,Bold', 'NimbusSans-Regular', 'bold'),
     ]
 
@@ -892,6 +901,14 @@ def _dctdecode_streams(pdf_path) -> list[bytes]:
     return jpegs
 
 
+def _gradient_jpeg(mode: str, size: int) -> bytes:
+    """Make a square JPEG of a gradient."""
+    buffer = BytesIO()
+    image = Image.linear_gradient('L').resize((size, size)).convert(mode)
+    image.save(buffer, 'JPEG', dpi=(100, 100))
+    return buffer.getvalue()
+
+
 class TestJpegTruncationBugVersions:
     """The JPEG passthrough truncation bug is confined to Ghostscript 10.6.x.
 
@@ -934,19 +951,36 @@ class TestJpegTruncationBugVersions:
         - so nothing noticed when upstream fixed it. This asserts that whichever
         Ghostscript is installed behaves the way jpeg_truncation_bug() claims.
         """
-        source = resources / 'francais.pdf'
-        output = outdir / 'passthrough.pdf'
-        ghostscript.generate_pdfa(
-            pdf_pages=[source],
-            output_file=output,
-            compression='lossless',  # implies -dPassThroughJPEGImages=true
-            color_conversion_strategy='LeaveColorUnchanged',
+        # Whether an affected Ghostscript truncates a JPEG depends on the image
+        # data and on how it was built: Ubuntu's 10.06 leaves francais.pdf
+        # intact, but truncates small grayscale images. So try a variety.
+        generated = outdir / 'generated.pdf'
+        generated.write_bytes(
+            img2pdf.convert(
+                [
+                    _gradient_jpeg(mode, size)
+                    for mode in ('L', 'RGB')
+                    for size in range(64, 257, 16)
+                ]
+            )
         )
 
-        before = _dctdecode_streams(source)
-        after = _dctdecode_streams(output)
-        assert before, "test fixture should contain JPEG images"
-        assert len(after) == len(before)
+        before: list[bytes] = []
+        after: list[bytes] = []
+        for source in (resources / 'francais.pdf', generated):
+            output = outdir / f'passthrough_{source.name}'
+            ghostscript.generate_pdfa(
+                pdf_pages=[source],
+                output_file=output,
+                compression='lossless',  # implies -dPassThroughJPEGImages=true
+                color_conversion_strategy='LeaveColorUnchanged',
+            )
+            source_jpegs = _dctdecode_streams(source)
+            output_jpegs = _dctdecode_streams(output)
+            assert source_jpegs, "test fixture should contain JPEG images"
+            assert len(output_jpegs) == len(source_jpegs)
+            before.extend(sorted(source_jpegs))
+            after.extend(sorted(output_jpegs))
 
         truncated = [
             len(orig) - len(new)
@@ -1274,9 +1308,10 @@ class TestCollectDctdecodeImages:
         pdf.pages[0].Resources.XObject.Im0 = make_image_stream(pdf, jpeg)
 
         images = _collect_dctdecode_images(pdf)
-        assert list(images) == [(8, 8, '/DCTDecode', 8, '/DeviceRGB')]
-        ((_stream, raw_bytes),) = images[(8, 8, '/DCTDecode', 8, '/DeviceRGB')]
-        assert raw_bytes == jpeg
+        sig = _JpegSignature(8, 8, '/DCTDecode', 8, '/DeviceRGB')
+        assert list(images) == [sig]
+        (image,) = images[sig]
+        assert image.raw_bytes == jpeg
 
     def test_image_inside_nested_form_xobjects(self):
         pdf = make_pdf()
@@ -1288,7 +1323,7 @@ class TestCollectDctdecodeImages:
         )
         images = _collect_dctdecode_images(pdf)
         assert len(images) == 1
-        assert next(iter(images.values()))[0][1] == image.read_raw_bytes()
+        assert next(iter(images.values()))[0].raw_bytes == image.read_raw_bytes()
 
     def test_form_without_resources_is_skipped(self):
         pdf = make_pdf_with_xobjects(Fm0=None)
@@ -1360,7 +1395,7 @@ class TestCollectDctdecodeImages:
         pdf.pages[0].Resources.XObject.Im0 = stream
 
         images = _collect_dctdecode_images(pdf)
-        assert next(iter(images))[4] == expected_key
+        assert next(iter(images)).colorspace == expected_key
 
     def test_iccbased_colorspace_key_uses_family(self):
         pdf = make_pdf_with_xobjects(Im0=None)
@@ -1369,7 +1404,7 @@ class TestCollectDctdecodeImages:
             pdf, ColorSpace=pikepdf.Array([pikepdf.Name.ICCBased, icc])
         )
         images = _collect_dctdecode_images(pdf)
-        assert next(iter(images))[4] == '/ICCBased'
+        assert next(iter(images)).colorspace == '/ICCBased'
 
     def test_empty_array_colorspace(self):
         pdf = make_pdf_with_xobjects(Im0=None)
@@ -1377,7 +1412,7 @@ class TestCollectDctdecodeImages:
             pdf, ColorSpace=pikepdf.Array([])
         )
         images = _collect_dctdecode_images(pdf)
-        assert next(iter(images))[4] == str(pikepdf.Array([]))
+        assert next(iter(images)).colorspace == str(pikepdf.Array([]))
 
     def test_identical_images_are_grouped_by_signature(self):
         pdf = make_pdf_with_xobjects(Im0=None, Im1=None)

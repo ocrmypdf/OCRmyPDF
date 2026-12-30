@@ -1,4 +1,6 @@
 # SPDX-FileCopyrightText: 2024 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Jonas Walti
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -94,6 +96,18 @@ def test_annot_is_not_a_dictionary(trivial):
     assert len(trivial.pages[0].Annots) == 3
 
 
+@pytest.mark.parametrize(
+    'annots',
+    [42, Name.Junk, Dictionary(A=Dictionary(D=String('Missing')))],
+    ids=['integer', 'name', 'dictionary'],
+)
+def test_annots_is_not_an_array(trivial, annots):
+    """A malformed /Annots that is not an array holds no annotations."""
+    add_named_destinations(trivial)
+    trivial.pages[0].Annots = annots
+    assert remove_broken_goto_annotations(trivial) is False
+
+
 def test_annot_without_action_or_destination(trivial):
     add_named_destinations(trivial)
     trivial.pages[0].Annots = Array(
@@ -118,3 +132,77 @@ def test_broken_destination_is_disabled(trivial, caplog):
     assert Name.A in trivial.pages[0].Annots[0], "only /D is removed"
     assert 'non-existent named destination' in caplog.text
     assert 'page 1' in caplog.text
+
+
+def test_catalog_destination_is_kept_alongside_name_tree(trivial):
+    """A name object refers to the catalog /Dests dictionary, unlike a string."""
+    add_named_destinations(trivial)
+    trivial.Root.Dests = Dictionary(Chapter=Array([trivial.pages[0].obj, Name.Fit]))
+    link = link_annot(trivial, A=Dictionary(S=Name.GoTo, D=Name.Chapter))
+    broken = link_annot(trivial, A=Dictionary(S=Name.GoTo, D=String('Chapter')))
+    trivial.pages[0].Annots = Array([link, broken])
+
+    assert remove_broken_goto_annotations(trivial) is True
+    assert link.A[Name.D] == Name.Chapter
+    assert Name.D not in broken.A
+
+
+def test_explicit_destination_array_is_kept(trivial):
+    """/D may be an explicit destination array rather than a named destination.
+
+    An explicit destination refers to its target page directly, so it is never
+    present in the name tree and must not be treated as a broken name.
+    """
+    add_named_destinations(trivial)
+    destination = Array([trivial.pages[0].obj, Name.XYZ, 0, 792, 0])
+    annot = link_annot(trivial, A=Dictionary(S=Name.GoTo, D=destination))
+    trivial.pages[0].Annots = Array([annot])
+
+    assert remove_broken_goto_annotations(trivial) is False
+    assert Name.D in trivial.pages[0].Annots[0].A
+
+
+@pytest.mark.parametrize('action', [Name.GoToR, Name.GoToE])
+def test_destination_in_another_file_is_kept(trivial, caplog, action):
+    """A named destination in another file is not in this file's name tree."""
+    add_named_destinations(trivial)
+    annot = link_annot(
+        trivial, A=Dictionary(S=action, F=String('part2.pdf'), D=String('chapter.3'))
+    )
+    trivial.pages[0].Annots = Array([annot])
+
+    assert remove_broken_goto_annotations(trivial) is False
+    assert str(trivial.pages[0].Annots[0].A.D) == 'chapter.3'
+    assert 'non-existent named destination' not in caplog.text
+
+
+def _annot_named(pdf: Pdf, label: str) -> Dictionary:
+    for annot in pdf.pages[0].Annots:
+        if str(annot.get(Name.Contents, '')) == label:
+            return annot
+    raise AssertionError(f'no annotation named {label}')
+
+
+def test_explicit_destination_file_is_kept(resources, caplog):
+    """A real file with an explicit /D array must keep the link and the name tree.
+
+    One name-tree entry is the same indirect object as the link action, so
+    deleting /D from the annotation would damage the name tree as well.
+    """
+    with Pdf.open(resources / 'explicit-dest-repro.pdf') as pdf:
+        explicit = _annot_named(pdf, 'explicit')
+        named = _annot_named(pdf, 'named')
+        uri = _annot_named(pdf, 'uri')
+        shared = NameTree(pdf.Root.Names.Dests)['SharedAction']
+
+        assert isinstance(explicit.A.D, Array)
+        assert explicit.A.objgen == shared.objgen
+
+        assert remove_broken_goto_annotations(pdf) is False
+
+        assert isinstance(explicit.A.D, Array)
+        assert Name.D in shared
+        assert explicit.A.objgen == shared.objgen
+        assert str(named.A.D) == 'PageTwo'
+        assert Name.URI in uri.A
+        assert 'non-existent named destination' not in caplog.text

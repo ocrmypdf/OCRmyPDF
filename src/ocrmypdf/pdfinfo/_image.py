@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 """PDF image analysis."""
 
@@ -12,6 +13,7 @@ from pikepdf import (
     Dictionary,
     Matrix,
     Name,
+    NamePath,
     Object,
     ObjectSet,
     Pdf,
@@ -27,7 +29,9 @@ from ocrmypdf.pdfinfo._contentstream import (
     TextMarker,
     VectorMarker,
     VisibleTextMarker,
+    XobjectSettings,
     _get_dpi,
+    _ink_from_components,
     _interpret_contents,
     _is_unit_square,
 )
@@ -42,6 +46,38 @@ from ocrmypdf.pdfinfo._types import (
 )
 
 logger = logging.getLogger()
+
+
+#: Palette base modes, with the color family and the entries for black and white
+_PALETTE_MODES = {
+    'L': ('gray', (b'\x00', b'\xff')),
+    'RGB': ('rgb', (b'\x00\x00\x00', b'\xff\xff\xff')),
+    'CMYK': ('cmyk', (b'\x00\x00\x00\xff', b'\x00\x00\x00\x00')),
+}
+
+
+def _palette_ink(pim: PdfImage | PdfInlineImage) -> Ink:
+    """Classify the two palette colors of a 1-bit indexed image.
+
+    Black and white count as mono, since a 1-bit raster reproduces them.
+    """
+    try:
+        palette = pim.palette
+        if palette is None:
+            return Ink.color
+        space, black_and_white = _PALETTE_MODES[palette.base_colorspace]
+    except (KeyError, NotImplementedError, TypeError, ValueError):
+        return Ink.color  # conservative: we cannot prove it is achromatic
+
+    size = len(black_and_white[0])
+    inks = set()
+    for start in (0, size):
+        color = palette.palette[start : start + size]
+        if color not in black_and_white:
+            inks.add(_ink_from_components(space, [value / 255 for value in color]))
+    if Ink.color in inks:
+        return Ink.color
+    return Ink.gray if inks else Ink.mono
 
 
 class ImageInfo:
@@ -77,7 +113,7 @@ class ImageInfo:
         if inline is not None:
             self._origin = 'inline'
             pim = inline
-        elif pdfimage is not None and isinstance(pdfimage, Stream):
+        elif isinstance(pdfimage, Stream):
             self._origin = 'xobject'
             pim = PdfImage(pdfimage)
         else:
@@ -85,25 +121,21 @@ class ImageInfo:
 
         self._width = pim.width
         self._height = pim.height
-        if (smask := pim.obj.get(Name.SMask, None)) is not None and isinstance(
-            smask, Stream | Dictionary
-        ):
-            # SMask is pretty much an alpha channel, but in PDF it's possible
-            # for channel to have different dimensions than the image
-            # itself. Some PDF writers use this to create a grayscale stencil
-            # mask. For our purposes, the effective size is the size of the
-            # larger component (image or smask).
-            self._width = max(smask.get_int(Name.Width, 0, coerce=True), self._width)
-            self._height = max(smask.get_int(Name.Height, 0, coerce=True), self._height)
-        if (mask := pim.obj.get(Name.Mask, None)) is not None and isinstance(
-            mask, Stream | Dictionary
-        ):
-            # If the image has a /Mask entry, it has an explicit mask.
-            # /Mask can be a Stream or an Array. If it's a Stream,
-            # use its /Width and /Height if they are larger than the main
-            # image's.
-            self._width = max(mask.get_int(Name.Width, 0, coerce=True), self._width)
-            self._height = max(mask.get_int(Name.Height, 0, coerce=True), self._height)
+        # SMask is pretty much an alpha channel, but in PDF it's possible
+        # for channel to have different dimensions than the image
+        # itself. Some PDF writers use this to create a grayscale stencil
+        # mask. For our purposes, the effective size is the size of the
+        # larger component (image, smask or explicit mask). /Mask may also be
+        # an Array (a color key mask), for which the NamePath lookup gives 0.
+        for mask in (Name.SMask, Name.Mask):
+            self._width = max(
+                pim.obj.get_int(NamePath(mask, Name.Width), 0, coerce=True),
+                self._width,
+            )
+            self._height = max(
+                pim.obj.get_int(NamePath(mask, Name.Height), 0, coerce=True),
+                self._height,
+            )
 
         # If /ImageMask is true, then this image is a stencil mask
         # (Images that draw with this stencil mask will have a reference to
@@ -114,6 +146,9 @@ class ImageInfo:
             self._type = 'image'
 
         self._bpc = int(pim.bits_per_component)
+        self._palette_ink = None
+        if self._bpc == 1 and pim.indexed:
+            self._palette_ink = _palette_ink(pim)
         if (
             len(pim.filters) == 2
             and pim.filters[0] == '/FlateDecode'
@@ -183,14 +218,14 @@ class ImageInfo:
 
     @property
     def ink(self) -> Ink | None:
-        """Fill-color classification for stencil masks, else None.
+        """Color classification of stencil masks and 1-bit palettes, else None.
 
-        A stencil (image mask) is painted with the current fill color; this
-        reports whether that color is mono/gray/color so the rasterizer can
-        choose a device that does not discard the distinction. Non-stencil
-        images return None.
+        A stencil (image mask) is painted with the current fill color, and a
+        1-bit indexed image with the two colors of its palette. This reports
+        whether those are mono/gray/color so the rasterizer can choose a device
+        that does not discard the distinction. Other images return None.
         """
-        return self._fill_ink if self._type == 'stencil' else None
+        return self._fill_ink if self._type == 'stencil' else self._palette_ink
 
     @property
     def width(self) -> int:
@@ -273,24 +308,25 @@ def _find_inline_images(contentsinfo: ContentsInfo) -> Iterator[ImageInfo]:
         )
 
 
-def _image_xobjects(container) -> Iterator[tuple[Object, str]]:
-    """Search for all XObject-based images in the container.
+def _drawn_xobjects(
+    container: Object, contentsinfo: ContentsInfo, subtype: Name
+) -> Iterator[tuple[Stream, list[XobjectSettings]]]:
+    """Find the XObjects of one subtype that the container draws.
 
-    Usually the container is a page, but it could also be a Form XObject
-    that contains images. Filter out the Form XObjects which are dealt with
-    elsewhere.
+    Usually the container is a page, but it could also be a Form XObject.
 
-    Generate a sequence of tuples (image, xobj container), where container,
-    where xobj is the name of the object and image is the object itself,
-    since the object does not know its own name.
-
+    Generates each XObject with every drawing of it, since the object does
+    not know its own name. Each name drawn is looked up as a Name, rather
+    than matching the names of /XObject as text, since PDF names need not
+    be valid UTF-8.
     """
-    for key, candidate in (container.get_dict(RESOURCES_XOBJECT) or {}).items():
-        if candidate is None or Name.Subtype not in candidate:
-            continue
-        if candidate[Name.Subtype] == Name.Image:
-            pdfimage = candidate
-            yield (pdfimage, key)
+    xobjects = container.get(RESOURCES_XOBJECT)
+    if not isinstance(xobjects, Dictionary):
+        return
+    for draws in contentsinfo.name_index.values():
+        candidate = xobjects.get(draws[0].resource_name)
+        if isinstance(candidate, Stream) and candidate.get(Name.Subtype) == subtype:
+            yield candidate, draws
 
 
 def _find_regular_images(
@@ -303,10 +339,8 @@ def _find_regular_images(
 
     Generates images with their DPI at time of drawing.
     """
-    for pdfimage, xobj in _image_xobjects(container):
-        if xobj not in contentsinfo.name_index:
-            continue
-        for draw in contentsinfo.name_index[xobj]:
+    for pdfimage, draws in _drawn_xobjects(container, contentsinfo, Name.Image):
+        for draw in draws:
             if draw.stack_depth == 0 and _is_unit_square(draw.shorthand):
                 # At least one PDF in the wild (and test suite) draws an image
                 # when the graphics stack depth is 0, meaning that the image
@@ -375,15 +409,8 @@ def _find_form_xobject_images(
     """
     if form_draws is None:
         form_draws = _FormDraws()
-    for xobj, candidate in (container.get_dict(RESOURCES_XOBJECT) or {}).items():
-        if candidate is None or candidate.get(Name.Subtype) != Name.Form:
-            continue
-
-        form_xobject = candidate
-        for settings in contentsinfo.xobject_settings:
-            if settings.name != xobj:
-                continue
-
+    for form_xobject, draws in _drawn_xobjects(container, contentsinfo, Name.Form):
+        for settings in draws:
             # Find images once for each time this Form XObject is drawn.
             # This could be optimized to cache the multiple drawing events
             # but in practice both Form XObjects and multiple drawing of the
@@ -437,10 +464,8 @@ def _process_content_streams(
     """
     if container.get(Name.Type) == Name.Page and Name.Contents in container:
         initial_shorthand = shorthand or UNIT_SQUARE
-    elif (
-        container.get(Name.Type) == Name.XObject
-        and container[Name.Subtype] == Name.Form
-    ):
+    elif container.get(Name.Subtype) == Name.Form:
+        # /Type is optional for XObjects, so recognize forms by /Subtype
         # Set the CTM to the state it was when the "Do" operator was
         # encountered that is drawing this instance of the Form XObject
         ctm = Matrix(shorthand) if shorthand else Matrix()
@@ -468,7 +493,7 @@ def _process_content_streams(
     if contentsinfo.found_vector:
         yield VectorMarker()
     if contentsinfo.found_visible_text:
-        yield VisibleTextMarker()
+        yield VisibleTextMarker(contentsinfo.visible_text_inks)
     elif contentsinfo.found_text:
         yield TextMarker()
     yield from _find_inline_images(contentsinfo)

@@ -17,6 +17,13 @@ on:
     # only run on one Linux matrix cell per push/PR.
     - cron: "40 8 * * *"
 
+# A new push to a pull request cancels its superseded run. All other runs (main,
+# branches, nightly) get a unique group, since runs sharing a group would replace
+# each other while pending even with cancel-in-progress disabled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Lint (prek)
@@ -25,9 +32,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -45,8 +52,6 @@ jobs:
     name: Test ${{ matrix.os }} with Python ${{ matrix.python }}
     needs: lint
     runs-on: ${{ matrix.os }}
-    # Python release candidates are informational and do not block the build.
-    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
@@ -58,8 +63,8 @@ jobs:
           - os: ubuntu-24.04
             python: "3.14"
             runslow: "runslow"
-          - python: "3.15"
-            experimental: true
+          - os: ubuntu-26.04
+            python: "3.14"
 
     env:
       OS: ${{ matrix.os }}
@@ -69,9 +74,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -81,38 +86,55 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-          allow-prereleases: true
 
       - name: Install Tesseract from PPA
         if: matrix.tesseract_ppa == 'ppa'
         run: |
-          sudo add-apt-repository -y ppa:alex-p/tesseract-ocr5
+          # add-apt-repository runs apt-get update; Launchpad returns 503 often
+          # enough to cost a leg, so retry like the other package steps.
+          for attempt in 1 2 3; do
+            sudo add-apt-repository -y ppa:alex-p/tesseract-ocr5 && exit 0
+            echo "::warning::add-apt-repository failed (attempt $attempt of 3)"
+            sleep $((attempt * 30))
+          done
+          echo "::error::Tesseract PPA could not be added"
+          exit 1
 
       - name: Install common packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            curl \
-            fonts-noto-core \
-            fonts-noto-cjk \
-            ghostscript \
-            jbig2dec \
-            img2pdf \
-            libexempi8 \
-            libffi-dev \
-            libsm6 libxext6 libxrender-dev \
-            pngquant \
-            poppler-utils \
-            tesseract-ocr \
-            tesseract-ocr-deu \
-            tesseract-ocr-eng \
-            tesseract-ocr-osd \
-            unpaper \
-            zlib1g
+          # Launchpad's PPA mirror and the Ubuntu archive both have spells of
+          # 503s lasting a minute or more, longer than apt's own retries cover.
+          for attempt in 1 2 3; do
+            if sudo apt-get -o Acquire::Retries=3 update &&
+              sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+                curl \
+                fonts-noto-core \
+                fonts-noto-cjk \
+                ghostscript \
+                jbig2dec \
+                img2pdf \
+                libexempi8 \
+                libffi-dev \
+                libsm6 libxext6 libxrender-dev \
+                pngquant \
+                poppler-utils \
+                tesseract-ocr \
+                tesseract-ocr-deu \
+                tesseract-ocr-eng \
+                tesseract-ocr-osd \
+                unpaper \
+                zlib1g; then
+              exit 0
+            fi
+            echo "::warning::apt-get failed (attempt $attempt of 3)"
+            sleep $((attempt * 30))
+          done
+          echo "::error::System packages could not be installed"
+          exit 1
 
       - name: Install Python packages
-        # Pin uv to the interpreter from setup-python; otherwise uv may skip a
-        # prerelease Python in favour of a stable one already on the runner.
+        # Pin uv to the interpreter from setup-python; otherwise uv may choose
+        # another Python already on the runner.
         run: |
           uv sync --group test --python "${{ steps.setup-python.outputs.python-path }}"
 
@@ -143,17 +165,15 @@ jobs:
           env_vars: OS,PYTHON
 
   test_macos:
+    # Temporarily disabled due to macOS capacity issues on GitHub - check again in 2027-02
+    if: false
     name: Test macOS
     needs: lint
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       matrix:
         os: [macos-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        include:
-          - python: "3.15"
-            experimental: true
 
     env:
       OS: ${{ matrix.os }}
@@ -189,9 +209,9 @@ jobs:
           exit 1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -201,11 +221,10 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-          allow-prereleases: true
 
       - name: Install Python packages
-        # Pin uv to the interpreter from setup-python; otherwise uv may skip a
-        # prerelease Python in favour of a stable one already on the runner.
+        # Pin uv to the interpreter from setup-python; otherwise uv may choose
+        # another Python already on the runner.
         run: |
           uv sync --group test --python "${{ steps.setup-python.outputs.python-path }}"
 
@@ -234,14 +253,15 @@ jobs:
     name: Test Windows
     needs: lint
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental || false }}
+    # pwsh is the Windows default already; saying so lets actionlint, which
+    # cannot see through matrix.os, stop shellchecking these scripts as bash.
+    defaults:
+      run:
+        shell: pwsh
     strategy:
       matrix:
         os: [windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        include:
-          - python: "3.15"
-            experimental: true
 
     env:
       OS: ${{ matrix.os }}
@@ -251,9 +271,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
@@ -263,17 +283,54 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-          allow-prereleases: true
 
       - name: Install system packages
         run: |
-          choco install --yes --no-progress tesseract
-          choco install --yes --no-progress --ignore-checksums ghostscript --version 9.56.1
-          choco install --yes --no-progress poppler --version=25.11.0
+          # The Chocolatey community feed times out (504) now and then; retry
+          # each install, and check the exit code, which pwsh does not do itself.
+          function Install-Choco {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              choco install --yes --no-progress @args
+              if ($LASTEXITCODE -eq 0) { return }
+              Write-Output "::warning::choco install $args failed (attempt $attempt of 3)"
+              Start-Sleep -Seconds (30 * $attempt)
+            }
+            throw "choco install $args failed"
+          }
+          Install-Choco tesseract
+          # The Tesseract installer downloads its language data, and when silent
+          # ignores a failed download. Fetch any file that it left out.
+          $tessdata = "$env:ProgramFiles\Tesseract-OCR\tessdata"
+          $languages = @{
+            eng = '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'
+            osd = '9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff'
+          }
+          foreach ($lang in $languages.Keys) {
+            $file = "$tessdata\$lang.traineddata"
+            if ((Test-Path $file) -and (Get-FileHash $file -Algorithm SHA256).Hash -eq $languages[$lang]) { continue }
+            Write-Output "::warning::Tesseract installer did not install $lang; downloading it"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/$lang.traineddata" -OutFile $file -MaximumRetryCount 5 -RetryIntervalSec 15
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $languages[$lang]) { throw "$lang.traineddata checksum mismatch" }
+          }
+          Install-Choco --ignore-checksums ghostscript --version 9.56.1
+          # Chocolatey's poppler package holds only source code, and the runner's
+          # own pdftotext is xpdf's, which tests cannot use. Fetch a poppler build.
+          $zip = "$env:RUNNER_TEMP\poppler.zip"
+          Invoke-WebRequest -Uri https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0') { throw "poppler download checksum mismatch" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\poppler"
+          $pdftotext = Get-ChildItem "$env:RUNNER_TEMP\poppler" -Recurse -Filter pdftotext.exe | Select-Object -First 1
+          if (-not $pdftotext) { throw "poppler's pdftotext.exe not found" }
+          $pdftotext.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Show which pdftotext tests will use
+        run: |
+          Get-Command pdftotext -All | Format-Table -AutoSize Source
+          pdftotext -v 2>&1
 
       - name: Install Python packages
-        # Pin uv to the interpreter from setup-python; otherwise uv may skip a
-        # prerelease Python in favour of a stable one already on the runner.
+        # Pin uv to the interpreter from setup-python; otherwise uv may choose
+        # another Python already on the runner.
         run: |
           uv sync --group test --python "${{ steps.setup-python.outputs.python-path }}"
 
@@ -297,15 +354,20 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.9.x"
+          version: "0.14.x"
           # Disabled because setup-uv keys its cache on the runner default Python
           # rather than the matrix one, so all jobs collide on one ~100 KB cache.
           enable-cache: false
 
       - name: Make wheels and sdist
         run: |
+          # Hatchling normalizes sdist mtimes to a fixed 2020-02-02 date when
+          # SOURCE_DATE_EPOCH is unset, which makes release tarballs look
+          # frozen in time (#1789). Pin it to the commit timestamp so the
+          # tarball dates track the release and rebuilds are byte-identical.
+          export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
           uv build --sdist --wheel
 
       - uses: actions/upload-artifact@v7
@@ -319,7 +381,8 @@ jobs:
     name: Stage release artifacts
     needs: [wheel_sdist_linux, test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' }}
     permissions:
       contents: write
     steps:
@@ -364,7 +427,8 @@ jobs:
     name: Build Ubuntu-based Docker image
     needs: [wheel_sdist_linux, test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' }}
     steps:
       - name: Set image tag to release or branch
         run: echo "DOCKER_IMAGE_TAG=${GITHUB_REF##*/}" >> $GITHUB_ENV
@@ -410,7 +474,8 @@ jobs:
     name: Build Alpine-based Docker images
     needs: [wheel_sdist_linux, test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' }}
     steps:
       - name: Set image tag to release or branch
         run: echo "DOCKER_IMAGE_TAG=${GITHUB_REF##*/}" >> $GITHUB_ENV
@@ -452,7 +517,8 @@ jobs:
     name: Build snap (publish to edge from main)
     needs: [test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v7
         with:

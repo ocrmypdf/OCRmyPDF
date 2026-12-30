@@ -56,6 +56,18 @@ should be mainly of interest to plugin developers.
     :members:
 ```
 
+(api-rapidocr)=
+
+## ocrmypdf.rapidocr
+
+:::{versionadded} 17.15.0
+:::
+
+```{eval-rst}
+.. automodule:: ocrmypdf.rapidocr
+    :members:
+```
+
 ## ocrmypdf.subprocess
 
 ```{eval-rst}

@@ -33,7 +33,8 @@ def test_stdin(ocrmypdf_exec, resources, outpdf):
         run(p_args, capture_output=True, stdin=input_stream, check=True)
 
 
-def test_stdout(ocrmypdf_exec, resources, outpdf):
+@pytest.mark.parametrize('stdout_name', ['-', '/dev/stdout'])
+def test_stdout(ocrmypdf_exec, resources, outpdf, stdout_name):
     if 'COV_CORE_DATAFILE' in os.environ:
         pytest.skip("Coverage uses stdout")
 
@@ -44,7 +45,7 @@ def test_stdout(ocrmypdf_exec, resources, outpdf):
     with Path(output_file).open('wb') as output_stream:
         p_args = ocrmypdf_exec + [
             input_file,
-            '-',
+            stdout_name,
             '--plugin',
             'tests/plugins/tesseract_noop.py',
         ]

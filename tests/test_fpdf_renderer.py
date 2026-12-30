@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,6 +19,8 @@ from ocrmypdf.fpdf_renderer import (
 )
 from ocrmypdf.hocrtransform.hocr_parser import HocrParser
 from ocrmypdf.models.ocr_element import Baseline, BoundingBox, OcrClass, OcrElement
+
+from .conftest import have_poppler_pdftotext
 
 
 @pytest.fixture
@@ -58,9 +59,8 @@ def pdftotext():
 
     Skips the test if pdftotext is not available.
     """
-    pdftotext_path = shutil.which('pdftotext')
-    if pdftotext_path is None:
-        pytest.skip("pdftotext not available")
+    if not have_poppler_pdftotext():
+        pytest.skip("poppler pdftotext not available")
 
     def extract_text(pdf_path: Path) -> str:
         return subprocess.check_output(
@@ -407,6 +407,93 @@ class TestFpdf2RendererWithHocr:
         assert output_path.exists()
         assert output_path.stat().st_size > 0
 
+    @pytest.mark.parametrize(
+        'content',
+        [
+            pytest.param(
+                """<span class='ocr_line' title='bbox 100 100 300 150'>
+                    <span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                    <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>
+                </span>""",
+                id='lines-without-paragraph',
+            ),
+            pytest.param(
+                """<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>
+                <span class='ocrx_word' title='bbox 210 100 300 150'>World</span>""",
+                id='words-only',
+            ),
+        ],
+    )
+    def test_render_hocr_without_paragraphs(
+        self, content, multi_font_manager, tmp_path
+    ):
+        """Text is rendered when the hOCR has no ocr_par elements.
+
+        Not every OCR engine groups lines into paragraphs, and some output has
+        words with no lines at all.
+        """
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "no_paragraphs.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            f"{content}</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "no_paragraphs.pdf"
+        renderer.render(output_path)
+
+        assert extract_text(str(output_path)).strip() == 'Hello World'
+
+    def test_render_hocr_words_only_on_two_rows(self, multi_font_manager, tmp_path):
+        """Words with no lines are grouped into one line per row.
+
+        Each row is drawn as one text object, so its words share one font size
+        and baseline instead of each word being sized on its own.
+        """
+        import pikepdf
+        from pdfminer.high_level import extract_text
+
+        hocr_path = tmp_path / "words_only.hocr"
+        hocr_path.write_text(
+            "<html><body><div class='ocr_page' title='bbox 0 0 1000 500'>"
+            "<span class='ocrx_word' title='bbox 100 100 200 150'>Hello</span>"
+            "<span class='ocrx_word' title='bbox 210 104 300 152'>World</span>"
+            "<span class='ocrx_word' title='bbox 100 300 200 350'>Second</span>"
+            "<span class='ocrx_word' title='bbox 210 300 300 350'>row</span>"
+            "</div></body></html>",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_path).parse()
+
+        renderer = Fpdf2PdfRenderer(
+            page=page,
+            dpi=72,
+            multi_font_manager=multi_font_manager,
+            invisible_text=False,
+        )
+        output_path = tmp_path / "words_only.pdf"
+        renderer.render(output_path)
+
+        lines = extract_text(str(output_path)).split('\n')
+        assert [ln.strip() for ln in lines if ln.strip()] == [
+            'Hello World',
+            'Second row',
+        ]
+
+        with pikepdf.open(output_path) as pdf:
+            ops = pikepdf.parse_content_stream(pdf.pages[0])
+            text_objects = [op for _, op in ops if str(op) == 'BT']
+        assert len(text_objects) == 2
+
 
 class TestWordSegmentation:
     """Test that rendered PDFs have proper word segmentation for pdfminer.six."""
@@ -696,6 +783,67 @@ class TestRotatedLines:
         text = pdftotext(output_path)
         assert "そのまま男" in text
 
+    def test_gently_sloped_line_keeps_reading_order(
+        self, multi_font_manager, tmp_path, pdftotext
+    ):
+        """Regression test for #1812.
+
+        poppler keeps a line's words together only while each word's
+        baseline stays within 0.5 x the font size of the line's first
+        word (TextOutputDev.cc, maxIntraLineDelta). Before 17.14 the
+        box-derived font size of a sloped line was inflated enough that
+        this window covered the baseline drift of a ~1 degree slope; the
+        cap by the engine's line metrics (#1778) shrank the window, and
+        pdftotext now splits such a line in half and prints its right
+        half before its left. The renderer must flatten the written
+        baseline enough to keep the words inside the window.
+        """
+        from math import radians, tan
+
+        # A 1 degree rise over ~470pt of line: ~8pt of drift against a
+        # ~4pt window, so without flattening the line's tail escapes.
+        slope = -tan(radians(1.0))
+        word_texts = ["The", "Lessee", "hereby", "covenants", "with", "the", "Lessor"]
+        word_elements = []
+        x = 72.0
+        for text in word_texts:
+            width = 10.0 * len(text)
+            bottom = 400.0 + slope * (x - 72.0)
+            word_elements.append(
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    text=text,
+                    bbox=BoundingBox(
+                        left=x, top=bottom - 12, right=x + width, bottom=bottom
+                    ),
+                )
+            )
+            x += width + 6.0
+        line = OcrElement(
+            ocr_class=OcrClass.LINE,
+            bbox=BoundingBox(
+                left=72,
+                top=400.0 + slope * (x - 72.0) - 12,
+                right=x - 6.0,
+                bottom=400.0,
+            ),
+            baseline=Baseline(slope=slope, intercept=0),
+            # Engine metrics of a real Tesseract line, so the font-size
+            # cap of #1778 fires: a true size of ~8pt against the ~20pt
+            # hull the slope inflates the line box to.
+            x_size=9.0,
+            x_descenders=1.5,
+            children=word_elements,
+        )
+        page = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=612, bottom=792),
+            children=[line],
+        )
+        output_path = self._render(page, multi_font_manager, tmp_path)
+        extracted = " ".join(pdftotext(output_path).split())
+        assert " ".join(word_texts) in extracted
+
     @pytest.mark.parametrize('slope', [-912.0, 912.0])
     def test_vertical_cjk_no_spaces_pdfium(self, slope, any_font_manager, tmp_path):
         pdfium = pytest.importorskip('pypdfium2')
@@ -885,3 +1033,146 @@ class TestRotatedLines:
         output_path = self._render(page, builtin_fonts, tmp_path)
         text = pdfium.PdfDocument(output_path)[0].get_textpage().get_text_range()
         assert text.strip() == "か\u3099ら男"
+
+
+class TestLineFontSize:
+    """A line's font size must not be stretched by one tall word (#1778)."""
+
+    @staticmethod
+    def _page(second_line_metrics: str) -> str:
+        # Two lines with the same text size. The second line's box is raised by
+        # one tall word ("If"), like a capital touching a descender above it.
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+         <div class='ocr_page' title='bbox 0 0 2550 3300; ppageno 0; scan_res 300 300'>
+          <p class='ocr_par'>
+          <span class='ocr_line' title="bbox 300 1000 2200 1060; baseline 0 -14; x_size 60; x_descenders 14; x_ascenders 14">
+           <span class='ocrx_word' title='bbox 300 1000 700 1060'>principles</span>
+          </span>
+          <span class='ocr_line' title="bbox 300 1040 2200 1160; baseline 0 -14{second_line_metrics}">
+           <span class='ocrx_word' title='bbox 420 1040 470 1146'>If</span>
+           <span class='ocrx_word' title='bbox 540 1100 680 1146'>state</span>
+          </span>
+          </p>
+         </div></body></html>"""
+
+    @staticmethod
+    def _font_sizes(hocr, multi_font_manager, tmp_path) -> list[float]:
+        import pikepdf
+
+        hocr_file = tmp_path / 'font_size.hocr'
+        hocr_file.write_text(hocr, encoding='utf-8')
+        output_path = tmp_path / 'font_size.pdf'
+        Fpdf2PdfRenderer(
+            page=HocrParser(hocr_file).parse(),
+            dpi=300,
+            multi_font_manager=multi_font_manager,
+        ).render(output_path)
+        with pikepdf.open(output_path) as pdf:
+            return [
+                float(operands[1])
+                for operands, operator in pikepdf.parse_content_stream(pdf.pages[0])
+                if str(operator) == 'Tf'
+            ]
+
+    def test_tall_word_does_not_stretch_line_font_size(
+        self, multi_font_manager, tmp_path
+    ):
+        hocr = self._page("; x_size 60; x_descenders 14; x_ascenders 14")
+        sizes = self._font_sizes(hocr, multi_font_manager, tmp_path)
+        assert len(sizes) == 2
+        assert sizes[1] == pytest.approx(sizes[0])
+
+    def test_without_line_metrics_font_size_follows_box(
+        self, multi_font_manager, tmp_path
+    ):
+        """No x_size, no cap: engines that do not report it behave as before."""
+        sizes = self._font_sizes(self._page(""), multi_font_manager, tmp_path)
+        assert len(sizes) == 2
+        assert sizes[1] > 2 * sizes[0]
+
+    def test_metrics_do_not_enlarge_a_small_box(self, multi_font_manager, tmp_path):
+        """The metrics only cap the size: a box smaller than them wins."""
+        hocr = self._page("; x_size 400; x_descenders 14; x_ascenders 14")
+        sizes = self._font_sizes(hocr, multi_font_manager, tmp_path)
+        without = self._font_sizes(self._page(""), multi_font_manager, tmp_path)
+        assert sizes[1] == pytest.approx(without[1])
+
+    def test_degenerate_metrics_are_ignored(self, multi_font_manager, tmp_path):
+        """Metrics that leave less than a point above the baseline are no cap."""
+        hocr = self._page("; x_size 10; x_descenders 9; x_ascenders 1")
+        sizes = self._font_sizes(hocr, multi_font_manager, tmp_path)
+        without = self._font_sizes(self._page(""), multi_font_manager, tmp_path)
+        assert sizes[1] == pytest.approx(without[1])
+
+    def test_slightly_tall_box_is_not_capped(self, multi_font_manager, tmp_path):
+        """A box a little taller than the metrics is trusted, not capped.
+
+        On short lines Tesseract's ascender estimate is a guess and often falls
+        short of the real glyphs; only a box far taller than the metrics is
+        evidence of a word reaching into another line.
+        """
+        hocr = self._page("; x_size 99; x_descenders 14; x_ascenders 14")
+        sizes = self._font_sizes(hocr, multi_font_manager, tmp_path)
+        without = self._font_sizes(self._page(""), multi_font_manager, tmp_path)
+        assert sizes[1] == pytest.approx(without[1])
+
+    @pytest.mark.parametrize('slope', [-0.04, -0.01, 0.01, 0.04])
+    def test_sloped_line_font_size_excludes_rise(
+        self, slope, multi_font_manager, tmp_path
+    ):
+        """A sloped line's box spans its rise as well as its text.
+
+        Both lines' text reaches 46 pixels above the baseline. The sloped
+        line's box is the hull of its slanted text, so the box top is where the
+        baseline is highest: the right end of a rising line (negative slope in
+        image coordinates), the left end of a falling one.
+        """
+        left, right, above, below = 300, 2200, 46, 14
+        rise = slope * (right - left)
+        baseline_left = 1146
+        top = baseline_left + min(0.0, rise) - above
+        bottom = baseline_left + max(0.0, rise) + below
+        intercept = baseline_left - bottom
+        hocr = f"""<?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+         <div class='ocr_page' title='bbox 0 0 2550 3300; ppageno 0; scan_res 300 300'>
+          <p class='ocr_par'>
+          <span class='ocr_line' title="bbox 300 1000 2200 1060; baseline 0 -14">
+           <span class='ocrx_word' title='bbox 300 1000 700 1060'>principles</span>
+          </span>
+          <span class='ocr_line' title="bbox {left} {top:.0f} {right} {bottom:.0f}; baseline {slope} {intercept:.0f}">
+           <span class='ocrx_word' title='bbox {left} {top:.0f} {right} {bottom:.0f}'>sloped</span>
+          </span>
+          </p>
+         </div></body></html>"""
+        sizes = self._font_sizes(hocr, multi_font_manager, tmp_path)
+        assert len(sizes) == 2
+        assert sizes[1] == pytest.approx(sizes[0], rel=0.02)
+
+    def test_steep_slope_rotated_line_is_not_capped(self, multi_font_manager, tmp_path):
+        """A line whose rotation is inferred from its slope keeps its box size.
+
+        Its baseline is placed from the box on the assumption that the text
+        fills it, so a smaller font would sit off the visible text.
+        """
+        import pikepdf
+
+        def font_size(page) -> float:
+            output_path = tmp_path / 'rotated.pdf'
+            Fpdf2PdfRenderer(
+                page=page, dpi=72, multi_font_manager=multi_font_manager
+            ).render(output_path)
+            with pikepdf.open(output_path) as pdf:
+                return next(
+                    float(operands[1])
+                    for operands, operator in pikepdf.parse_content_stream(pdf.pages[0])
+                    if str(operator) == 'Tf'
+                )
+
+        without = font_size(_rotated_line_page(VERTICAL_CJK_WORDS, 912.0))
+        page = _rotated_line_page(VERTICAL_CJK_WORDS, 912.0)
+        line = page.children[0]
+        line.x_size = 12.0
+        line.x_descenders = 2.0
+        assert font_size(page) == pytest.approx(without)
