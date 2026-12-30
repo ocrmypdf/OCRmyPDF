@@ -5,7 +5,6 @@
 .*
 !.coveragerc
 !.dockerignore
-!.git_archival.txt
 !.gitattributes
 !.gitignore
 !.pre-commit-config.yaml

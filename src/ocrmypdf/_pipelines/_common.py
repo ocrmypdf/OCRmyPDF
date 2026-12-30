@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 if TYPE_CHECKING:
+    from ocrmypdf._plausibility import Evidence
     from ocrmypdf.hocrtransform import OcrElement
 
 import PIL
@@ -111,6 +112,9 @@ class PageResult(NamedTuple):
     ocr_tree: OcrElement | None = None
     """Direct OcrElement tree (when using generate_ocr() API)."""
 
+    plausibility: Evidence | None = None
+    """Evidence on whether the page's OCR is plausible text."""
+
 
 class HOCRResultEncoder(json.JSONEncoder):
     def default(self, obj):
@@ -201,7 +205,7 @@ def configure_debug_logging(
         log_filename: Where to the put the log file.
         prefix: The logging domain prefix that should be sent to the log.
     """
-    log_file_handler = logging.FileHandler(log_filename, delay=True)
+    log_file_handler = logging.FileHandler(log_filename, delay=True, encoding='utf-8')
     log_file_handler.setLevel(logging.DEBUG)
     formatter = logging.Formatter(
         '[%(asctime)s] - %(name)s - %(levelname)7s -%(pageno)s %(message)s'

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import img2pdf
 import pikepdf
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms, TiffImagePlugin
 
 import ocrmypdf
 
@@ -59,6 +59,127 @@ def test_cmyk_no_icc(caplog, resources, no_outpdf):
     rc = run_ocrmypdf_api(resources / 'baiona_cmyk.jpg', no_outpdf)
     assert rc == ocrmypdf.ExitCode.input_file
     assert "no ICC profile" in caplog.text
+
+
+SRGB_PROFILE = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+
+
+@pytest.fixture
+def cmyk_profile(resources):
+    with pikepdf.open(resources / 'cmyk.pdf') as pdf:
+        return pdf.pages[0].Resources.ColorSpace.DefaultCMYK[1].read_bytes()
+
+
+@pytest.mark.parametrize('suffix', ['.jpg', '.tif'])
+def test_cmyk_with_icc(resources, outdir, outpdf, cmyk_profile, suffix):
+    input_image = (outdir / 'cmyk_icc').with_suffix(suffix)
+    with Image.open(resources / 'baiona_cmyk.jpg') as im:
+        im.save(input_image, dpi=(200, 200), icc_profile=cmyk_profile)
+
+    check_ocrmypdf(
+        input_image,
+        outpdf,
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        (image,) = pdf.pages[0].get_images().values()
+        assert image.ColorSpace[0] == '/ICCBased'
+        assert image.ColorSpace[1].read_bytes() == cmyk_profile
+
+
+@pytest.mark.parametrize(
+    'icc_profile, message',
+    [
+        (SRGB_PROFILE, "ICC profile for RGB, not CMYK"),
+        (b'not a profile', "unreadable ICC profile"),
+    ],
+    ids=['rgb', 'unreadable'],
+)
+def test_cmyk_unusable_icc(caplog, resources, outdir, no_outpdf, icc_profile, message):
+    input_image = outdir / 'cmyk.jpg'
+    with Image.open(resources / 'baiona_cmyk.jpg') as im:
+        im.save(input_image, dpi=(200, 200), icc_profile=icc_profile)
+
+    rc = run_ocrmypdf_api(input_image, no_outpdf)
+    assert rc == ocrmypdf.ExitCode.input_file
+    assert message in caplog.text
+
+
+def test_cmyk_incomplete_icc(caplog, resources, outdir, no_outpdf, cmyk_profile):
+    input_image = outdir / 'cmyk.jpg'
+    with Image.open(resources / 'baiona_cmyk.jpg') as im:
+        im.save(input_image, dpi=(200, 200), icc_profile=cmyk_profile)
+    # Each APP2 marker ends with its number and the total number of markers
+    data = input_image.read_bytes()
+    marker = data.index(b'ICC_PROFILE\0') + len(b'ICC_PROFILE\0')
+    input_image.write_bytes(data[: marker + 1] + b'\xff' + data[marker + 2 :])
+    with Image.open(input_image) as im:
+        assert im.info['icc_profile'] is None
+
+    rc = run_ocrmypdf_api(input_image, no_outpdf)
+    assert rc == ocrmypdf.ExitCode.input_file
+    assert "no ICC profile" in caplog.text
+
+
+def _save_tiff(output_file, *pages):
+    """Save a TIFF from (image, ICC profile or None) pairs."""
+    images = []
+    for im, icc_profile in pages:
+        image = im.copy()
+        image.info = {'icc_profile': icc_profile} if icc_profile else {}
+        images.append(image)
+    images[0].save(output_file, dpi=(200, 200), save_all=True, append_images=images[1:])
+
+
+@pytest.mark.parametrize('first_mode', ['CMYK', 'RGB'])
+@pytest.mark.parametrize(
+    'icc_profile, message',
+    [
+        (SRGB_PROFILE, "page 2 of the input image has an ICC profile for RGB"),
+        (b'not a profile', "page 2 of the input image has an unreadable ICC profile"),
+    ],
+    ids=['rgb', 'unreadable'],
+)
+def test_cmyk_unusable_icc_on_second_page(
+    caplog, resources, outdir, no_outpdf, cmyk_profile, first_mode, icc_profile, message
+):
+    input_image = outdir / 'pages.tif'
+    with Image.open(resources / 'baiona_cmyk.jpg') as im:
+        first_profile = cmyk_profile if first_mode == 'CMYK' else SRGB_PROFILE
+        _save_tiff(
+            input_image, (im.convert(first_mode), first_profile), (im, icc_profile)
+        )
+
+    rc = run_ocrmypdf_api(input_image, no_outpdf, '--output-type', 'pdfa')
+    assert rc == ocrmypdf.ExitCode.input_file
+    assert message in caplog.text
+    assert not no_outpdf.exists()
+
+
+def test_cmyk_second_page_without_icc(resources, outdir, outpdf, cmyk_profile):
+    input_image = outdir / 'pages.tif'
+    with Image.open(resources / 'baiona_cmyk.jpg') as im:
+        _save_tiff(input_image, (im, cmyk_profile), (im, None))
+    with Image.open(input_image) as im:
+        im.seek(1)
+        assert TiffImagePlugin.ICCPROFILE not in im.tag_v2
+
+    check_ocrmypdf(
+        input_image,
+        outpdf,
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert len(pdf.pages) == 2
+        for page in pdf.pages:
+            (image,) = page.get_images().values()
+            assert image.ColorSpace[1].read_bytes() == cmyk_profile
 
 
 def test_img2pdf_fails(resources, no_outpdf):

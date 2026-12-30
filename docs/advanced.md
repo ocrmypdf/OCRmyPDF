@@ -459,6 +459,8 @@ curves. In this case, you may want to use a different color conversion
 strategy. The `--color-conversion-strategy` option allows you to select a
 different strategy, such as `RGB`.
 
+(advanced-ghostscript-tuning)=
+
 ## Advanced Ghostscript tuning
 
 :::{versionadded} 17.5.0
@@ -726,6 +728,7 @@ PDF instead of PDF/A. This is a change from previous versions where
 Ghostscript was required and PDF/A was always produced.
 :::
 
+(return-codes)=
 ## Return code policy
 
 OCRmyPDF writes all messages to `stderr`. `stdout` is reserved for

@@ -115,9 +115,11 @@ def register_options() -> dict[str, type[BaseModel]]:
         Dictionary mapping namespace strings to BaseModel classes
 
     Example:
-        @hookimpl
-        def register_options():
-            return {'tesseract': TesseractOptions}
+        .. code-block:: python
+
+            @hookimpl
+            def register_options():
+                return {'tesseract': TesseractOptions}
 
     Note:
         This hook will be called from the main process during plugin
@@ -157,7 +159,7 @@ def get_executor(progressbar_class: type[ProgressBar]) -> Executor:  # type: ign
     distributed environment.
 
     OCRmyPDF's executors are analogous to the standard Python executors in
-    ``conconcurrent.futures``, but they do not work the same way. Executors may
+    ``concurrent.futures``, but they do not work the same way. Executors may
     be reused for different, unrelated batch operations, since all of the context
     for a given job are passed to :meth:`Executor.__call__`.
 
@@ -526,6 +528,20 @@ class OcrEngine(ABC):
             override this to return True.
         """
         return False
+
+    @staticmethod
+    def confidence_profile() -> str | None:
+        """Name the scale on which this engine reports word confidence.
+
+        OCRmyPDF judges the plausibility of each page's OCR to estimate its
+        accuracy, and uses word confidences where it knows what they mean on
+        this engine. Engines that share a profile report confidence alike.
+
+        Returns:
+            ``'tesseract'`` or ``'rapidocr'`` for a built-in profile, or None,
+            the default, to have confidence ignored.
+        """
+        return None
 
     @staticmethod
     def generate_ocr(

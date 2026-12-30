@@ -208,3 +208,9 @@ def test_malloc_trim_absent_without_glibc(monkeypatch, uncached_malloc_trim):
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason="glibc only")
 def test_malloc_trim_found_on_glibc(uncached_malloc_trim):
     assert callable(helpers._malloc_trim())
+
+
+@pytest.mark.parametrize('kind', [str, Path])
+def test_samefile_devnull(kind):
+    """The output file option may be a str, which never equals a Path."""
+    assert helpers.samefile(kind(os.devnull), Path(os.devnull))

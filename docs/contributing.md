@@ -97,8 +97,8 @@ whole tree with one Tesseract version rather than mixing versions.
 Speculative PDF/A conversion (see {doc}`advanced`) is validated by
 pikepdf's PDF/A support, `pikepdf.pdfa`. Problems with the validator's
 verdicts, and its differential testing against
-[veraPDF](https://verapdf.org/) (`misc/pdfa_differential.py`), belong to
-[pikepdf](https://github.com/pikepdf/pikepdf). OCRmyPDF's tests of the PDF/A
+[veraPDF](https://verapdf.org/) (pikepdf's `misc/pdfa_differential.py`), belong
+to [pikepdf](https://github.com/pikepdf/pikepdf). OCRmyPDF's tests of the PDF/A
 pipeline cross-check their output with veraPDF when it is installed.
 
 ## New dependencies
