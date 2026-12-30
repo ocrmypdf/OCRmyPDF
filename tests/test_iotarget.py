@@ -44,6 +44,13 @@ def test_path_object_named_dash_is_a_path():
     assert target.path == Path('-')
 
 
+@pytest.mark.parametrize(
+    'value', ['/dev/stdout', Path('/dev/stdout'), '/dev/fd/1', '/proc/self/fd/1']
+)
+def test_dev_stdout_is_stdout_as_destination(value):
+    assert IOTarget.destination(value) == IOTarget.destination('-')
+
+
 def test_stream():
     buf = io.BytesIO()
     target = IOTarget.destination(buf)
