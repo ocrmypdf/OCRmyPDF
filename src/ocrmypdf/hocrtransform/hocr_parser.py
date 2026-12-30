@@ -231,21 +231,22 @@ class HocrParser:
             dpi=dpi,
         )
 
-        # Parse child paragraphs
-        for par_elem in page_elem.iterfind(self._xpath('p', 'ocr_par')):
-            paragraph = self._parse_paragraph(par_elem)
-            if paragraph is not None:
-                page.children.append(paragraph)
-
-        # If no paragraphs found, check for lines directly under the page, as
-        # written by OCR engines that do not group lines into paragraphs
-        if not page.children:
-            for span_elem in page_elem.iterfind(self._xpath('span')):
-                elem_class = span_elem.attrib.get('class', '')
-                if elem_class in OcrClass.LINE_TYPES:
-                    line = self._parse_line(span_elem, elem_class, None, None)
-                    if line is not None:
-                        page.children.append(line)
+        # Walk through layout wrappers in document order. A paragraph consumes
+        # its own lines, but siblings such as headers and footers are independent.
+        pending = list(reversed(page_elem))
+        while pending:
+            elem = pending.pop()
+            elem_class = elem.attrib.get('class', '')
+            if elem.tag == f'{self._xmlns}p' and elem_class == OcrClass.PARAGRAPH:
+                paragraph = self._parse_paragraph(elem)
+                if paragraph is not None:
+                    page.children.append(paragraph)
+            elif elem.tag == f'{self._xmlns}span' and elem_class in OcrClass.LINE_TYPES:
+                line = self._parse_line(elem, elem_class, None, None)
+                if line is not None:
+                    page.children.append(line)
+            else:
+                pending.extend(reversed(elem))
 
         # If no lines found either, check for words directly under page
         # (some Tesseract output structures)

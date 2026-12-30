@@ -230,9 +230,11 @@ class OcrOptions(BaseModel):
 
     # Image processing
     image_dpi: int | None = None
+    output_dpi: Annotated[int, Field(gt=0)] | None = None
     deskew: bool = False
     clean: bool = False
     clean_final: bool = False
+    force_grayscale: bool = False
     rotate_pages: bool = False
     remove_background: bool = False
     remove_vectors: bool = False
@@ -297,6 +299,8 @@ class OcrOptions(BaseModel):
     # Ghostscript options - also accessible via options.ghostscript.<field>
     pdfa_image_compression: str | None = None
     color_conversion_strategy: str = "LeaveColorUnchanged"
+    # Declared so that jpeg_quality, the optimizer's, is not used in its place
+    ghostscript_jpeg_quality: int | None = None
 
     # Optimize/JBIG2 options - also accessible via options.optimize.<field>
     jbig2_threshold: float = 0.85
@@ -457,11 +461,14 @@ class OcrOptions(BaseModel):
     def validate_redo_ocr_options(self):
         """Validate options compatible with redo mode."""
         if self.mode == ProcessingMode.redo and (
-            self.deskew or self.clean_final or self.remove_background
+            self.deskew
+            or self.clean_final
+            or self.force_grayscale
+            or self.remove_background
         ):
             raise ValueError(
                 "--redo-ocr (or --mode redo) is not currently compatible with "
-                "--deskew, --clean-final, and --remove-background"
+                "--deskew, --clean-final, --force-grayscale, and --remove-background"
             )
         return self
 
@@ -502,6 +509,7 @@ class OcrOptions(BaseModel):
             [
                 self.deskew,
                 self.clean_final,
+                self.force_grayscale,
                 self.is_force_mode,
                 self.remove_background,
             ]

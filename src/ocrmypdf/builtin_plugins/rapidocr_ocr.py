@@ -13,7 +13,7 @@ Usage:
 
 The bundled PP-OCRv6 recognition model reads Chinese, Japanese, English and
 about fifty Latin-script languages. Other scripts (Korean, Cyrillic, Arabic,
-Devanagari, Thai, Greek, Tamil, Telugu, Georgian) use separate models that
+Devanagari, Thai, Greek, Tamil, Telugu) use separate models that
 RapidOCR downloads from ModelScope the first time they are needed, into its
 own package directory, or into --rapidocr-model-dir (or
 $OCRMYPDF_RAPIDOCR_MODEL_DIR) if given. RapidOCR loads one recognition model

@@ -16,6 +16,7 @@ import pikepdf
 import pytest
 
 from ocrmypdf import ExitCode
+from ocrmypdf._watcher_settle import FileState, SettledFile
 
 watchfiles = pytest.importorskip('watchfiles')
 
@@ -56,7 +57,9 @@ def _spawn_watcher(input_dir, output_dir, processed_dir, cwd, log_path, env_extr
                 str(processed_dir),
             ],
             cwd=str(cwd),
-            env=os.environ.copy() | {'PYTHONUNBUFFERED': '1'} | (env_extra or {}),
+            env=os.environ.copy()
+            | {'PYTHONUNBUFFERED': '1', 'OCR_SETTLE_SECONDS': '1'}
+            | (env_extra or {}),
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
@@ -136,6 +139,10 @@ def _wait_for_watch_live(input_dir: Path, log_path: Path) -> None:
 
 
 def _wait_for_file(path: Path, log_path: Path) -> None:
+    # is_file_writable briefly creates an empty output before OCR starts.
+    # Each of these tests expects one successful OCR. Wait for it to finish
+    # before checking the output or archive and interrupting the watcher.
+    _wait_for_log(log_path, 'OCR is done', 'the watcher to finish OCR')
     _wait_for(path.exists, f"{path} to be created", log_path)
 
 
@@ -341,15 +348,13 @@ def test_failed_ocr_is_reported(
 
     with caplog.at_level('INFO'):
         watcher_module.execute_ocrmypdf(
-            file_path=input_file,
+            settled=SettledFile(input_file, FileState.of(input_file)),
             input_dir=input_dir,
             archive_dir=archive_dir,
             output_dir=output_dir,
             ocrmypdf_kwargs={},
             on_success_delete=False,
             on_success_archive=True,
-            poll_new_file_seconds=0,
-            retries_loading_file=0,
             output_structure=watcher_module.OutputStructure.FLAT,
             on_conflict=watcher_module.ConflictPolicy.SUFFIX,
         )
@@ -357,6 +362,88 @@ def test_failed_ocr_is_reported(
     assert input_file.exists()
     assert 'exit code 10 (pdfa_conversion_failed)' in caplog.text
     assert 'OCR is done' not in caplog.text
+
+
+@pytest.mark.parametrize('on_success', ['delete', 'archive'])
+@pytest.mark.parametrize('problem', [None, 'cut off', 'changed during OCR'])
+def test_original_is_kept_if_output_may_lack_pages(
+    watcher_module, data_dirs, resources, monkeypatch, on_success, problem, caplog
+):
+    input_dir, output_dir, archive_dir, _work_dir = data_dirs
+    input_file = input_dir / 'scan.pdf'
+    shutil.copy(resources / 'trivial.pdf', input_file)
+
+    def ocr(options):
+        if problem == 'changed during OCR':
+            with input_file.open('ab') as f:
+                f.write(b'more')
+        return ExitCode.ok
+
+    monkeypatch.setattr(watcher_module.ocrmypdf, 'ocr', ocr)
+
+    with caplog.at_level('INFO'):
+        watcher_module.execute_ocrmypdf(
+            settled=SettledFile(
+                input_file, FileState.of(input_file), cut_off=problem == 'cut off'
+            ),
+            input_dir=input_dir,
+            archive_dir=archive_dir,
+            output_dir=output_dir,
+            ocrmypdf_kwargs={},
+            on_success_delete=on_success == 'delete',
+            on_success_archive=on_success == 'archive',
+            output_structure=watcher_module.OutputStructure.FLAT,
+            on_conflict=watcher_module.ConflictPolicy.SUFFIX,
+        )
+
+    assert 'OCR is done' in caplog.text
+    assert input_file.exists() == (problem is not None)
+    assert ('Keeping' in caplog.text) == (problem is not None)
+
+
+def test_watcher_waits_for_slow_file(data_dirs, watcher_log, resources):
+    """A file that keeps growing is left alone, and does not hold up another."""
+    input_dir, output_dir, processed_dir, work_dir = data_dirs
+    proc = _spawn_watcher(
+        input_dir,
+        output_dir,
+        processed_dir,
+        work_dir,
+        watcher_log,
+        env_extra={'OCR_SETTLE_SECONDS': '2', 'OCR_ON_SUCCESS_DELETE': '1'},
+    )
+    _wait_for_watch_live(input_dir, watcher_log)
+
+    slow = input_dir / 'slow.pdf'
+    done = output_dir / 'done.pdf'
+    data = (resources / 'trivial.pdf').read_bytes()
+    with slow.open('wb', buffering=0) as f:
+        f.write(data[:100])
+        shutil.copy(resources / 'trivial.pdf', input_dir / 'done.pdf')
+        written = 100
+
+        def write_until_other_is_done():
+            # Keep some back, so that the file is incomplete all this time
+            nonlocal written
+            if written < len(data) - 100:
+                f.write(data[written : written + 1])
+                written += 1
+            else:
+                os.utime(slow)
+            return 'OCR is done' in _read_log(watcher_log)
+
+        _wait_for(write_until_other_is_done, 'the other file', watcher_log)
+        assert done.exists()
+        assert slow.exists()
+        assert not (output_dir / 'slow.pdf').exists()
+        f.write(data[written:])
+
+    _wait_for(lambda: not slow.exists(), 'the slow file', watcher_log)
+    with pikepdf.open(output_dir / 'slow.pdf') as pdf:
+        assert len(pdf.pages) == 1
+    assert 'Keeping' not in _read_log(watcher_log)
+
+    _stop_watcher(proc)
 
 
 @pytest.mark.parametrize('year_month', [True, False])
@@ -638,7 +725,7 @@ def test_watcher_skips_fifo_input(data_dirs, watcher_log, resources):
 
 def test_watcher_survives_encrypted_pdf(data_dirs, watcher_log, resources, tmp_path):
     # pikepdf.PasswordError does not derive from pikepdf.PdfError, so an
-    # encrypted PDF used to escape wait_for_file_ready() and tear down the
+    # encrypted PDF used to escape the wait for the file and tear down the
     # watch loop, leaving later files unprocessed.
     input_dir, output_dir, processed_dir, work_dir = data_dirs
 
@@ -672,7 +759,7 @@ def test_watcher_survives_ocr_exception(data_dirs, watcher_log, resources):
     # that makes ocrmypdf.ocr() raise must not stop the watch loop.
     input_dir, output_dir, processed_dir, work_dir = data_dirs
 
-    # An unreadable-by-ocrmypdf file that still passes wait_for_file_ready() is
+    # An unreadable-by-ocrmypdf file that still passes the settle checker is
     # hard to synthesize, so drive the failure through OCR_JSON_SETTINGS: an
     # unsupported language makes ocrmypdf.ocr() raise MissingDependencyError.
     proc = _spawn_watcher(

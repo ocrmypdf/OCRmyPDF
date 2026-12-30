@@ -11,6 +11,7 @@ complete -c ocrmypdf -s r -l rotate-pages -d "rotate pages to correct orientatio
 complete -c ocrmypdf -s d -l deskew -d "fix small horizontal alignment skew"
 complete -c ocrmypdf -s c -l clean -d "clean document images before OCR"
 complete -c ocrmypdf -s i -l clean-final -d "clean document images and keep result"
+complete -c ocrmypdf -x -l force-grayscale -d "convert color pages to grayscale in output"
 complete -c ocrmypdf -x -l unpaper-args -d "quoted string of arguments to pass to unpaper"
 complete -c ocrmypdf -l remove-vectors -d "don't send vector objects to OCR"
 
@@ -45,6 +46,7 @@ end
 complete -c ocrmypdf -x -s l -l language -a '(__fish_ocrmypdf_languages)' -d language
 
 complete -c ocrmypdf -x -l image-dpi -d "assume this DPI if input image DPI is unknown"
+complete -c ocrmypdf -x -l output-dpi -d "limit the DPI of images in the output"
 
 function __fish_ocrmypdf_output_type
     echo -e "auto\t"(_ "best-effort PDF/A without requiring Ghostscript (default)")

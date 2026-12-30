@@ -51,6 +51,33 @@ def test_calculate_downsample_hypothesis(mode, im_w, im_h, max_x, max_y, max_byt
     assert result[0] * result[1] * bytes_per_pixel(mode) <= max_bytes
 
 
+def test_calculate_downsample_max_pixels_keeps_positive_dimensions():
+    im_wide = Image.new('L', (10000, 10))
+    im_wide.info['dpi'] = (300, 300)
+    size_wide = calculate_downsample(im_wide, max_pixels=500)
+    assert size_wide == (500, 1)
+    assert downsample_image(im_wide, size_wide).size == (500, 1)
+
+    im_tall = Image.new('L', (10, 10000))
+    assert calculate_downsample(im_tall, max_pixels=500) == (1, 500)
+
+    assert _calculate_downsample((11, 11), 1, max_pixels=1) == (1, 1)
+
+
+@given(
+    st.integers(min_value=1, max_value=100000),
+    st.integers(min_value=1, max_value=100000),
+    st.integers(min_value=1, max_value=1000000),
+)
+def test_calculate_downsample_max_pixels_hypothesis(im_w, im_h, max_pixels):
+    w, h = _calculate_downsample((im_w, im_h), 1, max_pixels=max_pixels)
+    assert w >= 1
+    assert h >= 1
+    assert w <= im_w
+    assert h <= im_h
+    assert w * h <= max_pixels
+
+
 def test_downsample_image():
     im = Image.new('RGB', (100, 100))
     im.info['dpi'] = (300, 300)

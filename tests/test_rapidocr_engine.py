@@ -846,9 +846,16 @@ class TestHocr:
         original = {ln.get_text_recursive(): ln for ln in page.lines}
         skewed = by_text["skewed <line> & more"]
         assert skewed.baseline.slope == pytest.approx(0.0349, abs=1e-3)
-        assert skewed.baseline.intercept == round(
-            original["skewed <line> & more"].baseline.intercept
-        )
+
+        def baseline_y(line, x):
+            dx = x - line.bbox.left
+            return line.bbox.bottom + line.baseline.intercept + dx * line.baseline.slope
+
+        for text in (*HORIZONTAL_TXTS, "skewed <line> & more"):
+            line = original[text]
+            for x in (line.bbox.left, line.bbox.right):
+                y = baseline_y(line, x)
+                assert baseline_y(by_text[text], x) == pytest.approx(y, abs=1e-3)
         assert by_text["这是"].textangle == 270
         assert skewed.x_size == pytest.approx(
             original["skewed <line> & more"].x_size, abs=0.1
@@ -1021,6 +1028,14 @@ class TestLanguages:
         with pytest.raises(BadArgsError):
             rec_model_for_languages(['xyz'])
 
+    @pytest.mark.parametrize('lang', ['kat', 'vie'])
+    def test_languages_no_model_reads(self, lang):
+        # RapidOCR's 'ka' model reads Kannada, not Georgian. None has the
+        # Vietnamese letters with tone marks, and they would be left out.
+        assert lang not in rapidocr_ocr.RapidOcrEngine.languages(None)
+        with pytest.raises(BadArgsError, match=lang):
+            rec_model_for_languages([lang])
+
     def test_languages_lists_tesseract_codes(self):
         langs = rapidocr_ocr.RapidOcrEngine.languages(None)
         assert {'eng', 'deu', 'chi_sim', 'jpn', 'kor', 'rus', 'ara'} <= langs
@@ -1144,6 +1159,17 @@ class TestModelDownloadFailure:
             rapidocr_engine._get_engine(
                 rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['kor']))
             )
+
+    def test_missing_package(self, failing, monkeypatch):
+        # RapidOCR looks for python-bidi only when it loads the Arabic model
+        monkeypatch.setattr(
+            failing, 'error', ModuleNotFoundError("needs 'python-bidi'")
+        )
+        with pytest.raises(MissingDependencyError, match="python-bidi") as excinfo:
+            rapidocr_engine._get_engine(
+                rapidocr_engine.EngineConfig(2000, rec_model_for_languages(['ara']))
+            )
+        assert 'ocrmypdf[rapidocr]' in str(excinfo.value)
 
     def test_programming_errors_not_hidden(self, failing, monkeypatch):
         monkeypatch.setattr(failing, 'error', KeyError('bug'))

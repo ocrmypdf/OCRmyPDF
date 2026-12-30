@@ -602,6 +602,33 @@ class TestHocrParserEdgeCases:
         assert page.children[0].text == "Direct"
         assert page.children[1].text == "Word"
 
+    def test_skip_empty_blocks_between_standalone_lines(self, tmp_path):
+        """An empty paragraph or a line without a box must not hide its siblings."""
+        hocr_file = tmp_path / "empty_blocks.hocr"
+        hocr_file.write_text(
+            """<html><body><div class="ocr_page" title="bbox 0 0 500 500">
+              <span class="ocr_header" title="bbox 10 10 110 40">
+                <span class="ocrx_word" title="bbox 10 10 110 40">Header</span>
+              </span>
+              <p class="ocr_par" title="bbox 0 50 500 100"></p>
+              <span class="ocr_line">
+                <span class="ocrx_word" title="bbox 10 100 110 130">NoBox</span>
+              </span>
+              <span class="ocr_footer" title="bbox 10 200 110 230">
+                <span class="ocrx_word" title="bbox 10 200 110 230">Footer</span>
+              </span>
+            </div></body></html>""",
+            encoding='utf-8',
+        )
+
+        page = HocrParser(hocr_file).parse()
+
+        assert [child.ocr_class for child in page.children] == [
+            OcrClass.HEADER,
+            OcrClass.FOOTER,
+        ]
+        assert [word.text for word in page.words] == ['Header', 'Footer']
+
     def test_lines_directly_under_page(self, tmp_path):
         """Test fallback for lines directly under page (no paragraph structure)."""
         content = dedent("""\
