@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 ItsLimitlezz
 # SPDX-License-Identifier: MPL-2.0
 
 """fpdf2-based PDF renderer for OCR text layers.
@@ -30,6 +31,11 @@ log = logging.getLogger(__name__)
 # A line whose box reaches this far above the OCR engine's own line metrics is
 # taken to be stretched by one word reaching into a neighbouring line.
 STRETCHED_LINE_RATIO = 1.5
+
+# Tesseract reads sideways text from top to bottom. Text that runs up the page
+# is misread, which shows in the mean confidence of its words: about 0.3, while
+# text that runs down the page has about 0.95.
+MISREAD_CONFIDENCE = 0.6
 
 
 def _visual_order(text: str) -> str:
@@ -85,6 +91,24 @@ def _group_words_into_lines(words: list[OcrElement]) -> list[OcrElement]:
         )
         lines.append(OcrElement(ocr_class=OcrClass.LINE, bbox=bbox, children=group))
     return lines
+
+
+def _words_with_boxes(line: OcrElement) -> list[OcrElement]:
+    """List the words of a line that have text and a bounding box."""
+    return [
+        w
+        for w in line.children
+        if w.ocr_class == OcrClass.WORD and w.text and w.bbox is not None
+    ]
+
+
+def _word_progress(words: list[OcrElement]) -> tuple[float, float]:
+    """Measure how far the words advance on the page, from first to last."""
+    first, last = words[0].bbox, words[-1].bbox
+    assert first is not None and last is not None
+    dx = (last.left + last.right - first.left - first.right) / 2
+    dy = (last.top + last.bottom - first.top - first.bottom) / 2
+    return dx, dy
 
 
 def _is_rtl_text(text: str) -> bool:
@@ -431,6 +455,10 @@ class Fpdf2PdfRenderer:
             if abs(slope) < 0.005:
                 slope = 0.0
             has_meaningful_baseline = True
+        elif line.textangle is None and self._is_legible_vertical_line(pdf, line):
+            # The slope of an exactly vertical baseline would be infinite, so
+            # Tesseract leaves the baseline out.
+            textangle = self._orient_steep_line(-90.0, line)
 
         # Detect text rotation from steep baseline slope.
         # A slope magnitude > 1.0 corresponds to > 45° from horizontal,
@@ -708,6 +736,25 @@ class Fpdf2PdfRenderer:
             total_rotation_deg,
         )
 
+    def _is_legible_vertical_line(self, pdf: FPDF, line: OcrElement) -> bool:
+        """Check whether a line without a baseline is vertical and was not misread.
+
+        The words of a vertical line are stacked. A line with a single word is
+        vertical if its box is taller than wide although its text is not, which
+        leaves short words such as "1." alone.
+        """
+        words = _words_with_boxes(line)
+        scores = [w.confidence for w in words if w.confidence is not None]
+        if scores and sum(scores) / len(scores) < MISREAD_CONFIDENCE:
+            return False
+        if len(words) >= 2:
+            dx, dy = _word_progress(words)
+            return abs(dy) > abs(dx)
+        if not words or line.bbox is None or line.bbox.width >= line.bbox.height:
+            return False
+        size = 10
+        return self._measure_text(pdf, words[0].text, line.language, size) > size
+
     def _orient_steep_line(self, textangle: float, line: OcrElement) -> float:
         """Choose which way along a steep baseline the line's text reads.
 
@@ -732,17 +779,10 @@ class Fpdf2PdfRenderer:
         theta = radians(textangle)
         # Baseline direction in page coordinates (y down)
         ux, uy = cos(theta), -sin(theta)
-        words = [
-            w
-            for w in line.children
-            if w.ocr_class == OcrClass.WORD and w.text and w.bbox is not None
-        ]
+        words = _words_with_boxes(line)
         progress = 0.0
         if len(words) >= 2:
-            first, last = words[0].bbox, words[-1].bbox
-            assert first is not None and last is not None
-            dx = (last.left + last.right - first.left - first.right) / 2
-            dy = (last.top + last.bottom - first.top - first.bottom) / 2
+            dx, dy = _word_progress(words)
             progress = dx * ux + dy * uy
             if _is_rtl_text(''.join(w.text or '' for w in words)):
                 # Right-to-left words advance against the baseline direction
@@ -753,6 +793,18 @@ class Fpdf2PdfRenderer:
         if progress < 0:
             textangle = textangle - 180.0 if textangle > 0 else textangle + 180.0
         return textangle
+
+    def _measure_text(
+        self, pdf: FPDF, text: str, language: str | None, font_size: int
+    ) -> float:
+        """Measure the natural rendered width of a text."""
+        width = 0.0
+        for segment, font_manager in self.multi_font_manager.select_fonts_for_word(
+            text, language
+        ):
+            pdf.set_font(self._register_font(pdf, font_manager), size=font_size)
+            width += pdf.get_string_width(segment)
+        return width
 
     def _check_aspect_ratio_plausible(
         self,
@@ -787,14 +839,9 @@ class Fpdf2PdfRenderer:
         if not line_text:
             return True
 
-        # Measure the natural rendered width of the line text
-        natural_width = 0.0
-        for segment, font_manager in self.multi_font_manager.select_fonts_for_word(
-            line_text, line_language
-        ):
-            pdf.set_font(self._register_font(pdf, font_manager), size=round(font_size))
-            natural_width += pdf.get_string_width(segment)
-
+        natural_width = self._measure_text(
+            pdf, line_text, line_language, round(font_size)
+        )
         if natural_width <= 0:
             return True
 
