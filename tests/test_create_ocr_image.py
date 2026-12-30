@@ -7,12 +7,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pikepdf
 import pytest
+from pikepdf import Dictionary, Name
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from ocrmypdf._options import ProcessingMode
+from ocrmypdf._jobcontext import PageContext, PdfContext
+from ocrmypdf._options import OcrOptions, ProcessingMode
 from ocrmypdf._pipeline import create_ocr_image
+from ocrmypdf._pipelines import _common
+from ocrmypdf.api import setup_plugin_infrastructure
+from ocrmypdf.pdfinfo import PdfInfo
 
 # Pillow reads PNG text chunks but only writes the ones it is handed, so a chunk
 # that survives into the OCR image proves the raster file was passed through, and
@@ -125,3 +131,54 @@ def test_reencodes_when_a_plugin_reads_the_image(tmp_path, raster):
     assert not is_passed_through(out), (
         "decoding the image means we can no longer prove the file is unchanged"
     )
+
+
+@pytest.mark.parametrize('page_rotate', [0, 90])
+@pytest.mark.parametrize('correction', [0, 90, 180, 270])
+def test_redo_masks_visible_text_on_a_page_turned_upright(
+    tmp_path, monkeypatch, page_rotate, correction
+):
+    """The mask turns with the page when --rotate-pages corrects its orientation."""
+    # White text on black, so that the text and its white mask are both the only
+    # pixels that are not black
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(200, 300))
+        page.Rotate = page_rotate
+        page.Resources = Dictionary(
+            Font=Dictionary(
+                F1=Dictionary(
+                    Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica
+                )
+            )
+        )
+        page.Contents = pdf.make_stream(
+            b'0 g 0 0 200 300 re f BT 1 g /F1 20 Tf 30 50 Td (HHHH) Tj ET'
+        )
+        pdf.save(tmp_path / 'in.pdf')
+
+    options = OcrOptions(
+        input_file=tmp_path / 'in.pdf',
+        output_file=tmp_path / 'out.pdf',
+        mode=ProcessingMode.redo,
+        rotate_pages=True,
+        rasterizer='pypdfium',
+    )
+    pdfinfo = PdfInfo(tmp_path / 'in.pdf', detailed_analysis=True, max_workers=1)
+    context = PdfContext(
+        options, tmp_path, tmp_path / 'in.pdf', pdfinfo, setup_plugin_infrastructure([])
+    )
+    monkeypatch.setattr(
+        _common, 'get_orientation_correction', lambda preview, page_context: correction
+    )
+
+    page_context = PageContext(context, 0)
+    images = _common.process_page(page_context)
+
+    with (
+        Image.open(page_context.get_path('rasterize.png')) as before,
+        Image.open(images.ocr_image) as after,
+    ):
+        text = before.convert('L').getbbox()
+        mask = after.convert('L').getbbox()
+        five_points = 5 / 72 * after.info['dpi'][0]
+    assert mask == pytest.approx(text, abs=five_points)
