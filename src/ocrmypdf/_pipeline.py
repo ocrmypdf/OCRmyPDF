@@ -748,7 +748,8 @@ def _select_raster_device(
     color as required by the page's images, image masks, and vector content.
     Image masks are painted with the current fill color, so a mask painted in
     gray or color escalates the device even though the mask itself is 1-bit.
-    The same is true of a 1-bit image whose palette is not black and white.
+    The same is true of a 1-bit image whose palette is not black and white, or
+    that has several channels.
 
     If the raster will be the visible page, it must also keep the color of text
     and annotations.
@@ -766,8 +767,8 @@ def _select_raster_device(
 
     for image in pageinfo.images:
         if image.type_ == 'stencil' or image.ink is not None:
-            # The fill color used to paint a mask, or the palette of a 1-bit
-            # image, not the 1-bit data, determines the color depth needed.
+            # The fill color used to paint a mask, or the palette or channels of
+            # a 1-bit image, not its bit depth, determine the color depth needed.
             if image.ink == Ink.color:
                 device_idx = at_least(GhostscriptRasterDevice.PNG16M)
             elif image.ink == Ink.gray:
@@ -902,11 +903,19 @@ def preprocess_clean(input_file: Path, page_context: PageContext) -> Path:
     )
 
 
-def create_ocr_image(image: Path, page_context: PageContext) -> Path:
+def create_ocr_image(
+    image: Path, page_context: PageContext, orientation_correction: int = 0
+) -> Path:
     """Create the image we send for OCR.
 
     Might not be the same as the display image depending on preprocessing.
     This image will never be shown to the user.
+
+    Args:
+        image: The rasterized and preprocessed page image.
+        page_context: The page context object.
+        orientation_correction: The orientation correction angle that the page
+            was rasterized with.
     """
     output_file = page_context.get_path('ocr.png')
     options = page_context.options
@@ -949,20 +958,30 @@ def create_ocr_image(image: Path, page_context: PageContext) -> Path:
             if options.mode == ProcessingMode.redo:
                 mask = True  # Mask visible text, but not invisible text
 
+            # Calculate resolution based on the image size and page dimensions
+            # without regard whatever resolution is in pageinfo (may differ or
+            # be None)
+            xscale, yscale = (float(coord) / 72.0 for coord in im.info['dpi'])
+            page_size = im.width / xscale, im.height / yscale
+            if orientation_correction % 180 == 90:
+                page_size = page_size[1], page_size[0]
+            # Text areas are where the page shows them before it is turned upright
+            map_point = page_point_mapper(
+                (0, 0, *page_size), -orientation_correction, im.size
+            )
+
             draw = None
             for textarea in page_context.pageinfo.get_textareas(
                 visible=mask, corrupt=None
             ):
-                # Calculate resolution based on the image size and page dimensions
-                # without regard whatever resolution is in pageinfo (may differ or
-                # be None)
                 bbox = [float(v) for v in textarea]
-                xyscale = tuple(float(coord) / 72.0 for coord in im.info['dpi'])
+                xa, ya = map_point(bbox[0], bbox[1])
+                xb, yb = map_point(bbox[2], bbox[3])
                 pixcoords = (
-                    bbox[0] * xyscale[0],
-                    im.height - bbox[3] * xyscale[1],
-                    bbox[2] * xyscale[0],
-                    im.height - bbox[1] * xyscale[1],
+                    min(xa, xb),
+                    im.height - max(ya, yb),
+                    max(xa, xb),
+                    im.height - min(ya, yb),
                 )
                 log.debug('blanking %r', pixcoords)
                 if draw is None:
@@ -1803,10 +1822,11 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
 
     Renaming creates a new file, so this is only done when nothing else about
     the output file would change. Returns False, having changed nothing, if
-    the output is not an existing regular file, has other hard links, cannot
-    keep its owner and permissions, or cannot be renamed over (for example, a
-    file that is bind-mounted into a container). The caller then writes in
-    place. A symbolic link is followed and the file it refers to is replaced.
+    the output is not an existing regular file, has other hard links, is named
+    through a file descriptor such as ``/dev/fd/3``, cannot keep its owner and
+    permissions, or cannot be renamed over (for example, a file that is
+    bind-mounted into a container). The caller then writes in place. A symbolic
+    link is followed and the file it refers to is replaced.
 
     Errors while writing the new contents are raised, since writing in place
     would likely fail in the same way, after emptying the output file.
@@ -1817,6 +1837,9 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
     except OSError:
         return False
     if not stat.S_ISREG(original.st_mode) or original.st_nlink > 1:
+        return False
+    if output_file.parent.resolve().match('/proc/*/fd'):
+        # The descriptor would still refer to the old file after the rename
         return False
     try:
         fd, temp_name = mkstemp(

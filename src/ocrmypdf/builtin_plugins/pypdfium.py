@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
+# SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-License-Identifier: MPL-2.0
 """Built-in plugin to implement PDF page rasterization using pypdfium2."""
 
@@ -21,6 +22,7 @@ else:
 from PIL import Image, ImageColor
 
 from ocrmypdf import hookimpl
+from ocrmypdf._exec import ghostscript
 from ocrmypdf.exceptions import MissingDependencyError
 from ocrmypdf.helpers import Resolution
 
@@ -51,6 +53,14 @@ def check_options(options):
         raise MissingDependencyError(
             "The --rasterizer pypdfium option requires the pypdfium2 package. "
             "Install it with: pip install pypdfium2"
+        )
+    # Only Ghostscript can leave out vectors, see rasterize_pdf_page
+    uses_pdfium = options.rasterizer == 'pypdfium' or (
+        options.rasterizer == 'auto' and not ghostscript.available()
+    )
+    if options.remove_vectors and pdfium is not None and uses_pdfium:
+        log.warning(
+            "--remove-vectors has no effect because it needs the Ghostscript rasterizer"
         )
 
 
@@ -280,7 +290,6 @@ def _render_page_to_bitmap(
         # samples the nearest image pixel, as Ghostscript does.
         no_smoothimage=mono,
         # Note: pypdfium2 doesn't have a direct equivalent to filter_vector
-        # This would require more complex implementation if needed
     )
     return _RenderedBitmap(bitmap, expected_width, expected_height)
 
@@ -509,6 +518,11 @@ def rasterize_pdf_page(
 
     if pdfium is None:
         return None  # Fall back to Ghostscript
+
+    # PDFium cannot leave out vectors, so --remove-vectors needs Ghostscript
+    auto = options is not None and options.rasterizer == 'auto'
+    if filter_vector and auto and ghostscript.available():
+        return None
 
     log.debug("Rasterizing page %d with the pypdfium2 rasterizer", pageno)
 

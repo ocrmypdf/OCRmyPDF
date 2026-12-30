@@ -61,6 +61,7 @@ webservice = ["streamlit>=1.41.0"]
 rapidocr = [
   "rapidocr>=3.10",
   "onnxruntime>=1.21",
+  "python-bidi>=0.4.2,<1", # RapidOCR requires it to read Arabic script
 ] # Alternative CPU OCR engine (PP-OCR models)
 
 [project.scripts]

@@ -515,7 +515,9 @@ def process_page(page_context: PageContext) -> PageImages:
 
     images = make_intermediate_images(page_context, orientation_correction)
     preprocess_out = images.visible_image
-    ocr_image_out = create_ocr_image(images.ocr_image, page_context)
+    ocr_image_out = create_ocr_image(
+        images.ocr_image, page_context, orientation_correction
+    )
 
     pdf_page_from_image_out = None
     if not page_is_lossless(page_context):

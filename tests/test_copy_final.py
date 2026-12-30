@@ -118,6 +118,15 @@ def test_hard_linked_output_updates_every_link(result_file, existing_output, out
     assert existing_output.samefile(other_name)
 
 
+@pytest.mark.skipif(not Path('/proc/self/fd').is_dir(), reason='needs /proc')
+def test_output_named_by_file_descriptor(result_file, existing_output):
+    """Whoever opened the descriptor must be able to read the result from it."""
+    with existing_output.open('rb') as opened_by_caller:
+        copy_final(result_file, Path(f'/dev/fd/{opened_by_caller.fileno()}'))
+        assert opened_by_caller.read() == RESULT
+    assert existing_output.read_bytes() == RESULT
+
+
 def test_falls_back_to_writing_in_place(result_file, existing_output, monkeypatch):
     """Such as a file bind-mounted into a container, which cannot be renamed over."""
 
