@@ -51,6 +51,7 @@ from ocrmypdf._pipeline import (
     rasterize,
     rasterize_preview,
     should_visible_page_image_use_jpg,
+    undo_visible_page_oversampling,
 )
 from ocrmypdf._plugin_manager import OcrmypdfPluginManager
 from ocrmypdf._validation import (
@@ -524,7 +525,7 @@ def process_page(page_context: PageContext) -> PageImages:
     pdf_page_from_image_out = None
     if not page_is_lossless(page_context):
         assert preprocess_out
-        visible_image_out = preprocess_out
+        visible_image_out = undo_visible_page_oversampling(preprocess_out, page_context)
         if options.force_grayscale:
             visible_image_out = convert_to_grayscale(
                 visible_image_out, page_context.get_path('grayscale.png')
