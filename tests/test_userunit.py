@@ -43,3 +43,19 @@ def test_rotate_interaction(poster, outpdf):
         '--plugin',
         'tests/plugins/tesseract_cache.py',
     )
+
+
+def test_userunit_keeps_scan_resolution(poster, outpdf):
+    check_ocrmypdf(
+        poster,
+        outpdf,
+        '--output-type=pdf',
+        '--force-ocr',
+        '--ocr-engine=none',
+        '--rasterizer=pypdfium',
+    )
+
+    before = PdfInfo(poster)[0].images[0].dpi
+    after = PdfInfo(outpdf)[0].images[0].dpi
+    assert isclose(before.x, after.x, rel_tol=1e-3)
+    assert isclose(before.y, after.y, rel_tol=1e-3)

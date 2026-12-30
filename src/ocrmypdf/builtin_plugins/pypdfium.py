@@ -522,9 +522,10 @@ def rasterize_pdf_page(
         except pdfium.PdfiumError as e:
             log.warning("Form fields on page %d cannot be drawn: %s", pageno, e)
         with closing(pdf[pageno - 1]) as page:
-            # Render the page to a bitmap
+            # Render the page to a bitmap. PDFium ignores /UserUnit and measures the
+            # page in user units, so it needs page_dpi, the resolution per user unit.
             rendered = _render_page_to_bitmap(
-                page, raster_device, raster_dpi, rotation, use_cropbox
+                page, raster_device, page_dpi or raster_dpi, rotation, use_cropbox
             )
             with closing(rendered.bitmap):
                 # Convert to PIL Image, which must own its pixels because closing the
