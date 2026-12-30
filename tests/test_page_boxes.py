@@ -154,6 +154,7 @@ def test_crop_box_follows_rotated_page(resources, outdir, rotate, crop_expected)
         page = pdf.pages[0]
         page.MediaBox = page_rect
         page.CropBox = [50, 100, 400, 600]
+        page.BleedBox = page_rect
         page.Rotate = rotate
         pdf.save(outdir / 'cropped.pdf')
 
@@ -171,6 +172,9 @@ def test_crop_box_follows_rotated_page(resources, outdir, rotate, crop_expected)
         page = pdf.pages[0]
         assert page.obj.get('/Rotate', 0) == 0
         assert [float(x) for x in page.cropbox] == pytest.approx(crop_expected)
+        # The bleed area still covers the full sheet, even with an inset crop.
+        assert list(page.bleedbox) == list(page.mediabox)
+        assert list(page.trimbox) == list(page.cropbox)
 
 
 # --- Unit tests for repair_page_boxes (issues #1398, #1526, #1400) ---

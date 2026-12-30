@@ -846,9 +846,16 @@ class TestHocr:
         original = {ln.get_text_recursive(): ln for ln in page.lines}
         skewed = by_text["skewed <line> & more"]
         assert skewed.baseline.slope == pytest.approx(0.0349, abs=1e-3)
-        assert skewed.baseline.intercept == round(
-            original["skewed <line> & more"].baseline.intercept
-        )
+
+        def baseline_y(line, x):
+            dx = x - line.bbox.left
+            return line.bbox.bottom + line.baseline.intercept + dx * line.baseline.slope
+
+        for text in (*HORIZONTAL_TXTS, "skewed <line> & more"):
+            line = original[text]
+            for x in (line.bbox.left, line.bbox.right):
+                y = baseline_y(line, x)
+                assert baseline_y(by_text[text], x) == pytest.approx(y, abs=1e-3)
         assert by_text["这是"].textangle == 270
         assert skewed.x_size == pytest.approx(
             original["skewed <line> & more"].x_size, abs=0.1

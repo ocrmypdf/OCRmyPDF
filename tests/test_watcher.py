@@ -136,6 +136,10 @@ def _wait_for_watch_live(input_dir: Path, log_path: Path) -> None:
 
 
 def _wait_for_file(path: Path, log_path: Path) -> None:
+    # is_file_writable briefly creates an empty output before OCR starts.
+    # Each of these tests expects one successful OCR. Wait for it to finish
+    # before checking the output or archive and interrupting the watcher.
+    _wait_for_log(log_path, 'OCR is done', 'the watcher to finish OCR')
     _wait_for(path.exists, f"{path} to be created", log_path)
 
 

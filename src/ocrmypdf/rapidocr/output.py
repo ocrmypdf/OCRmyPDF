@@ -71,10 +71,14 @@ def ocr_tree_to_hocr(page: OcrElement) -> str:
             n_line += 1
             title = _bbox_title(line.bbox)
             if line.baseline is not None:
-                title += (
-                    f'; baseline {line.baseline.slope:.4f} '
-                    f'{round(line.baseline.intercept)}'
-                )
+                slope = line.baseline.slope
+                intercept = line.baseline.intercept
+                if line.bbox is not None:
+                    # The baseline is relative to the rounded bottom left in hOCR.
+                    box = line.bbox
+                    intercept += box.bottom - round(box.bottom)
+                    intercept += slope * (round(box.left) - box.left)
+                title += f'; baseline {slope:.8f} {intercept:.4f}'
             if line.textangle is not None:
                 title += f'; textangle {line.textangle:g}'
             if line.x_size is not None and line.x_descenders is not None:
