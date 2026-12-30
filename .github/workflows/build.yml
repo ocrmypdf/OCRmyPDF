@@ -381,7 +381,8 @@ jobs:
     name: Stage release artifacts
     needs: [wheel_sdist_linux, test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' }}
     permissions:
       contents: write
     steps:
@@ -426,7 +427,8 @@ jobs:
     name: Build Ubuntu-based Docker image
     needs: [wheel_sdist_linux, test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' }}
     steps:
       - name: Set image tag to release or branch
         run: echo "DOCKER_IMAGE_TAG=${GITHUB_REF##*/}" >> $GITHUB_ENV
@@ -472,7 +474,8 @@ jobs:
     name: Build Alpine-based Docker images
     needs: [wheel_sdist_linux, test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' }}
     steps:
       - name: Set image tag to release or branch
         run: echo "DOCKER_IMAGE_TAG=${GITHUB_REF##*/}" >> $GITHUB_ENV
@@ -514,7 +517,8 @@ jobs:
     name: Build snap (publish to edge from main)
     needs: [test_linux, test_macos, test_windows]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    # Run even if a needed job was skipped (e.g. test_macos), but not if one failed
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v7
         with:
