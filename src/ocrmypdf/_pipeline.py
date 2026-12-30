@@ -1770,10 +1770,11 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
 
     Renaming creates a new file, so this is only done when nothing else about
     the output file would change. Returns False, having changed nothing, if
-    the output is not an existing regular file, has other hard links, cannot
-    keep its owner and permissions, or cannot be renamed over (for example, a
-    file that is bind-mounted into a container). The caller then writes in
-    place. A symbolic link is followed and the file it refers to is replaced.
+    the output is not an existing regular file, has other hard links, is named
+    through a file descriptor such as ``/dev/fd/3``, cannot keep its owner and
+    permissions, or cannot be renamed over (for example, a file that is
+    bind-mounted into a container). The caller then writes in place. A symbolic
+    link is followed and the file it refers to is replaced.
 
     Errors while writing the new contents are raised, since writing in place
     would likely fail in the same way, after emptying the output file.
@@ -1784,6 +1785,9 @@ def _replace_existing_file(input_stream: BinaryIO, output_file: Path) -> bool:
     except OSError:
         return False
     if not stat.S_ISREG(original.st_mode) or original.st_nlink > 1:
+        return False
+    if output_file.parent.resolve().match('/proc/*/fd'):
+        # The descriptor would still refer to the old file after the rename
         return False
     try:
         fd, temp_name = mkstemp(
