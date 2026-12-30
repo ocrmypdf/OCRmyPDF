@@ -697,3 +697,16 @@ def test_strip_invisible_text_with_self_referential_form():
     ocrmypdf._graft.strip_invisible_text(pdf, page)
 
     assert b'invisible' not in xobj.read_bytes()
+
+
+def test_hocr_parsing_announcement_is_debug(caplog):
+    """Parsing hOCR is an internal step: it is not reported at the INFO level."""
+    from ocrmypdf._graft import OcrGrafter
+
+    grafter = OcrGrafter.__new__(OcrGrafter)
+    grafter.fpdf2_hocr_pages = []
+    with caplog.at_level('DEBUG', logger='ocrmypdf'):
+        grafter._parse_hocr_pages()
+    records = [r for r in caplog.records if 'HocrParser' in r.getMessage()]
+    assert records
+    assert all(r.levelname == 'DEBUG' for r in records)

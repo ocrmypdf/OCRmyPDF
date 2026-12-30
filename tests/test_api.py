@@ -393,6 +393,25 @@ def test_configure_logging_matrix(
         assert warnings.showwarning is showwarning_before
 
 
+@pytest.mark.parametrize(
+    'verbosity, show_path',
+    [
+        (Verbosity.quiet, False),
+        (Verbosity.default, False),
+        (Verbosity.debug, True),
+        (Verbosity.debug_all, True),
+    ],
+)
+def test_configure_logging_shows_source_path_only_when_verbose(
+    isolated_loggers, verbosity, show_path
+):
+    """Log lines name their source file only at -v1 and above."""
+    log = configure_logging(verbosity, plugin_manager=setup_plugin_infrastructure())
+    handler = log.handlers[-1]
+    assert isinstance(handler, RichLoggingHandler)
+    assert handler.show_path is show_path
+
+
 def test_configure_logging_without_plugin_manager_logs_to_stderr(isolated_loggers):
     """With no plugin manager there is no custom console, even if asked for one."""
     log = configure_logging(Verbosity.default, progress_bar_friendly=True)

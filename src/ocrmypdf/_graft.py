@@ -932,7 +932,7 @@ class OcrGrafter:
         """Render all pages to multi-page PDF with shared fonts, then graft."""
         from ocrmypdf.hocrtransform.hocr_parser import HocrParser
 
-        log.info(
+        log.debug(
             "Parsing %d pages with HocrParser",
             len(self.fpdf2_hocr_pages),
         )
