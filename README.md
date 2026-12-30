@@ -42,7 +42,7 @@ ocrmypdf                      # it's a scriptable command line program
 - Scales properly to handle files with thousands of pages.
 - Battle-tested on millions of PDFs.
 
-<img src="misc/screencast/demo.svg" alt="Demo of OCRmyPDF in a terminal session">
+<img src="misc/screencast/demo.svg" alt="Demo: a scanned PDF has no searchable text; running ocrmypdf in a terminal adds a text layer that can be searched, selected and copied in many languages">
 
 For details: please consult the [documentation](https://ocrmypdf.readthedocs.io/en/latest/).
 

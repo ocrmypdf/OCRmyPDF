@@ -13,6 +13,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import img2pdf
 import pikepdf
 import pytest
 from packaging.version import Version
@@ -900,6 +901,14 @@ def _dctdecode_streams(pdf_path) -> list[bytes]:
     return jpegs
 
 
+def _gradient_jpeg(mode: str, size: int) -> bytes:
+    """Make a square JPEG of a gradient."""
+    buffer = BytesIO()
+    image = Image.linear_gradient('L').resize((size, size)).convert(mode)
+    image.save(buffer, 'JPEG', dpi=(100, 100))
+    return buffer.getvalue()
+
+
 class TestJpegTruncationBugVersions:
     """The JPEG passthrough truncation bug is confined to Ghostscript 10.6.x.
 
@@ -942,19 +951,36 @@ class TestJpegTruncationBugVersions:
         - so nothing noticed when upstream fixed it. This asserts that whichever
         Ghostscript is installed behaves the way jpeg_truncation_bug() claims.
         """
-        source = resources / 'francais.pdf'
-        output = outdir / 'passthrough.pdf'
-        ghostscript.generate_pdfa(
-            pdf_pages=[source],
-            output_file=output,
-            compression='lossless',  # implies -dPassThroughJPEGImages=true
-            color_conversion_strategy='LeaveColorUnchanged',
+        # Whether an affected Ghostscript truncates a JPEG depends on the image
+        # data and on how it was built: Ubuntu's 10.06 leaves francais.pdf
+        # intact, but truncates small grayscale images. So try a variety.
+        generated = outdir / 'generated.pdf'
+        generated.write_bytes(
+            img2pdf.convert(
+                [
+                    _gradient_jpeg(mode, size)
+                    for mode in ('L', 'RGB')
+                    for size in range(64, 257, 16)
+                ]
+            )
         )
 
-        before = _dctdecode_streams(source)
-        after = _dctdecode_streams(output)
-        assert before, "test fixture should contain JPEG images"
-        assert len(after) == len(before)
+        before: list[bytes] = []
+        after: list[bytes] = []
+        for source in (resources / 'francais.pdf', generated):
+            output = outdir / f'passthrough_{source.name}'
+            ghostscript.generate_pdfa(
+                pdf_pages=[source],
+                output_file=output,
+                compression='lossless',  # implies -dPassThroughJPEGImages=true
+                color_conversion_strategy='LeaveColorUnchanged',
+            )
+            source_jpegs = _dctdecode_streams(source)
+            output_jpegs = _dctdecode_streams(output)
+            assert source_jpegs, "test fixture should contain JPEG images"
+            assert len(output_jpegs) == len(source_jpegs)
+            before.extend(sorted(source_jpegs))
+            after.extend(sorted(output_jpegs))
 
         truncated = [
             len(orig) - len(new)

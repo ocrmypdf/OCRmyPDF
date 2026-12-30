@@ -45,13 +45,35 @@ _CJK_SCRIPTS = frozenset(
 )
 _NAME_PREFIXES = ('FULLWIDTH', 'HALFWIDTH', 'MATHEMATICAL', 'SMALL', 'CAPITAL')
 
+# The micro sign stands for the Greek mu, but it is used as a unit prefix in
+# otherwise Latin words (µm, µg), and Unicode gives it Script=Common, like the
+# digits: it is no evidence of a script.
+_SCRIPTLESS = frozenset('\u00b5')
+
+
+def _base_letter(char: str) -> str:
+    """The letter a compatibility letter stands for, or the letter itself.
+
+    Letters such as ª, º, Å, ⁿ and the mathematical alphanumeric symbols are
+    named for what they stand for instead of for a script, so their own names
+    say nothing about their script; the letters they decompose to do.
+    """
+    if not unicodedata.decomposition(char):
+        return char
+    for base in unicodedata.normalize('NFKD', char):
+        if unicodedata.category(base) in ('Lu', 'Ll', 'Lt', 'Lo'):
+            return base
+    return char
+
 
 def script_of(char: str) -> str | None:
     """Approximate Unicode script of a letter, or None for non-letters."""
-    if not unicodedata.category(char).startswith('L'):
+    if not unicodedata.category(char).startswith('L') or char in _SCRIPTLESS:
         return None
     try:
         words = unicodedata.name(char).split()
+        if words[0] != 'MODIFIER':
+            words = unicodedata.name(_base_letter(char)).split()
     except ValueError:
         return None
     while len(words) > 1 and words[0] in _NAME_PREFIXES:
