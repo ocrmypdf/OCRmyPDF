@@ -505,7 +505,7 @@ def is_vector_only_page(page_context: PageContext) -> bool:
     Such a page has no images or text, which suggests it was produced digitally
     and any text on it was converted to outlines. Unless OCR is forced, the
     visible page is preserved and image preprocessing (deskew, clean-final,
-    remove-background) is not applied to it.
+    remove-background, force-grayscale) is not applied to it.
     """
     pageinfo = page_context.pageinfo
     return (

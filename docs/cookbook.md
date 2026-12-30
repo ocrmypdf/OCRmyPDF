@@ -213,7 +213,9 @@ might remove desirable content, especially from poor quality scans.
 -   `--force-grayscale` converts color pages in the final PDF to grayscale.
     It uses contrast-preserving decolorization so that text, highlights, and
     stamps with similar luminance remain distinguishable. The image sent to
-    the OCR engine remains in color.
+    the OCR engine remains in color. Pages that OCRmyPDF does not rasterize
+    keep their color: those left out by `--pages` or `--skip-text`, and pages
+    that contain only vector graphics.
 
 :::{note}
 In many cases image processing will rasterize PDF pages as images,

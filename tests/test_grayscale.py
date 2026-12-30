@@ -49,6 +49,7 @@ def test_process_page_only_converts_visible_image(monkeypatch, tmp_path):
         force_grayscale=True,
         lossless_reconstruction=False,
         rotate_pages=False,
+        is_force_mode=True,
     )
     page_context = SimpleNamespace(
         options=options,
@@ -64,12 +65,14 @@ def test_process_page_only_converts_visible_image(monkeypatch, tmp_path):
     monkeypatch.setattr(
         _common,
         'make_intermediate_images',
-        lambda page_context, correction: (ocr_image, visible_image),
+        lambda page_context, correction: _common.IntermediateImages(
+            ocr_image=ocr_image, visible_image=visible_image
+        ),
     )
     monkeypatch.setattr(
         _common,
         'create_ocr_image',
-        lambda image, page_context: seen.setdefault('ocr', image),
+        lambda image, *args: seen.setdefault('ocr', image),
     )
     monkeypatch.setattr(
         _common,
@@ -99,7 +102,7 @@ def test_candidate_weights_cover_simplex():
     weights = _candidate_weights()
 
     assert len(weights) == 66
-    assert all(sum(candidate) == 1.0 for candidate in weights)
+    assert all(sum(candidate) == pytest.approx(1.0) for candidate in weights)
 
 
 def test_conversion_preserves_equal_luminance_color_contrast(tmp_path):
