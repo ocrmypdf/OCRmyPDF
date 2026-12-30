@@ -809,7 +809,7 @@ supported, although on Linux, they may still work.)
 
 **fpdf2** and **uharfbuzz** are required dependencies that provide the text
 layer rendering engine. fpdf2 generates the PDF text layer, while uharfbuzz
-provides text shaping for proper multilingual support. These replace the
+finds a font that has glyphs for each word. These replace the
 legacy hOCR-based renderer. They are Python packages, installed automatically
 when you install OCRmyPDF with uv.
 

@@ -102,47 +102,6 @@ def _is_rtl_text(text: str) -> bool:
     return False
 
 
-# Unicode blocks of scripts whose glyphs depend on context: joining forms,
-# conjuncts, reordered vowel signs. Shaping is what makes these extract
-# correctly. Everything else (Latin, Greek, Cyrillic, CJK, ...) maps one
-# character to one glyph, and shaping would only add optional ligatures.
-_COMPLEX_SCRIPT_RANGES: tuple[tuple[int, int], ...] = (
-    (0x0590, 0x08FF),  # Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic
-    (0x0900, 0x0DFF),  # Indic: Devanagari through Sinhala
-    (0x0E00, 0x0EFF),  # Thai, Lao
-    (0x0F00, 0x0FFF),  # Tibetan
-    (0x1000, 0x109F),  # Myanmar
-    (0x1780, 0x17FF),  # Khmer
-    (0x1800, 0x18AF),  # Mongolian
-    (0x1900, 0x1AAF),  # Limbu, Tai Le, New Tai Lue, Buginese, Tai Tham
-    (0x1B00, 0x1BFF),  # Balinese, Sundanese, Batak, Lepcha
-    (0x1C00, 0x1C4F),  # Ol Chiki
-    (0x1CD0, 0x1CFF),  # Vedic Extensions
-    (0xA800, 0xA82F),  # Syloti Nagri
-    (0xA840, 0xA8DF),  # Phags-pa, Saurashtra
-    (0xA8E0, 0xA8FF),  # Devanagari Extended
-    (0xA930, 0xA95F),  # Rejang
-    (0xA980, 0xA9DF),  # Javanese
-    (0xAA00, 0xAA7F),  # Cham, Myanmar Extended-A, Tai Viet
-    (0xAAE0, 0xAAFF),  # Meetei Mayek Extensions
-    (0xABC0, 0xABFF),  # Meetei Mayek
-    (0xFB1D, 0xFDFF),  # Hebrew and Arabic presentation forms
-    (0xFE70, 0xFEFF),  # Arabic Presentation Forms-B
-    (0x10800, 0x10FFF),  # SMP right-to-left scripts
-    (0x11000, 0x11FFF),  # SMP Brahmic scripts
-)
-
-
-def _needs_complex_shaping(text: str) -> bool:
-    """Does any character in text belong to a script that requires shaping?"""
-    for char in text:
-        cp = ord(char)
-        for lo, hi in _COMPLEX_SCRIPT_RANGES:
-            if lo <= cp <= hi:
-                return True
-    return False
-
-
 def transform_point(matrix: Matrix, x: float, y: float) -> tuple[float, float]:
     """Transform a point (x, y) by a matrix.
 
@@ -203,7 +162,6 @@ class WordRenderData:
     runs: tuple[TextRun, ...]
     word_tz: float
     is_rtl: bool
-    shaped: bool
     width: float = 0.0  # word length along the baseline, in points
     space_width: float = 0.0  # natural width of a space in the first run's font
 
@@ -326,8 +284,9 @@ class Fpdf2PdfRenderer:
         )
         pdf.set_auto_page_break(auto=False)
 
-        # Enable text shaping for complex scripts
-        pdf.set_text_shaping(True)
+        # Shape complex scripts only where their glyphs are seen: shaped text
+        # does not extract reliably (see _render_line)
+        pdf.set_text_shaping(not self.invisible_text)
 
         # Disable cell margin to ensure precise text positioning
         # fpdf2's cell() adds c_margin padding by default, which shifts text
@@ -695,26 +654,23 @@ class Fpdf2PdfRenderer:
                 word_bottom_pt,
             )
 
-            # For RTL words with invisible text, we use encode_text()
-            # (which maps characters 1:1) on the word in visual order. This
-            # avoids an fpdf2 issue where shaped RTL ligature glyphs (e.g.
-            # lam-alef) get multi-char CMap entries whose character order is
-            # reversed by the bidi algorithm during text extraction.
-            # Since the text is invisible, the missing joining forms are
-            # harmless.
+            # Invisible text is not shaped: encode_text() maps its characters
+            # 1:1 to glyphs, so each glyph extracts as the character it stands
+            # for. Shaping draws a cluster of characters with its own set of
+            # glyphs, and fpdf2 attaches the text of the whole cluster to the
+            # first one. That breaks extraction in three ways:
             #
-            # Invisible text in scripts that do not need shaping (Latin,
-            # Greek, Cyrillic, CJK, ...) is also encoded 1:1. Shaping would
-            # only form optional ligatures such as "fi", whose ToUnicode
-            # entries expand to several characters - and Ghostscript 10.05
-            # through 10.06 drop those entries during PDF/A conversion,
-            # so the ligature vanishes from extracted text (issue #1744).
+            # - The other glyphs have no ToUnicode entry, so readers insert
+            #   junk or spaces, as in many Indic words.
+            # - Ghostscript 10.05 through 10.06 drop entries of more than one
+            #   character during PDF/A conversion, so ligatures such as "fi"
+            #   vanish (issue #1744).
+            # - The bidi algorithm reverses the characters of RTL ligatures,
+            #   such as lam-alef (issue #1655).
             #
-            # Compute Tz using unshaped widths to match encode_text().
+            # Since the text is invisible, the missing ligatures, conjuncts and
+            # joining forms are harmless. RTL words are put in visual order.
             word_is_rtl = self.invisible_text and _is_rtl_text(word.text)
-            word_shaped = not self.invisible_text or (
-                not word_is_rtl and _needs_complex_shaping(word.text)
-            )
             draw_text = _visual_order(word.text) if word_is_rtl else word.text
 
             # A word no single font covers is split into runs, one per font,
@@ -727,16 +683,12 @@ class Fpdf2PdfRenderer:
                     )
                 )
             )
-            saved_shaping = pdf.text_shaping
-            if not word_shaped:
-                pdf.text_shaping = None
             natural_width = 0.0
             for run in runs:
                 pdf.set_font(run.font_family, size=font_size)
                 natural_width += pdf.get_string_width(run.text)
             pdf.set_font(runs[0].font_family, size=font_size)
             space_width = pdf.get_string_width(' ')
-            pdf.text_shaping = saved_shaping
             if natural_width > 0 and word_width_pt > 0:
                 word_tz = (word_width_pt / natural_width) * 100
             else:
@@ -749,7 +701,6 @@ class Fpdf2PdfRenderer:
                     runs=runs,
                     word_tz=word_tz,
                     is_rtl=word_is_rtl,
-                    shaped=word_shaped,
                     width=word_width_pt,
                     space_width=space_width,
                 )
@@ -1053,7 +1004,7 @@ class Fpdf2PdfRenderer:
                     )
                     ops.append(f'/F{pdf.current_font.i} {pdf.font_size_pt:.2f} Tf')
                     prev_font_family = run.font_family
-                ops.append(self._encode_shaped_text(pdf, run.text, shaped=word.shaped))
+                ops.append(self._encode_shaped_text(pdf, run.text))
 
         # End text object
         ops.append('ET')
@@ -1067,30 +1018,21 @@ class Fpdf2PdfRenderer:
         # don't think Tz is still set from our raw operators
         pdf.font_stretching = 100
 
-    def _encode_shaped_text(self, pdf: FPDF, text: str, shaped: bool = True) -> str:
+    def _encode_shaped_text(self, pdf: FPDF, text: str) -> str:
         """Encode text using HarfBuzz text shaping for complex script support.
 
         Unlike font.encode_text() which maps unicode characters one-by-one to
         glyph IDs, this uses HarfBuzz to handle BiDi reordering, Arabic joining
         forms, Devanagari conjuncts, and other complex script shaping. Falls
-        back to encode_text() when text shaping is not enabled, or when
-        ``shaped`` is False because the word gains nothing from shaping.
-
-        RTL words with invisible text are not shaped, and arrive here in
-        visual order. fpdf2's shape_text() produces RTL ligature glyphs
-        (e.g. lam-alef) with multi-character CMap entries whose character
-        order gets reversed by the bidi algorithm during text extraction,
-        producing garbled output (e.g. "سالح" instead of "سلاح").
-        encode_text() maps characters 1:1, giving correct extraction. Since
-        the text is invisible (Tr=3), the lack of proper joining forms and
-        ligature shaping is harmless.
+        back to encode_text() when text shaping is not enabled, as for
+        invisible text.
         """
         font = pdf.current_font
         # We only ever register fonts via add_font() with a TTF file (see
         # _register_font), so current_font is always a TTFFont - never the
         # built-in CoreFont (which lacks shape_text()/escape_text()) or None.
         assert isinstance(font, TTFFont)
-        if shaped and pdf.text_shaping and pdf.text_shaping.get("use_shaping_engine"):
+        if pdf.text_shaping and pdf.text_shaping.get("use_shaping_engine"):
             # fpdf2 leaves the direction of whatever text it last measured in
             # text_shaping, so clear it and let HarfBuzz judge this text.
             params = {**pdf.text_shaping, 'fragment_direction': None}
@@ -1227,7 +1169,7 @@ class Fpdf2MultiPageRenderer:
         # Create PDF (page size will be set per-page)
         pdf = FPDF(unit="pt")
         pdf.set_auto_page_break(auto=False)
-        pdf.set_text_shaping(True)
+        pdf.set_text_shaping(not self.invisible_text)
 
         # Disable cell margin to ensure precise text positioning
         # fpdf2's cell() adds c_margin padding by default, which shifts text
