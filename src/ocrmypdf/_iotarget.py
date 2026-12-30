@@ -104,6 +104,11 @@ class IOTarget:
         symlinks while tolerating a path that does not exist yet, and
         ``os.path.normcase`` folds case where the filesystem does. Streams are
         compared by identity.
+
+        This is a guard against accidental misuse, such as naming the input file
+        as the sidecar. It does not try to detect every way that two different
+        names can be made to reach the same file. Hard links, bind mounts and
+        special devices are deliberately not checked.
         """
         if self.kind is not other.kind:
             return False
