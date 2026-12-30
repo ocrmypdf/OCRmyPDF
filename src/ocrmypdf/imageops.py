@@ -81,6 +81,11 @@ def _calculate_downsample(
         log.debug("Resizing image to fit image pixel limit")
         pixels_factor = sqrt(max_pixels / (size[0] * size[1]))
         size = floor(size[0] * pixels_factor), floor(size[1] * pixels_factor)
+        if max_pixels >= 1:
+            if size[0] == 0:
+                size = 1, min(max(size[1], 1), max_pixels)
+            elif size[1] == 0:
+                size = min(max(size[0], 1), max_pixels), 1
 
     if max_bytes is not None:
         bpp = bytes_per_pixel

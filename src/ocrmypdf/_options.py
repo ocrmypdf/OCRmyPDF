@@ -297,6 +297,8 @@ class OcrOptions(BaseModel):
     # Ghostscript options - also accessible via options.ghostscript.<field>
     pdfa_image_compression: str | None = None
     color_conversion_strategy: str = "LeaveColorUnchanged"
+    # Declared so that jpeg_quality, the optimizer's, is not used in its place
+    ghostscript_jpeg_quality: int | None = None
 
     # Optimize/JBIG2 options - also accessible via options.optimize.<field>
     jbig2_threshold: float = 0.85
