@@ -173,6 +173,14 @@ def test_image_too_large_pdf(monkeypatch, resources, outdir):
         assert Path(outdir / 'pdf.pdf').stat().st_size == 0
 
 
+def test_image_too_large_deskew(monkeypatch, resources):
+    def dummy_run(args, *, env=None, **kwargs):
+        raise subprocess.CalledProcessError(1, 'tesseract', output=b'Image too large')
+
+    monkeypatch.setattr(tesseract, 'run', dummy_run)
+    assert tesseract.get_deskew(resources / 'crom.png', ['eng'], None, 180.0) == 0.0
+
+
 def test_timeout(caplog):
     tesseract.page_timedout(5)
     assert "took too long" in caplog.text
