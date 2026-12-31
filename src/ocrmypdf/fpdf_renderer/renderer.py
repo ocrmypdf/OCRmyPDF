@@ -190,6 +190,17 @@ class WordRenderData:
     space_width: float = 0.0  # natural width of a space in the first run's font
 
 
+@dataclass(slots=True)
+class _PlacedWord:
+    """Where and how a word of a line is written."""
+
+    start: float  # on the baseline, including a space drawn on the left
+    word_tz: float
+    runs: list[TextRun]
+    word: WordRenderData
+    space_on_left: bool
+
+
 @dataclass
 class DebugRenderOptions:
     """Options for debug visualization during rendering.
@@ -940,6 +951,9 @@ class Fpdf2PdfRenderer:
         prev_font_family: str | None = None
         prev_start = 0.0
 
+        # Where each word starts on the baseline, its stretch and its text,
+        # decided in reading order.
+        placed: list[_PlacedWord] = []
         for i, word in enumerate(word_render_data):
             is_last = i == len(word_render_data) - 1
 
@@ -993,6 +1007,24 @@ class Fpdf2PdfRenderer:
             if space_on_left:
                 start -= word.space_width * word_tz / 100
 
+            runs = list(word.runs)
+            if space_on_left:
+                runs[0] = TextRun(runs[0].font_family, ' ' + runs[0].text)
+            elif separated:
+                runs[-1] = TextRun(runs[-1].font_family, runs[-1].text + ' ')
+            placed.append(_PlacedWord(start, word_tz, runs, word, space_on_left))
+
+        # Write the words from left to right along the baseline, even in a
+        # right-to-left line. Text extractors (pdf.js, MuPDF, pypdf) join
+        # glyphs into a line only while they move to the right, then apply
+        # the bidi algorithm to the line. A step back to the left makes them
+        # break the line there, drop the space and join the pieces in visual
+        # order. The glyphs of each word are already in visual order.
+        if any(word.is_rtl for word in word_render_data):
+            placed.sort(key=lambda p: p.start)
+            self._end_words_before_next(placed, font_size)
+        for i, p in enumerate(placed):
+            start, word_tz, runs = p.start, p.word_tz, p.runs
             if i == 0:
                 if has_rotation:
                     # In the cm-transformed space, origin is at the baseline start
@@ -1014,12 +1046,6 @@ class Fpdf2PdfRenderer:
                 dy_pdf = -(py_curr_f - py_prev_f)
                 ops.append(f'{dx_pdf:.2f} {dy_pdf:.2f} Td')
             prev_start = start
-
-            runs = list(word.runs)
-            if space_on_left:
-                runs[0] = TextRun(runs[0].font_family, ' ' + runs[0].text)
-            elif separated:
-                runs[-1] = TextRun(runs[-1].font_family, runs[-1].text + ' ')
 
             ops.append(f'{word_tz:.2f} Tz')
             for run in runs:
@@ -1049,6 +1075,25 @@ class Fpdf2PdfRenderer:
         # Reset fpdf2's internal stretching tracking so subsequent API calls
         # don't think Tz is still set from our raw operators
         pdf.font_stretching = 100
+
+    @staticmethod
+    def _end_words_before_next(placed: list[_PlacedWord], font_size: float) -> None:
+        """Shrink words that run into the next word of a line written left to right.
+
+        Word boxes of connected scripts can overlap, or one can be far too
+        wide. Text extractors take the step back to the next word as a break
+        in the line, so end each word a little before the next one starts,
+        but shrink it to no less than half its width.
+        """
+        min_gap = 0.15 * font_size
+        for p, q in zip(placed, placed[1:], strict=False):
+            width = p.word.width
+            limit = q.start - min_gap - p.word.x_baseline
+            if width <= 0 or width <= limit:
+                continue
+            p.word_tz *= max(limit, 0.5 * width) / width
+            if p.space_on_left:
+                p.start = p.word.x_baseline - p.word.space_width * p.word_tz / 100
 
     def _encode_shaped_text(self, pdf: FPDF, text: str) -> str:
         """Encode text using HarfBuzz text shaping for complex script support.

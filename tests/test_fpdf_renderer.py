@@ -726,6 +726,67 @@ class TestWordSegmentation:
         assert "Bijdrage" in words_found
         assert "4835" in words_found
 
+    @pytest.mark.parametrize('slope', [0.0, 0.05])
+    def test_rtl_line_words_written_left_to_right(
+        self, any_font_manager, tmp_path, slope
+    ):
+        """Words of a right-to-left line are written from left to right.
+
+        pdf.js (Firefox) and MuPDF join glyphs into one line only while they
+        move to the right, and apply the bidi algorithm to that line. Where the
+        text steps back to the left they break the line, drop the space and
+        put the pieces together in visual order, so a Hebrew line came out as
+        one glued word (pdf.js) or one word per line (MuPDF).
+        """
+        import pikepdf
+
+        from ocrmypdf.models.ocr_element import BoundingBox, OcrElement
+
+        # Reading order: right to left on the page
+        texts = ['שלום', 'עולם', 'זו', 'שורה', 'בעברית']
+        words = []
+        right = 500
+        for text in texts:
+            width = 14 * len(text)
+            words.append(
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    text=text,
+                    bbox=BoundingBox(
+                        left=right - width, top=100, right=right, bottom=116
+                    ),
+                )
+            )
+            right -= width + 10
+        line = OcrElement(
+            ocr_class=OcrClass.LINE,
+            bbox=BoundingBox(left=right + 10, top=100, right=500, bottom=116),
+            baseline=Baseline(slope=slope, intercept=0),
+            direction='rtl',
+            children=words,
+        )
+        page = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=612, bottom=792),
+            children=[line],
+        )
+        output_path = tmp_path / 'rtl_line.pdf'
+        Fpdf2PdfRenderer(page=page, dpi=72, multi_font_manager=any_font_manager).render(
+            output_path
+        )
+
+        with pikepdf.open(output_path) as pdf:
+            starts = []
+            x = 0.0
+            for operands, operator in pikepdf.parse_content_stream(pdf.pages[0]):
+                if str(operator) == 'BT':
+                    x = 0.0
+                elif str(operator) == 'Td':
+                    x += float(operands[0])
+                    starts.append(x)
+        assert len(starts) == len(texts)
+        assert starts == sorted(starts)
+
     def test_latin_hocr_word_segmentation(
         self, resources, multi_font_manager, tmp_path
     ):
