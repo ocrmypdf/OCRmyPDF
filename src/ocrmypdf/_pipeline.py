@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 import img2pdf
 import pikepdf
-from PIL import Image, ImageCms, ImageColor, ImageDraw, ImageSequence
+from PIL import ExifTags, Image, ImageCms, ImageColor, ImageDraw, ImageSequence
 
 from ocrmypdf._annots import page_point_mapper
 from ocrmypdf._concurrent import Executor
@@ -196,6 +196,35 @@ def _fix_palette_soft_masks(pdf_file: Path) -> None:
         pdf.save(pdf_file)
 
 
+def _is_turned_tiff(im: Image.Image) -> bool:
+    """Check if any page of a TIFF has a tag that turns or mirrors it."""
+    return im.format == 'TIFF' and any(
+        page.getexif().get(ExifTags.Base.Orientation, 1) != 1
+        for page in ImageSequence.Iterator(im)
+    )
+
+
+def _turn_tiff_upright(input_file: Path, output_folder: Path) -> list[Path]:
+    """Save each page of a TIFF as its own file, with the page turned upright.
+
+    Pillow applies the orientation of a TIFF page when it reads the pixels, and
+    img2pdf (as of 0.6.3) then rotates the PDF page by the same tag once more.
+    """
+    page_files = []
+    # Given a path, Pillow (as of 13.0) maps the pixels of some uncompressed
+    # images into memory with width and height interchanged
+    with input_file.open('rb') as stream, Image.open(stream) as im:
+        for n, page in enumerate(ImageSequence.Iterator(im), start=1):
+            page_file = output_folder / f'upright_{n:06d}.tif'
+            dpi = page.info.get('dpi')
+            if dpi and page.getexif().get(ExifTags.Base.Orientation, 1) >= 5:
+                dpi = dpi[1], dpi[0]  # these orientations interchange rows and columns
+            compression = 'group4' if page.mode == '1' else 'tiff_lzw'
+            page.copy().save(page_file, compression=compression, dpi=dpi)
+            page_files.append(page_file)
+    return page_files
+
+
 def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) -> None:
     """Triage the input image file.
 
@@ -257,6 +286,7 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
             if page.mode == 'CMYK':
                 _check_cmyk_icc_profile(page)
         transparent_palette = im.mode == 'P' and 'transparency' in im.info
+        turned_tiff = _is_turned_tiff(im)
 
     try:
         log.info("Image seems valid. Try converting to PDF...")
@@ -265,9 +295,12 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
             layout_fun = img2pdf.get_fixed_dpi_layout_fun(
                 Resolution(options.image_dpi, options.image_dpi)
             )
+        image_files = [input_file]
+        if turned_tiff:
+            image_files = _turn_tiff_upright(input_file, output_file.parent)
         with output_file.open('wb') as outf:
             img2pdf.convert(
-                os.fspath(input_file),
+                *(os.fspath(image_file) for image_file in image_files),
                 layout_fun=layout_fun,
                 outputstream=outf,
                 **IMG2PDF_KWARGS,
