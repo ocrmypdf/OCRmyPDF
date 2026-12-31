@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ocrmypdf._scripts import is_hangul
 from ocrmypdf.rapidocr.geometry import Point, _lerp
 
 
@@ -74,7 +75,7 @@ def _words_from_text(
 
 def _is_cjk_char(char: str) -> bool:
     """Roughly: is this a character of a script written without spaces?"""
-    return ord(char) >= 0x2E80
+    return ord(char) >= 0x2E80 and not is_hangul(char)
 
 
 def _page_order(text: str) -> list[int]:
@@ -129,8 +130,11 @@ def _words_of_line(
         if (
             words
             and start == previous_end
-            and not _is_cjk_char(text[start - 1])
-            and not _is_cjk_char(text[start])
+            and (
+                is_hangul(text[start - 1])
+                or is_hangul(text[start])
+                or not (_is_cjk_char(text[start - 1]) or _is_cjk_char(text[start]))
+            )
         ):
             words[-1] = _join(words[-1], word, textangle)
         else:

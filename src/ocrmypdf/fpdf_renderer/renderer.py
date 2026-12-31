@@ -23,6 +23,7 @@ from fpdf.enums import PDFResourceType, TextMode
 from fpdf.fonts import TTFFont
 from pikepdf import Matrix, Rectangle
 
+from ocrmypdf._scripts import is_hangul
 from ocrmypdf.font import FontManager, MultiFontManager
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
@@ -945,7 +946,7 @@ class Fpdf2PdfRenderer:
 
             # Use word_tz (fits word into its hOCR bbox) — Td handles
             # inter-word gaps, so Tz should not stretch to fill them,
-            # except between CJK words as described below.
+            # except between unspaced words as described below.
             word_tz = word.word_tz
 
             # Decide whether the word gets a separating space
@@ -953,30 +954,36 @@ class Fpdf2PdfRenderer:
                 next_word = word_render_data[i + 1]
                 advance = next_word.x_baseline - word.x_baseline
 
-                both_cjk = self._is_cjk_only(word.text) and self._is_cjk_only(
+                both_unspaced = self._is_unspaced(word.text) and self._is_unspaced(
                     next_word.text
                 )
-                # Add a space for text extraction unless both are CJK. Words
+                # Add a space for text extraction unless both are in scripts
+                # written without spaces, such as Chinese and Japanese. Words
                 # of a right-to-left line advance leftwards, so any change of
                 # position marks a word break (issue #1782).
-                separated = advance != 0 and not both_cjk
+                separated = advance != 0 and not both_unspaced
                 space_on_left = advance < 0
-                # CJK words carry no separator, so stretch the word to
+                # Such words carry no separator, so stretch the word to
                 # meet the next one; otherwise extractors infer a space
                 # from the gap. Word boxes hug the ink, so punctuation
                 # leaves up to about an em of gap. Wider gaps are left
                 # alone, since they probably separate unrelated text.
                 gap = advance - word.width
-                if both_cjk and word.width > 0 and advance > 0 and gap <= 2 * font_size:
+                if (
+                    both_unspaced
+                    and word.width > 0
+                    and advance > 0
+                    and gap <= 2 * font_size
+                ):
                     word_tz = word.word_tz * advance / word.width
             else:
                 # Line-final words also need a trailing space, or extractors
                 # that skip positional analysis (pdfminer defaults, pypdf)
                 # join them to the next line's first word. Tesseract's own
-                # PDF renderer does the same. Skip for CJK, which must
-                # concatenate across lines without separators, and for
-                # whitespace-only words, which need no further separation.
-                separated = bool(word.text.strip()) and not self._is_cjk_only(word.text)
+                # PDF renderer does the same. Skip for Chinese and Japanese,
+                # which must concatenate across lines without separators, and
+                # for whitespace-only words, which need no further separation.
+                separated = bool(word.text.strip()) and not self._is_unspaced(word.text)
                 # Continue in the direction the line advances
                 if i > 0 and word.x_baseline != word_render_data[i - 1].x_baseline:
                     space_on_left = word.x_baseline < word_render_data[i - 1].x_baseline
@@ -1079,11 +1086,18 @@ class Fpdf2PdfRenderer:
                     return f"({font.escape_text(mapped)}) Tj"
         return font.encode_text(text)
 
+    def _is_unspaced(self, text: str) -> bool:
+        """Check if text is only in scripts that have no spaces between words.
+
+        We should not insert spaces between adjacent words of such text.
+        """
+        return self._is_cjk_only(text) and not any(is_hangul(c) for c in text)
+
     def _is_cjk_only(self, text: str) -> bool:
         """Check if text contains only CJK characters.
 
-        CJK scripts don't use spaces between words, so we should not insert
-        spaces between adjacent CJK words.
+        This includes Korean, which can be set vertically, but is written with
+        spaces: see _is_unspaced().
 
         Args:
             text: Text to check

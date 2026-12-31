@@ -1089,6 +1089,29 @@ class TestRotatedLines:
         text = pdfium.PdfDocument(output_path)[0].get_textpage().get_text_range()
         assert text.strip() == "你好世界"
 
+    @pytest.mark.parametrize('gap', [0, 10])
+    def test_korean_words_are_separated(self, gap, any_font_manager, tmp_path):
+        """Korean is written with spaces, unlike Chinese and Japanese (#1798)."""
+        pdfium = pytest.importorskip('pypdfium2')
+        words = [
+            ("한국어", (100, 100, 190, 130)),
+            ("지도", (190 + gap, 100, 250 + gap, 130)),
+            ("지도", (250 + 2 * gap, 100, 310 + 2 * gap, 130)),
+        ]
+        page = _rotated_line_page(words, 0.0)
+        output_path = self._render(page, any_font_manager, tmp_path)
+        text = pdfium.PdfDocument(output_path)[0].get_textpage().get_text_range()
+        assert text.strip() == "한국어 지도 지도"
+
+    def test_vertical_korean_word_reads_downward(self, any_font_manager, tmp_path):
+        pdfium = pytest.importorskip('pypdfium2')
+        page = _rotated_line_page([("한국어", (300, 100, 330, 190))], 912.0)
+        output_path = self._render(page, any_font_manager, tmp_path)
+        textpage = pdfium.PdfDocument(output_path)[0].get_textpage()
+        assert textpage.get_text_range().strip() == "한국어"
+        # PDF y increases upward
+        assert textpage.get_charbox(0)[3] > textpage.get_charbox(2)[3]
+
     def test_horizontal_cjk_wide_gap_keeps_separation(self, any_font_manager, tmp_path):
         """CJK words far apart are not stretched to meet each other."""
         pdfium = pytest.importorskip('pypdfium2')
