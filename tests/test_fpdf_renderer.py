@@ -787,6 +787,62 @@ class TestWordSegmentation:
         assert len(starts) == len(texts)
         assert starts == sorted(starts)
 
+    def test_rtl_line_gaps_fitted(self):
+        """The gaps between the words of a right-to-left line are fitted.
+
+        pdf.js keeps a line in one text item only while each gap is between
+        0.102 and 0.6 times the font size. At a wider or narrower gap it starts
+        a new item, and it joins the items in the order they are written, which
+        reverses the words of a right-to-left line.
+        """
+        from ocrmypdf.fpdf_renderer.renderer import (
+            TextRun,
+            WordRenderData,
+            _PlacedWord,
+        )
+
+        font_size = 10.0
+        space_width = 2.5
+        # Word boxes from left to right; the gaps between them are -2 (the
+        # boxes overlap), 3, 8 and 30
+        boxes = [(0, 40), (38, 70), (73, 100), (108, 140), (170, 200)]
+        placed = []
+        for left, right in boxes:
+            word = WordRenderData(
+                text='שלום',
+                x_baseline=left,
+                runs=(TextRun('f', 'םולש'),),
+                word_tz=100.0,
+                is_rtl=True,
+                width=right - left,
+                space_width=space_width,
+            )
+            placed.append(
+                _PlacedWord(
+                    start=left - space_width,
+                    word_tz=100.0,
+                    runs=list(word.runs),
+                    word=word,
+                    space_on_left=True,
+                )
+            )
+        Fpdf2PdfRenderer._fit_gaps_between_words(placed, font_size)
+
+        ends = [p.word.x_baseline + p.word.width * p.word_tz / 100 for p in placed]
+        gaps = [
+            q.word.x_baseline - end
+            for end, q in zip(ends[:-1], placed[1:], strict=True)
+        ]
+        # Overlapping words end 0.15 times the font size before the next one
+        assert gaps[0] == pytest.approx(1.5)
+        assert gaps[1] == pytest.approx(3)
+        # A wide gap is narrowed to 0.5 times the font size
+        assert gaps[2] == pytest.approx(5)
+        # A gap of more than 1.5 times the font size separates columns
+        assert gaps[3] == pytest.approx(30)
+        # The space drawn on the left of a word is scaled with the word
+        assert placed[0].start == pytest.approx(-space_width * placed[0].word_tz / 100)
+
     def test_latin_hocr_word_segmentation(
         self, resources, multi_font_manager, tmp_path
     ):

@@ -1022,7 +1022,7 @@ class Fpdf2PdfRenderer:
         # order. The glyphs of each word are already in visual order.
         if any(word.is_rtl for word in word_render_data):
             placed.sort(key=lambda p: p.start)
-            self._end_words_before_next(placed, font_size)
+            self._fit_gaps_between_words(placed, font_size)
         for i, p in enumerate(placed):
             start, word_tz, runs = p.start, p.word_tz, p.runs
             if i == 0:
@@ -1077,21 +1077,38 @@ class Fpdf2PdfRenderer:
         pdf.font_stretching = 100
 
     @staticmethod
-    def _end_words_before_next(placed: list[_PlacedWord], font_size: float) -> None:
-        """Shrink words that run into the next word of a line written left to right.
+    def _fit_gaps_between_words(placed: list[_PlacedWord], font_size: float) -> None:
+        """Make each gap of a line written left to right one that reads as a space.
 
-        Word boxes of connected scripts can overlap, or one can be far too
-        wide. Text extractors take the step back to the next word as a break
-        in the line, so end each word a little before the next one starts,
-        but shrink it to no less than half its width.
+        pdf.js (Firefox) keeps glyphs in one text item, adding a space where
+        there is a gap, only while the gap before each glyph is between 0.102
+        and 0.6 times the font size; the space glyphs themselves do not count.
+        Otherwise it starts a new item and joins the items in the order they
+        are written, which in a right-to-left line reverses the words. Word
+        boxes of connected scripts can overlap, and since the font size is
+        measured from the baseline to the top of the line, ordinary word gaps
+        of scripts with few ascenders, like Hebrew, are often wider than 0.6
+        times it. So each word is stretched or shrunk to end 0.15 to 0.5 times
+        the font size before the next word, but to no less than half its
+        width. Gaps over 1.5 times the font size are left alone: they rather
+        separate columns than words.
         """
         min_gap = 0.15 * font_size
+        max_gap = 0.5 * font_size
+        column_gap = 1.5 * font_size
         for p, q in zip(placed, placed[1:], strict=False):
             width = p.word.width
-            limit = q.start - min_gap - p.word.x_baseline
-            if width <= 0 or width <= limit:
+            if width <= 0:
                 continue
-            p.word_tz *= max(limit, 0.5 * width) / width
+            gap = q.word.x_baseline - (p.word.x_baseline + width)
+            if gap < min_gap:
+                target = q.word.x_baseline - min_gap - p.word.x_baseline
+                target = max(target, 0.5 * width)
+            elif max_gap < gap <= column_gap:
+                target = q.word.x_baseline - max_gap - p.word.x_baseline
+            else:
+                continue
+            p.word_tz *= target / width
             if p.space_on_left:
                 p.start = p.word.x_baseline - p.word.space_width * p.word_tz / 100
 
