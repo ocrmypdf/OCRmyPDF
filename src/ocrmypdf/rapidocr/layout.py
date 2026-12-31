@@ -35,6 +35,7 @@ from ocrmypdf.rapidocr.words import (
     _separate_words,
     _WordQuad,
     _words_from_text,
+    _words_of_line,
 )
 
 #: Where the baseline sits in a detection box, as a fraction of the box height
@@ -232,10 +233,11 @@ def _make_line(
         x_descenders = DESCENDER_FRACTION * thickness
 
     if words:
-        word_quads = [
+        pieces = [
             _WordQuad(str(word_text), float(word_score), _as_quad(word_quad))
             for word_text, word_score, word_quad in words
         ]
+        word_quads = _words_of_line(text, pieces, textangle)
     else:
         word_quads = _words_from_text(text, score, quad, textangle)
 

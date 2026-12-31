@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -74,6 +75,68 @@ def _words_from_text(
 def _is_cjk_char(char: str) -> bool:
     """Roughly: is this a character of a script written without spaces?"""
     return ord(char) >= 0x2E80
+
+
+def _page_order(text: str) -> list[int]:
+    """The index of each character of a line, from left to right on the page."""
+    if not any(unicodedata.bidirectional(char) in ('R', 'AL') for char in text):
+        return list(range(len(text)))
+    from fpdf.bidi import BidiParagraph
+
+    characters = BidiParagraph(text=text).get_reordered_characters()
+    return [char.character_index for char in characters]
+
+
+def _join(a: _WordQuad, b: _WordQuad, textangle: float | None) -> _WordQuad:
+    """Join two pieces of a word that are side by side on their line."""
+    text = a.text + b.text
+    score = (a.score * len(a.text) + b.score * len(b.text)) / len(text)
+    if textangle == 270:  # reads downward
+        upper, lower = sorted((a.quad, b.quad), key=lambda quad: quad[0][1])
+        return _WordQuad(text, score, [*upper[:2], *lower[2:]])
+    left, right = sorted((a.quad, b.quad), key=lambda quad: quad[0][0])
+    return _WordQuad(text, score, [left[0], *right[1:3], left[3]])
+
+
+def _words_of_line(
+    text: str, pieces: list[_WordQuad], textangle: float | None
+) -> list[_WordQuad]:
+    """The words of a line, made from RapidOCR's word results for it.
+
+    RapidOCR's words can be pieces of words: it divides a word after a wide
+    letter, such as a bold 'm', and a line with CJK into its characters. The
+    renderer follows each piece with a space, and the word cannot be found.
+    They are also as they appear on the page, from left to right, so that
+    words of right-to-left scripts are spelled backwards.
+
+    The line's text has neither problem, so the words are taken from it, and
+    their places from the pieces. Characters of scripts written without
+    spaces stay divided.
+    """
+    order = [i for i in _page_order(text) if not text[i].isspace()]
+    spans = []
+    for piece in pieces:
+        at, order = order[: len(piece.text)], order[len(piece.text) :]
+        if not at or max(at) - min(at) + 1 != len(piece.text):
+            return pieces  # not the characters of this text
+        spans.append((min(at), max(at) + 1, piece))
+    if order:
+        return pieces
+    words: list[_WordQuad] = []
+    previous_end = 0
+    for start, end, piece in sorted(spans, key=lambda span: span[0]):
+        word = _WordQuad(text[start:end], piece.score, piece.quad)
+        if (
+            words
+            and start == previous_end
+            and not _is_cjk_char(text[start - 1])
+            and not _is_cjk_char(text[start])
+        ):
+            words[-1] = _join(words[-1], word, textangle)
+        else:
+            words.append(word)
+        previous_end = end
+    return words
 
 
 def _separate_words(word_quads: list[_WordQuad], min_gap: float) -> list[_WordQuad]:
