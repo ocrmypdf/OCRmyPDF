@@ -284,6 +284,31 @@ class TestHocrParserBasic:
         assert len(page.lines) == 2
         assert [word.text for word in page.words] == ['Once', 'Next']
 
+    def test_paragraph_lines_in_wrapper_and_without_box(self, tmp_path):
+        """Find lines inside other markup, and skip a line that has no box."""
+        hocr_file = tmp_path / "wrapped_lines.hocr"
+        hocr_file.write_text(
+            """<html><body><div class="ocr_page" title="bbox 0 0 500 500">
+            <p class="ocr_par" title="bbox 0 0 500 500">
+              <span class="ocr_line">
+                <span class="ocrx_word" title="bbox 10 10 110 40">NoBox</span>
+              </span>
+              <span class="wrapper">
+                <span class="ocr_line" title="bbox 10 50 110 80">
+                  <span class="ocrx_word" title="bbox 10 50 110 80">Wrapped</span>
+                </span>
+              </span>
+              <span class="ocr_line" title="bbox 10 90 110 120">
+                <span class="ocrx_word" title="bbox 10 90 110 120">Last</span>
+              </span>
+            </p></div></body></html>""",
+            encoding='utf-8',
+        )
+
+        page = HocrParser(hocr_file).parse()
+
+        assert [word.text for word in page.words] == ['Wrapped', 'Last']
+
     def test_parse_word_confidence(self, simple_hocr):
         parser = HocrParser(simple_hocr)
         page = parser.parse()
