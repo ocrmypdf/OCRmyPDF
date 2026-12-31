@@ -7,9 +7,20 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from itertools import chain
 
-from pikepdf import Array, Dictionary, Name, NamePath, NameTree, ObjectSet, Page, Pdf
+from pikepdf import (
+    Array,
+    Dictionary,
+    Name,
+    NamePath,
+    NameTree,
+    Object,
+    ObjectSet,
+    Page,
+    Pdf,
+)
 
 log = logging.getLogger(__name__)
 
@@ -100,30 +111,63 @@ def link_annotations(page: Page) -> list[Dictionary]:
     ]
 
 
-def link_destinations(pdf: Pdf) -> dict[tuple[int, int], list[Array]]:
-    """Index explicit local link destinations by their target page, once per PDF."""
+def _outline_items(pdf: Pdf) -> Iterator[Dictionary]:
+    """Yield the bookmarks of a PDF, in no particular order."""
+    seen = ObjectSet()
+    pending = [pdf.Root.get(NamePath.Outlines.First)]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, Dictionary) and seen.add(item):
+            yield item
+            pending += [item.get(Name.Next), item.get(Name.First)]
+
+
+def _local_destinations(pdf: Pdf) -> Iterator[Object | None]:
+    """Yield everything in a PDF that may be a destination in the same PDF."""
+    links = (link for page in pdf.pages for link in link_annotations(page))
+    for item in chain(links, _outline_items(pdf)):
+        yield item.get(Name.Dest)
+        if item.get(ACTION_TYPE) == Name.GoTo:
+            yield item.get(ACTION_DESTINATION)
+    open_action = pdf.Root.get(Name.OpenAction)
+    if isinstance(open_action, Dictionary):
+        if open_action.get(Name.S) == Name.GoTo:
+            yield open_action.get(Name.D)
+    else:
+        yield open_action
+    # Named destinations are arrays or dictionaries with the array in /D
+    named: list[Object | None] = []
+    if isinstance(tree := pdf.Root.get(NAMES_DESTS), Dictionary):
+        named += NameTree(tree).values()
+    if isinstance(catalog_dests := pdf.Root.get(Name.Dests), Dictionary):
+        named += catalog_dests.values()
+    for dest in named:
+        yield dest.get(Name.D) if isinstance(dest, Dictionary) else dest
+
+
+def destinations_by_page(pdf: Pdf) -> dict[tuple[int, int], list[Array]]:
+    """Index explicit local destinations by their target page, once per PDF.
+
+    They are used by links, bookmarks, named destinations and /OpenAction.
+    """
     targets: dict[tuple[int, int], list[Array]] = {}
     seen = ObjectSet()
-    for page in pdf.pages:
-        for link in link_annotations(page):
-            dest = link.get(Name.Dest)
-            if dest is None and link.get(NamePath.A.S) == Name.GoTo:
-                dest = link.get(ACTION_DESTINATION)
-            # A shared destination array must be transformed only once.
-            if (
-                isinstance(dest, Array)
-                and len(dest) >= 2
-                and isinstance(dest[0], Dictionary)
-                and seen.add(dest)
-            ):
-                targets.setdefault(dest[0].objgen, []).append(dest)
+    for dest in _local_destinations(pdf):
+        # A shared destination array must be transformed only once.
+        if (
+            isinstance(dest, Array)
+            and len(dest) >= 2
+            and isinstance(dest[0], Dictionary)
+            and seen.add(dest)
+        ):
+            targets.setdefault(dest[0].objgen, []).append(dest)
     return targets
 
 
 def _map_destination(
     dest: Array, map_point: Callable[[float, float], tuple[float, float]], rotation: int
 ) -> None:
-    """Move a link's destination with the content on the page it points to."""
+    """Move a destination with the content on the page it points to."""
     if dest[1] == Name.XYZ and len(dest) == 5:
         # Null means keep the viewer's current position on that axis.
         # A quarter turn exchanges which axis is unspecified. Leave zoom alone.
@@ -138,6 +182,13 @@ def _map_destination(
         xa, ya = map_point(float(dest[2]), float(dest[3]))
         xb, yb = map_point(float(dest[4]), float(dest[5]))
         dest[2:6] = [min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)]
+    elif len(dest) == 3 and dest[2] is not None:
+        # Viewers use 0 for the axis that these don't have, also after a turn.
+        # 0 can be outside the old page, but PDF.js ignores a negative /FitH.
+        if dest[1] in (Name.FitH, Name.FitBH):
+            dest[2] = max(0, map_point(0, float(dest[2]))[1])
+        elif dest[1] in (Name.FitV, Name.FitBV):
+            dest[2] = max(0, map_point(float(dest[2]), 0)[0])
 
 
 def page_point_mapper(
@@ -188,11 +239,12 @@ def transfer_link_annotations(
     misaligned; what remains is a clickable area. The annotations keep their
     object numbers. Incoming links can be on any page, including one skipped
     by --pages. Their targets move with this page, not the page with the link.
+    The targets of bookmarks and named destinations move in the same way.
 
     Args:
         links: Link annotations of the old page.
         page: The page that replaced it, whose MediaBox is at the origin.
-        destinations: Explicit link targets on this page.
+        destinations: Explicit destinations on this page.
         old_mediabox: MediaBox of the old page.
         rotation: Clockwise rotation in degrees from the old page's default
             user space to the new page.

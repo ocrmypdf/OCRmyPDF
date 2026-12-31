@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 from pikepdf import Array, Dictionary, Name, NameTree, Pdf, String
 
-from ocrmypdf._annots import remove_broken_goto_annotations
+from ocrmypdf._annots import destinations_by_page, remove_broken_goto_annotations
 
 
 def test_remove_broken_goto_annotations(resources):
@@ -206,3 +206,16 @@ def test_explicit_destination_file_is_kept(resources, caplog):
         assert str(named.A.D) == 'PageTwo'
         assert Name.URI in uri.A
         assert 'non-existent named destination' not in caplog.text
+
+
+def test_destinations_by_page_with_malformed_bookmarks(trivial):
+    """Bookmarks may refer to each other in a cycle or have no usable target."""
+    page = trivial.pages[0].obj
+    first = trivial.make_indirect(Dictionary(Dest=Array([page, Name.XYZ, 1, 2, 0])))
+    second = trivial.make_indirect(Dictionary(Dest=String('missing'), Next=first))
+    first.Next = second
+    second.First = Array([])
+    trivial.Root.Outlines = Dictionary(First=first)
+    trivial.Root.OpenAction = Dictionary(S=Name.Named, N=Name.LastPage)
+
+    assert destinations_by_page(trivial) == {page.objgen: [first.Dest]}
