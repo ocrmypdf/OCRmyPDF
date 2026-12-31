@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2013-2014 Julien Pfefferkorn
 # SPDX-FileCopyrightText: 2023-2025 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Belal Embaby
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MIT
 
 """Parser for hOCR format files.

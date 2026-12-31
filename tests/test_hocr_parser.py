@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Belal Embaby
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MPL-2.0
 
 """Unit tests for HocrParser class."""

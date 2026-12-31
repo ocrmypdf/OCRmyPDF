@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
 # SPDX-FileCopyrightText: 2026 ItsLimitlezz
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MPL-2.0
 
 """Tests for fpdf2-based PDF renderer."""
