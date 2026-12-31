@@ -234,6 +234,7 @@ class HocrParser:
         # Walk through layout wrappers in document order. A paragraph consumes
         # its own lines, but siblings such as headers and footers are independent.
         pending = list(reversed(page_elem))
+        skipped_block = False
         while pending:
             elem = pending.pop()
             elem_class = elem.attrib.get('class', '')
@@ -241,16 +242,26 @@ class HocrParser:
                 paragraph = self._parse_paragraph(elem)
                 if paragraph is not None:
                     page.children.append(paragraph)
+                else:
+                    skipped_block = True
             elif elem.tag == f'{self._xmlns}span' and elem_class in OcrClass.LINE_TYPES:
                 line = self._parse_line(elem, elem_class, None, None)
                 if line is not None:
                     page.children.append(line)
+                else:
+                    skipped_block = True
+            elif elem.tag == f'{self._xmlns}span' and elem_class == OcrClass.WORD:
+                # The renderer groups words outside lines into rows, even on
+                # pages that also contain structured text.
+                word = self._parse_word(elem)
+                if word is not None:
+                    page.children.append(word)
             else:
                 pending.extend(reversed(elem))
 
-        # If no lines found either, check for words directly under page
-        # (some Tesseract output structures)
-        if not page.children:
+        # If no block was usable, recover words inside skipped blocks too.
+        if skipped_block and not page.lines:
+            page.children.clear()
             for word_elem in page_elem.iterfind(self._xpath('span', 'ocrx_word')):
                 word = self._parse_word(word_elem)
                 if word is not None:
