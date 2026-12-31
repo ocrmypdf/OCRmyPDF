@@ -20,7 +20,10 @@ from collections.abc import Callable
 
 import pikepdf
 from pikepdf import PdfImage
-from pikepdf.models.image import UnsupportedImageTypeError
+from pikepdf.models.image import (
+    HifiPrintImageNotTranscodableError,
+    UnsupportedImageTypeError,
+)
 from PIL import Image
 from PIL.Jpeg2KImagePlugin import Jpeg2KImageFile
 
@@ -100,7 +103,11 @@ def _check_jpx(data: bytes) -> None:
 def _check_bilevel(stream: pikepdf.Stream) -> None:
     """Decode a CCITT or JBIG2 image with pikepdf's helpers."""
     try:
-        PdfImage(stream).as_pil_image().load()
+        try:
+            PdfImage(stream).as_pil_image().load()
+        except HifiPrintImageNotTranscodableError:
+            # Pillow has no mode for DeviceN or Separation; still decode the data
+            stream.read_bytes(pikepdf.StreamDecodeLevel.specialized)
     except (pikepdf.DependencyError, UnsupportedImageTypeError) as e:
         log.debug("Could not check image %r: %s", stream.objgen, e)
 

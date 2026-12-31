@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Ludovic Berset
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -8,7 +9,7 @@ import zlib
 
 import pikepdf
 import pytest
-from pikepdf import Array, Name
+from pikepdf import Array, Name, jbig2
 from PIL import Image, features
 
 from ocrmypdf._stream_check import check_streams
@@ -63,6 +64,9 @@ def _jpeg() -> bytes:
 
 needs_jpx = pytest.mark.skipif(
     not features.check_codec('jpg_2000'), reason="Pillow lacks JPEG 2000"
+)
+needs_jbig2dec = pytest.mark.skipif(
+    not jbig2.get_decoder().available(), reason="jbig2dec not installed"
 )
 
 
@@ -121,10 +125,30 @@ def test_damaged_streams_are_reported(make_data, filters):
     assert f'{objgen[0]} {objgen[1]} R' in problems[0]
 
 
-@pytest.mark.parametrize('name', ['ccitt.pdf', 'jbig2.pdf'])
+@pytest.mark.parametrize('name', ['ccitt.pdf', 'jbig2.pdf', 'jbig2_baddevicen.pdf'])
 def test_bilevel_resources_pass(resources, name):
     with pikepdf.open(resources / name) as pdf:
         assert check_streams(pdf) == []
+
+
+def test_jbig2_in_separation_passes(resources):
+    with pikepdf.open(resources / 'jbig2.pdf') as pdf:
+        image = next(iter(pdf.pages[0].get_images().values()))
+        tint = pikepdf.Dictionary(FunctionType=2, Domain=[0, 1], N=1)
+        image.ColorSpace = Array([Name.Separation, Name.Black, Name.DeviceGray, tint])
+        assert check_streams(pdf) == []
+
+
+@needs_jbig2dec
+def test_damaged_jbig2_in_devicen_is_reported(resources):
+    # pikepdf cannot turn a DeviceN image into a Pillow image, so the check has
+    # to decode the data another way instead of skipping the image
+    with pikepdf.open(resources / 'jbig2_baddevicen.pdf') as pdf:
+        image = next(iter(pdf.pages[0].get_images().values()))
+        image.write(b'not JBIG2', filter=image.Filter, decode_parms=image.DecodeParms)
+        problems = check_streams(pdf)
+        assert len(problems) == 1
+        assert f'{image.objgen[0]} {image.objgen[1]} R' in problems[0]
 
 
 def test_progress_reaches_100():
