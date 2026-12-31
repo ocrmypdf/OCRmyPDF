@@ -24,6 +24,8 @@ from ocrmypdf.exceptions import (
     SubprocessOutputError,
     TesseractConfigError,
 )
+from ocrmypdf.hocrtransform import HocrParseError, HocrParser
+from ocrmypdf.models.ocr_element import OcrElement
 from ocrmypdf.pluginspec import OrientationConfidence
 from ocrmypdf.subprocess import run
 
@@ -246,6 +248,44 @@ def get_orientation(
         angle=angle, confidence=float(osd.get('Orientation confidence', 0))
     )
     return orient_conf
+
+
+def read_page(
+    input_file: Path,
+    output_hocr: Path,
+    languages: list[str],
+    engine_mode: int | None,
+    timeout: float,
+    omp_thread_limit: int | None = None,
+) -> OcrElement | None:
+    """Recognize a page image that may be the wrong way up.
+
+    That is expected to go badly for some images, so nothing is reported to the
+    user.
+
+    Returns:
+        The recognized page, or None if Tesseract failed or found no page.
+    """
+    args_tesseract = tess_base_args(languages, engine_mode) + [
+        '--psm',
+        '3',
+        fspath(input_file),
+        fspath(output_hocr.with_suffix('')),
+        'hocr',
+    ]
+    try:
+        run(
+            args_tesseract,
+            stdout=PIPE,
+            stderr=STDOUT,
+            timeout=timeout,
+            check=True,
+            env=_tesseract_env(omp_thread_limit),
+        )
+        return HocrParser(output_hocr).parse()
+    except (TimeoutExpired, CalledProcessError, OSError, HocrParseError) as e:
+        log.debug("Could not read %s: %s", input_file.name, e)
+        return None
 
 
 def _is_empty_page_error(exc):

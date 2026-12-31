@@ -60,15 +60,20 @@ portrait pages.
 ocrmypdf --rotate-pages myfile.pdf myfile.pdf
 ```
 
-You can increase (decrease) the parameter `--rotate-pages-threshold` to
-make page rotation more (less) aggressive. The threshold number is the
-ratio of how confidence the OCR engine is that the document image should
-be changed, compared to kept the same. The default value is quite
-conservative; on some files it may not attempt rotations at all unless
-it is very confident that the current rotation is wrong. A lower value
-of `2.0` will produce more rotations, and more false positives. Run with
-`-v1` to see the confidence level for each page to see if there may be a
-better value for your files.
+Tesseract's orientation detection is only sure about pages that are full of
+text. If its confidence is below `--rotate-pages-threshold`, OCRmyPDF reads
+the page as it is, and upside down if needed, to find out which way up the
+text can be read. This needs the right `--language`, and each reading takes
+about as long as OCR of the page. Pages with only a few words, and sideways
+Chinese, Japanese or Korean text, which looks like vertical writing, are left
+as they are.
+
+You can decrease (increase) the parameter `--rotate-pages-threshold` to
+make page rotation more (less) aggressive. Confidence ranges from 0 to about
+30, for a page of text that can only be read one way up. The default value
+is quite conservative. A lower value of `5` will produce more rotations, and
+more false positives. Run with `-v1` to see the confidence level for each
+page to see if there may be a better value for your files.
 
 If the page is \"just a little off horizontal\", like a crooked picture,
 then you want `--deskew`. `--rotate-pages` is for when the cardinal

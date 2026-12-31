@@ -504,7 +504,7 @@ Online documentation is located at:
         type=numeric(float, 0.0, 1000.0),
         metavar='CONFIDENCE',
         help="Only rotate pages when confidence is above this value (arbitrary "
-        "units reported by tesseract)",
+        "units, about 30 for a page of text)",
     )
     advanced.add_argument(
         '--fast-web-view',

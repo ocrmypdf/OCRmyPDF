@@ -7,6 +7,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 from PIL import Image
@@ -16,11 +18,17 @@ from ocrmypdf import hookimpl
 from ocrmypdf._exec import tesseract
 from ocrmypdf._exec.tesseract import ThresholdingMethod
 from ocrmypdf._jobcontext import PageContext
+from ocrmypdf._text_orientation import (
+    MAX_CONFIDENCE,
+    SURE_CONFIDENCE,
+    orientation_from_text,
+)
 from ocrmypdf.cli import numeric
 from ocrmypdf.exceptions import BadArgsError, MissingDependencyError
 from ocrmypdf.helpers import available_cpu_count, clamp
 from ocrmypdf.imageops import calculate_downsample, downsample_image
-from ocrmypdf.pluginspec import OcrEngine
+from ocrmypdf.models.ocr_element import OcrElement
+from ocrmypdf.pluginspec import OcrEngine, OrientationConfidence
 from ocrmypdf.subprocess import check_external_program
 
 log = logging.getLogger(__name__)
@@ -389,6 +397,39 @@ def filter_ocr_image(page: PageContext, image: Image.Image) -> Image.Image:
     return image
 
 
+def _orientation_from_reading(input_file: Path, options) -> OrientationConfidence:
+    """Judge page orientation by reading the page as it is and upside down."""
+    undecided = OrientationConfidence(angle=0, confidence=0.0)
+
+    def read(image: Path) -> OcrElement | None:
+        return tesseract.read_page(
+            image,
+            Path(folder, f'{image.stem}.hocr'),
+            languages=options.languages,
+            engine_mode=options.tesseract.oem,
+            timeout=options.tesseract.non_ocr_timeout,
+            omp_thread_limit=options.tesseract.omp_thread_limit,
+        )
+
+    with TemporaryDirectory(prefix='orientation', dir=input_file.parent) as folder:
+        as_is = read(input_file)
+        if as_is is None:
+            return undecided
+        found = orientation_from_text(as_is)
+        if found.angle == 0 and found.confidence >= SURE_CONFIDENCE:
+            return found  # Most pages are upright, so do not read them twice
+
+        turned = Path(folder, 'upside_down.png')
+        with Image.open(input_file) as im:
+            im.transpose(Image.Transpose.ROTATE_180).save(
+                turned, compress_level=1, dpi=im.info.get('dpi')
+            )
+        upside_down = read(turned)
+        if upside_down is None:
+            return undecided
+    return orientation_from_text(as_is, upside_down)
+
+
 class TesseractOcrEngine(OcrEngine):
     """Implements OCR with Tesseract."""
 
@@ -429,12 +470,21 @@ class TesseractOcrEngine(OcrEngine):
 
     @staticmethod
     def get_orientation(input_file, options):
-        return tesseract.get_orientation(
+        detected = tesseract.get_orientation(
             input_file,
             engine_mode=options.tesseract.oem,
             timeout=options.tesseract.non_ocr_timeout,
             omp_thread_limit=options.tesseract.omp_thread_limit,
         )
+        if (
+            detected.confidence >= options.rotate_pages_threshold
+            or options.rotate_pages_threshold > MAX_CONFIDENCE
+        ):
+            return detected
+        # Tesseract's orientation detection is unsure about most pages that are
+        # not full of text. Find out which way up the page can be read.
+        read = _orientation_from_reading(Path(input_file), options)
+        return max(detected, read, key=lambda found: found.confidence)
 
     @staticmethod
     def get_deskew(input_file, options) -> float:
