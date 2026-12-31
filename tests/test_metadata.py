@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 iamnotokaysinceuleft
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -219,6 +220,39 @@ def test_unset_subject_and_keywords_xmp(field, resources, outdir):
             assert meta.get('dc:description') == 'A subject'
             assert 'dc:subject' not in meta
             assert 'pdf:Keywords' not in meta
+
+
+@pytest.mark.parametrize(
+    'output_type, author, override, expected_author, expected_creators',
+    [
+        ('pdf', 'Alice', None, 'Alice', ['Alice', 'Bob']),
+        ('pdf', 'Alice; Bob', None, 'Alice; Bob', ['Alice', 'Bob']),
+        ('pdfa-1', 'Alice', None, None, ['Alice', 'Bob']),
+        ('pdfa-2', 'Alice', None, 'Alice; Bob', ['Alice', 'Bob']),
+        ('pdfa-3', 'Alice', None, 'Alice; Bob', ['Alice', 'Bob']),
+        ('pdf', 'Other', None, 'Other', ['Other']),
+        ('pdf', 'Alice', 'Alice', 'Alice', ['Alice']),
+        ('pdf', 'Alice', '', None, None),
+    ],
+)
+def test_xmp_creators(
+    output_type, author, override, expected_author, expected_creators, resources, outdir
+):
+    input_file = outdir / 'authors.pdf'
+    outpdf = outdir / 'out.pdf'
+    with pikepdf.open(resources / 'trivial.pdf') as pdf:
+        with pdf.open_metadata(update_docinfo=False) as meta:
+            meta['dc:creator'] = ['Alice', 'Bob']
+        pdf.docinfo.Author = author
+        pdf.save(input_file)
+
+    args = ['--author', override] if override is not None else []
+    check_ocrmypdf(
+        input_file, outpdf, '--output-type', output_type, '--ocr-engine', 'none', *args
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.docinfo.get('/Author') == expected_author
+        assert pdf.open_metadata().get('dc:creator') == expected_creators
 
 
 def test_high_unicode(jpeg_scan, no_outpdf):
