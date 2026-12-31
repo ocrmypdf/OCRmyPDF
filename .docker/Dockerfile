@@ -7,7 +7,11 @@ ENV LANG=C.UTF-8
 ENV TZ=UTC
 RUN echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The base image can be weeks behind the Ubuntu archive. Upgrade its packages,
+# so that security updates already released are in the image. The other stages
+# inherit them.
+RUN apt-get update && apt-get upgrade -y \
+  && apt-get install -y --no-install-recommends \
   python3 \
   python-is-python3
 
