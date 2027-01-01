@@ -62,6 +62,7 @@ from ocrmypdf.imageops import (
 )
 from ocrmypdf.pdfa import (
     add_simple_font_tounicode,
+    confine_text_clips_for_ghostscript,
     file_claims_pdfa,
     find_nonembedded_cid_fonts,
     generate_pdfa_ps,
@@ -1341,6 +1342,8 @@ def convert_to_pdfa(input_pdf: Path, input_ps_stub: Path, context: PdfContext) -
         if repair_annotations_for_ghostscript(
             pdf_file, report_removed=options.pdfa_backend == 'ghostscript'
         ):
+            modified = True
+        if confine_text_clips_for_ghostscript(pdf_file):
             modified = True
         if modified:
             pdf_file.save(fix_docinfo_file)
