@@ -534,7 +534,7 @@ def _open_text_clip_depth(page: Page) -> int | None:
 def confine_text_clips_for_ghostscript(pdf: Pdf) -> bool:
     """End the clipping path that text has set at the end of its page.
 
-    If no Q ends it, Ghostscript (seen with 10.05 to 10.08) doesn't end it with
+    If no Q ends it, Ghostscript (10.05.0 and later) doesn't end it with
     the page either. The next page can come out blank, and after the last page,
     Ghostscript can write a damaged file without reporting an error.
 

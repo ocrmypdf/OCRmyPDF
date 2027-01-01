@@ -1885,3 +1885,15 @@ def test_rasterize_filter_vector_removes_vectors(outdir, device):
         )
         with Image.open(out) as im:
             assert im.convert('L').getextrema()[0] == darkest
+
+
+@pytest.mark.parametrize(
+    'gs_version, affected',
+    [
+        ('10.4.0', False),
+        ('10.5.0', True),
+        ('10.8.1', True),
+    ],
+)
+def test_text_clip_bug_version_range(gs_version, affected):
+    assert ghostscript.text_clip_bug(Version(gs_version)) is affected

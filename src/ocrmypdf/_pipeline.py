@@ -1295,6 +1295,8 @@ def convert_to_pdfa(input_pdf: Path, input_ps_stub: Path, context: PdfContext) -
             for the PDF/A generator to use.
         context: The PDF context.
     """
+    from ocrmypdf._exec import ghostscript
+
     options = context.options
     input_pdfinfo = context.pdfinfo
     fix_docinfo_file = context.get_path('fix_docinfo.pdf')
@@ -1343,7 +1345,7 @@ def convert_to_pdfa(input_pdf: Path, input_ps_stub: Path, context: PdfContext) -
             pdf_file, report_removed=options.pdfa_backend == 'ghostscript'
         ):
             modified = True
-        if confine_text_clips_for_ghostscript(pdf_file):
+        if ghostscript.text_clip_bug() and confine_text_clips_for_ghostscript(pdf_file):
             modified = True
         if modified:
             pdf_file.save(fix_docinfo_file)

@@ -17,6 +17,8 @@ import pytest
 from pikepdf import Name
 from pikepdf.pdfa import validate_written
 
+from ocrmypdf import _pipeline
+from ocrmypdf._exec import ghostscript
 from ocrmypdf.exceptions import ExitCode, MissingDependencyError
 from ocrmypdf.pdfa import (
     _iter_fonts,
@@ -1205,3 +1207,28 @@ def test_confine_text_clips_for_ghostscript(content, expected):
         if expected:
             operators = [str(i.operator) for i in pikepdf.parse_content_stream(page)]
             assert ' '.join(operators) == expected
+
+
+@pytest.mark.parametrize('affected', [True, False])
+def test_text_clips_confined_only_for_affected_ghostscript(
+    tmp_path, outpdf, monkeypatch, affected
+):
+    """Don't parse every page if Ghostscript ends the clip with the page."""
+    calls = []
+    monkeypatch.setattr(ghostscript, 'text_clip_bug', lambda: affected)
+    monkeypatch.setattr(
+        _pipeline,
+        'confine_text_clips_for_ghostscript',
+        lambda pdf: bool(calls.append(pdf)),
+    )
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page()
+        pdf.save(tmp_path / 'in.pdf')
+    run_ocrmypdf_api(
+        tmp_path / 'in.pdf',
+        outpdf,
+        '--ocr-engine=none',
+        '--output-type=pdfa',
+        '--pdfa-backend=ghostscript',
+    )
+    assert bool(calls) is affected
