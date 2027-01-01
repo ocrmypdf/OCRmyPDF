@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
+# SPDX-FileCopyrightText: 2027 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 """Post-processing image optimization of OCR PDFs.
@@ -46,6 +47,7 @@ from pikepdf import (
     NamePath,
     Object,
     ObjectStreamMode,
+    Operator,
     Pdf,
     PdfError,
     PdfImage,
@@ -53,6 +55,7 @@ from pikepdf import (
     UnsupportedImageTypeError,
     as_decimal,
     as_int,
+    parse_content_stream,
 )
 from pikepdf.models.image import HifiPrintImageNotTranscodableError
 from PIL import Image
@@ -918,6 +921,89 @@ def transcode_pngs(
 DEFAULT_EXECUTOR = SerialExecutor()
 
 
+def _has_type3_glyphs_without_resources(font: Object) -> bool:
+    """Return True if this is a Type 3 font whose glyphs use resources of the page."""
+    return (
+        isinstance(font, Dictionary)
+        and font.get(Name.Subtype) == Name.Type3
+        and Name.Resources not in font
+        and isinstance(font.get(Name.CharProcs), Dictionary)
+    )
+
+
+def _get_contents(resource: Object) -> list[Object]:
+    """Get the content streams of a form or Type 3 font that has no /Resources.
+
+    These use the resources of the page.
+    """
+    if _has_type3_glyphs_without_resources(resource):
+        glyphs = resource[Name.CharProcs].values()
+        return [glyph for glyph in glyphs if isinstance(glyph, Stream)]
+    if (
+        isinstance(resource, Stream)
+        and resource.get(Name.Subtype) == Name.Form
+        and Name.Resources not in resource
+    ):
+        return [resource]
+    return []
+
+
+def _find_names(content: Object) -> set[tuple[str, str]] | None:
+    """Find the names of the fonts and XObjects that a content stream uses.
+
+    Returns None if it can't be read, so that it may use anything.
+    """
+    try:
+        return {
+            (
+                '/Font' if instruction.operator == Operator('Tf') else '/XObject',
+                bytes(operands[0]).decode('utf-8', 'surrogateescape'),
+            )
+            for instruction in parse_content_stream(content, 'Tf Do')
+            if (operands := instruction.operands) and isinstance(operands[0], Name)
+        }
+    except (PdfError, TypeError, ValueError):
+        return None
+
+
+def _remove_unreferenced_resources(pdf: Pdf) -> None:
+    """Remove fonts and XObjects that the pages list but do not use.
+
+    The glyphs of a Type 3 font without /Resources use those of the page. qpdf does
+    not search glyphs, so put back what the glyphs of the page's fonts use.
+    """
+    names_in: dict[tuple[int, int], set[tuple[str, str]] | None] = {}
+    for page in pdf.pages:
+        fonts = page.resources.get(Name.Font)
+        if not isinstance(fonts, Dictionary) or not any(
+            _has_type3_glyphs_without_resources(font) for font in fonts.values()
+        ):
+            page.remove_unreferenced_resources()
+            continue
+
+        resources = {
+            (category, name): entries[name]
+            for category in ('/Font', '/XObject')
+            if isinstance(entries := page.resources.get(category), Dictionary)
+            for name in entries.keys()
+        }
+        page.remove_unreferenced_resources()
+        used: set[tuple[str, str]] = set()
+        contents: list[Object] = [page.obj]
+        while contents:
+            content = contents.pop()
+            if content.objgen not in names_in:
+                names_in[content.objgen] = _find_names(content)
+            names = names_in[content.objgen]
+            new = resources.keys() if names is None else names & resources.keys()
+            new = new - used
+            used |= new
+            for resource in new:
+                contents.extend(_get_contents(resources[resource]))
+        for category, name in used:
+            page.resources[category][name] = resources[category, name]
+
+
 def optimize(
     input_file: Path,
     output_file: Path,
@@ -957,7 +1043,7 @@ def optimize(
         convert_to_jbig2(pdf, jbig2_images, root, options, executor)
 
         target_file = output_file.with_suffix('.opt.pdf')
-        pdf.remove_unreferenced_resources()
+        _remove_unreferenced_resources(pdf)
         pdf.save(target_file, **save_settings)
 
     input_size = input_file.stat().st_size
@@ -976,7 +1062,7 @@ def optimize(
         )
         # We still need to save the file
         with Pdf.open(input_file, conversion_mode='explicit') as pdf:
-            pdf.remove_unreferenced_resources()
+            _remove_unreferenced_resources(pdf)
             pdf.save(output_file, **save_settings)
     else:
         safe_symlink(target_file, output_file)
