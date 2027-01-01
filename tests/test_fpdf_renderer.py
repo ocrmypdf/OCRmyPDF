@@ -803,29 +803,24 @@ class TestWordSegmentation:
 
         font_size = 10.0
         space_width = 2.5
-        # Word boxes from left to right; the gaps between them are -2 (the
-        # boxes overlap), 3, 8 and 30
-        boxes = [(0, 40), (38, 70), (73, 100), (108, 140), (170, 200)]
-        placed = []
-        for left, right in boxes:
+
+        def placed_word(left, width, space_on_left=True):
             word = WordRenderData(
                 text='שלום',
                 x_baseline=left,
                 runs=(TextRun('f', 'םולש'),),
                 word_tz=100.0,
                 is_rtl=True,
-                width=right - left,
+                width=width,
                 space_width=space_width,
             )
-            placed.append(
-                _PlacedWord(
-                    start=left - space_width,
-                    word_tz=100.0,
-                    runs=list(word.runs),
-                    word=word,
-                    space_on_left=True,
-                )
-            )
+            start = left - space_width if space_on_left else left
+            return _PlacedWord(start, 100.0, list(word.runs), word, space_on_left)
+
+        # Word boxes from left to right; the gaps between them are -2 (the
+        # boxes overlap), 3, 8 and 30
+        boxes = [(0, 40), (38, 70), (73, 100), (108, 140), (170, 200)]
+        placed = [placed_word(left, right - left) for left, right in boxes]
         Fpdf2PdfRenderer._fit_gaps_between_words(placed, font_size)
 
         ends = [p.word.x_baseline + p.word.width * p.word_tz / 100 for p in placed]
@@ -842,6 +837,18 @@ class TestWordSegmentation:
         assert gaps[3] == pytest.approx(30)
         # The space drawn on the left of a word is scaled with the word
         assert placed[0].start == pytest.approx(-space_width * placed[0].word_tz / 100)
+
+        # A word without width is left alone, and a shrunk word with its space
+        # on the right still starts at its box
+        placed = [
+            placed_word(0, 0),
+            placed_word(10, 40, space_on_left=False),
+            placed_word(48, 10),
+        ]
+        Fpdf2PdfRenderer._fit_gaps_between_words(placed, font_size)
+        assert placed[0].word_tz == 100.0
+        assert placed[1].word_tz == pytest.approx(100 * (48 - 1.5 - 10) / 40)
+        assert placed[1].start == 10
 
     def test_latin_hocr_word_segmentation(
         self, resources, multi_font_manager, tmp_path
