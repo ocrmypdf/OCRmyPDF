@@ -1026,6 +1026,16 @@ def test_jpeg_is_never_transcoded_to_png(tmp_path, monkeypatch, level):
     assert not list(tmp_path.glob('*.png'))
 
 
+@pytest.mark.parametrize(('level', 'n_pngs'), [(1, 0), (2, 3), (3, 3)])
+def test_pngs_are_extracted_only_if_they_are_used(resources, tmp_path, level, n_pngs):
+    """Only pngquant uses the PNGs, and it only runs at --optimize 2 and above."""
+    with pikepdf.open(resources / 'multipage.pdf') as pdf:
+        del pdf.pages[1]  # its image is slow to decode
+        _, pngs = opt.extract_images_generic(pdf, tmp_path, _optimize_options(level))
+    assert len(list(tmp_path.glob('*.png'))) == n_pngs
+    assert len(pngs) == n_pngs
+
+
 def test_jpeg_extracted_as_jpeg_when_jpegs_are_optimized(tmp_path):
     pdf, image = _pdf_with_jpeg()
     result = opt.extract_image_generic(

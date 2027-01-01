@@ -421,6 +421,9 @@ def extract_image_generic(
             imgname.unlink()
             return None
         return XrefExt(xref, ext)
+    elif options.optimize < 2:
+        # Only pngquant uses the PNGs, and transcode_pngs() runs it from -O2 up
+        return None
     elif (
         pim.indexed
         and pim.colorspace in pim.SIMPLE_COLORSPACES
