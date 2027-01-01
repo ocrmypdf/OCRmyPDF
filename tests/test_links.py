@@ -334,6 +334,11 @@ def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
                     pdf, rect, Dest=Array([target, Name.FitR, 83.2, 173, 103.2, 183])
                 ),
                 _link(pdf, rect, Dest=Array([target, Name.XYZ, None, 178, None])),
+                _link(pdf, rect, Dest=Array([target, Name.FitH, 178])),
+                _link(pdf, rect, Dest=Array([target, Name.FitV, 93.2])),
+                _link(pdf, rect, Dest=Array([target, Name.FitBH, None])),
+                _link(pdf, rect, Dest=Array([target, Name.FitBV, 93.2])),
+                _link(pdf, rect, Dest=Array([target, Name.FitV, None])),
             ]
         )
         pdf.save(infile)
@@ -350,7 +355,7 @@ def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
         'pdf',
     )
     with Pdf.open(outpdf) as pdf:
-        direct, action, fit, partial = _links(pdf.pages[0])
+        direct, action, fit, partial, *axis_links = _links(pdf.pages[0])
         assert list(direct.Rect) == rect
         assert direct.Dest.objgen == action.A.D.objgen
         assert list(map(float, direct.Dest[2:])) == pytest.approx((*expected, 1.25))
@@ -362,6 +367,28 @@ def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
         assert list(partial.Dest[2:]) == (
             [x, None, None] if rotate % 180 else [None, y, None]
         )
+        if rotate % 180:
+            axes = [
+                (Name.FitV, x),
+                (Name.FitH, y),
+                (Name.FitBV, None),
+                (Name.FitBH, y),
+                (Name.FitH, None),
+            ]
+        else:
+            axes = [
+                (Name.FitH, y),
+                (Name.FitV, x),
+                (Name.FitBH, None),
+                (Name.FitBV, x),
+                (Name.FitV, None),
+            ]
+        for link, (kind, coord) in zip(axis_links, axes, strict=True):
+            assert link.Dest[1] == kind
+            if coord is None:
+                assert link.Dest[2] is None
+            else:
+                assert float(link.Dest[2]) == pytest.approx(coord)
 
 
 def test_force_ocr_no_links_mode_options(tmp_path):

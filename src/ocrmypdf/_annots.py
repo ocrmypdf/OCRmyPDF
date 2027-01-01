@@ -138,6 +138,19 @@ def _map_destination(
         xa, ya = map_point(float(dest[2]), float(dest[3]))
         xb, yb = map_point(float(dest[4]), float(dest[5]))
         dest[2:6] = [min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)]
+    elif len(dest) == 3 and dest[1] in (Name.FitH, Name.FitBH):
+        # A quarter turn makes a horizontal line vertical, even for a null top.
+        if dest[2] is not None:
+            x, y = map_point(0, float(dest[2]))
+            dest[2] = x if rotation % 180 else y
+        if rotation % 180:
+            dest[1] = Name.FitV if dest[1] == Name.FitH else Name.FitBV
+    elif len(dest) == 3 and dest[1] in (Name.FitV, Name.FitBV):
+        if dest[2] is not None:
+            x, y = map_point(float(dest[2]), 0)
+            dest[2] = y if rotation % 180 else x
+        if rotation % 180:
+            dest[1] = Name.FitH if dest[1] == Name.FitV else Name.FitBH
 
 
 def page_point_mapper(
