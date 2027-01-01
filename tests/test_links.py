@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-FileCopyrightText: 2027 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 """Tests that hyperlinks (Link annotations) survive OCR."""
@@ -389,6 +390,64 @@ def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
                 assert link.Dest[2] is None
             else:
                 assert float(link.Dest[2]) == pytest.approx(coord)
+
+
+@pytest.mark.parametrize(
+    ('rotate', 'expected'),
+    [(0, (43.2, 108)), (90, (108, 172.8)), (180, (172.8, 36)), (270, (36, 43.2))],
+)
+@pytest.mark.parametrize('mode', ['force', 'force-ocr-no-links'])
+def test_bookmarks_to_rasterized_page(tmp_path, outpdf, rotate, expected, mode):
+    """Bookmarks and named destinations move with the page they point to."""
+    original = _make_linked_pdf(
+        tmp_path / 'original.pdf', origin=(50, 70), rotate=rotate
+    )
+    infile = tmp_path / 'in.pdf'
+    with Pdf.open(original) as pdf:
+
+        def center():
+            # The black square's center, offset by the MediaBox origin.
+            return Array([pdf.pages[1].obj, Name.XYZ, 93.2, 178, 1.25])
+
+        with pdf.open_outline() as outline:
+            chapter = pikepdf.OutlineItem('Chapter', center())
+            chapter.children.append(
+                pikepdf.OutlineItem(
+                    'Section', action=Dictionary(S=Name.GoTo, D=center())
+                )
+            )
+            fit_width = Array([pdf.pages[1].obj, Name.FitH, 178])
+            outline.root += [chapter, pikepdf.OutlineItem('Fit width', fit_width)]
+        tree = pikepdf.NameTree.new(pdf)
+        tree['array'] = center()
+        tree['dictionary'] = Dictionary(D=center())
+        pdf.Root.Names = Dictionary(Dests=tree.obj)
+        pdf.Root.Dests = Dictionary(old=center())
+        pdf.Root.OpenAction = center()
+        pdf.save(infile)
+
+    check_ocrmypdf(
+        infile, outpdf, '--mode', mode, '--ocr-engine', 'none', '--output-type', 'pdf'
+    )
+    with Pdf.open(outpdf) as pdf:
+        chapter = pdf.Root.Outlines.First
+        tree = pikepdf.NameTree(pdf.Root.Names.Dests)
+        for dest in (
+            chapter.Dest,
+            chapter.First.A.D,
+            tree['array'],
+            tree['dictionary'].D,
+            pdf.Root.Dests.old,
+            pdf.Root.OpenAction,
+        ):
+            assert dest[0].objgen == pdf.pages[1].obj.objgen
+            assert list(map(float, dest[2:])) == pytest.approx((*expected, 1.25))
+        # A quarter turn makes the horizontal line of /FitH vertical.
+        kind, coord = (
+            (Name.FitV, expected[0]) if rotate % 180 else (Name.FitH, expected[1])
+        )
+        assert chapter.Next.Dest[1] == kind
+        assert float(chapter.Next.Dest[2]) == pytest.approx(coord)
 
 
 def test_force_ocr_no_links_mode_options(tmp_path):
