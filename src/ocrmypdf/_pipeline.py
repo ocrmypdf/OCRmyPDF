@@ -13,14 +13,14 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import mkstemp
-from typing import TYPE_CHECKING, BinaryIO, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Generic, TypeVar, cast
 
 if TYPE_CHECKING:
     from pikepdf.pdfa import Report
@@ -29,7 +29,15 @@ if TYPE_CHECKING:
 
 import img2pdf
 import pikepdf
-from PIL import ExifTags, Image, ImageCms, ImageColor, ImageDraw, ImageSequence
+from PIL import (
+    ExifTags,
+    Image,
+    ImageCms,
+    ImageColor,
+    ImageDraw,
+    ImageSequence,
+    TiffImagePlugin,
+)
 
 from ocrmypdf._annots import page_point_mapper
 from ocrmypdf._concurrent import Executor
@@ -204,23 +212,81 @@ def _is_turned_tiff(im: Image.Image) -> bool:
     )
 
 
-def _turn_tiff_upright(input_file: Path, output_folder: Path) -> list[Path]:
-    """Save each page of a TIFF as its own file, with the page turned upright.
+def _bits_per_sample(page: TiffImagePlugin.TiffImageFile) -> int:
+    return max(page.tag_v2.get(ExifTags.Base.BitsPerSample, (1,)))
 
-    Pillow applies the orientation of a TIFF page when it reads the pixels, and
-    img2pdf (as of 0.6.3) then rotates the PDF page by the same tag once more.
+
+def _check_pixel_format(im: Image.Image) -> None:
+    """Raise UnsupportedImageFormatError if the pixels of a page cannot be used."""
+    # In modes I and F there is no telling which values stand for black and white
+    unusable = im.mode in ('I', 'F')
+    if isinstance(im, TiffImagePlugin.TiffImageFile):
+        # Pillow (as of 13.0) reads the wrong pixels when the channels are stored
+        # one after the other, more than 8 bits deep and uncompressed
+        unusable |= (
+            im.tag_v2.get(ExifTags.Base.PlanarConfiguration) == 2
+            and im.info.get('compression') == 'raw'
+            and _bits_per_sample(im) > 8
+        )
+    if unusable:
+        raise UnsupportedImageFormatError(
+            "The pixel values of the input image are in a format that is not "
+            "supported, such as signed, 32-bit or floating point. Convert the "
+            "image to 8 bits per channel first."
+        )
+
+
+def _is_deep_image(im: Image.Image) -> bool:
+    """Check if any page has more than 8 bits per channel in a form img2pdf rejects.
+
+    img2pdf (as of 0.6.3) accepts more than 8 bits per channel only from PNG.
+    """
+    if isinstance(im, TiffImagePlugin.TiffImageFile):
+        return any(_bits_per_sample(im) > 8 for _page in ImageSequence.Iterator(im))
+    return im.format != 'PNG' and im.mode.startswith('I;16')
+
+
+def _fix_gray_range(im: Image.Image, tags: Mapping[int, Any]) -> Image.Image:
+    """Make 0 black and 65535 white in a 16-bit grayscale page of a TIFF.
+
+    Pillow (as of 13.0) returns the values as they are in the file, where white
+    may be 0 or, with 12 bits per pixel, 4095.
+    """
+    if tags.get(ExifTags.Base.PhotometricInterpretation) == 0:
+        return im.point(lambda value: value * -1 + 65535)
+    if tags.get(ExifTags.Base.BitsPerSample) == (12,):
+        return im.point(lambda value: value * (65535 / 4095))
+    return im
+
+
+def _save_pages(input_file: Path, output_folder: Path) -> list[Path]:
+    """Save each page of an image as its own file that img2pdf can convert.
+
+    Pages of a TIFF are turned upright. Pillow applies the orientation of a TIFF
+    page when it reads the pixels, and img2pdf (as of 0.6.3) then rotates the PDF
+    page by the same tag once more.
+
+    Grayscale pages with 16 bits per pixel keep them, as PNG. Pillow (as of 13.0)
+    reads 16 bits per channel in color as 8.
     """
     page_files = []
     # Given a path, Pillow (as of 13.0) maps the pixels of some uncompressed
     # images into memory with width and height interchanged
     with input_file.open('rb') as stream, Image.open(stream) as im:
         for n, page in enumerate(ImageSequence.Iterator(im), start=1):
-            page_file = output_folder / f'upright_{n:06d}.tif'
+            page_file = output_folder / f'page_{n:06d}.tif'
             dpi = page.info.get('dpi')
             if dpi and page.getexif().get(ExifTags.Base.Orientation, 1) >= 5:
                 dpi = dpi[1], dpi[0]  # these orientations interchange rows and columns
-            compression = 'group4' if page.mode == '1' else 'tiff_lzw'
-            page.copy().save(page_file, compression=compression, dpi=dpi)
+            if page.mode.startswith('I;16'):
+                page_image = page.copy()
+                if isinstance(page, TiffImagePlugin.TiffImageFile):
+                    page_image = _fix_gray_range(page_image, page.tag_v2)
+                page_file = page_file.with_suffix('.png')
+                page_image.save(page_file, dpi=dpi)
+            else:
+                compression = 'group4' if page.mode == '1' else 'tiff_lzw'
+                page.copy().save(page_file, compression=compression, dpi=dpi)
             page_files.append(page_file)
     return page_files
 
@@ -285,8 +351,9 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
         for page in ImageSequence.Iterator(im) if im.format == 'TIFF' else [im]:
             if page.mode == 'CMYK':
                 _check_cmyk_icc_profile(page)
+            _check_pixel_format(page)
         transparent_palette = im.mode == 'P' and 'transparency' in im.info
-        turned_tiff = _is_turned_tiff(im)
+        rewrite_pages = _is_turned_tiff(im) or _is_deep_image(im)
 
     try:
         log.info("Image seems valid. Try converting to PDF...")
@@ -296,8 +363,8 @@ def triage_image_file(input_file: Path, output_file: Path, options: OcrOptions) 
                 Resolution(options.image_dpi, options.image_dpi)
             )
         image_files = [input_file]
-        if turned_tiff:
-            image_files = _turn_tiff_upright(input_file, output_file.parent)
+        if rewrite_pages:
+            image_files = _save_pages(input_file, output_file.parent)
         with output_file.open('wb') as outf:
             img2pdf.convert(
                 *(os.fspath(image_file) for image_file in image_files),
