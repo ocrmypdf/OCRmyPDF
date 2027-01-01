@@ -946,7 +946,7 @@ class Fpdf2PdfRenderer:
 
             # Use word_tz (fits word into its hOCR bbox) — Td handles
             # inter-word gaps, so Tz should not stretch to fill them,
-            # except between unspaced words as described below.
+            # except between words without a space as described below.
             word_tz = word.word_tz
 
             # Decide whether the word gets a separating space
@@ -957,8 +957,7 @@ class Fpdf2PdfRenderer:
                 both_unspaced = self._is_unspaced(word.text) and self._is_unspaced(
                     next_word.text
                 )
-                # An engine can supply the break directly, including between
-                # repeated words. Otherwise, add a space for text extraction
+                # Without word from the engine, add a space for text extraction
                 # unless both are in scripts written without spaces, such as
                 # Chinese and Japanese. Words of a right-to-left line advance
                 # leftwards, so any change of position marks a word break
@@ -967,20 +966,28 @@ class Fpdf2PdfRenderer:
                 if separated is None:
                     separated = advance != 0 and not both_unspaced
                 space_on_left = advance < 0
-                # For unseparated words of such scripts, stretch the word to
-                # meet the next one; otherwise extractors infer a space
-                # from the gap. Word boxes hug the ink, so punctuation
-                # leaves up to about an em of gap. Wider gaps are left
-                # alone, since they probably separate unrelated text.
-                gap = advance - word.width
-                if (
-                    both_unspaced
-                    and not separated
-                    and word.width > 0
-                    and advance > 0
-                    and gap <= 2 * font_size
-                ):
-                    word_tz = word.word_tz * advance / word.width
+                # How much of the line there is for this word, from the edge
+                # where it starts to the edge where the next one does
+                room = advance
+                if advance < 0:
+                    room = word.width - advance - next_word.width
+                if word.width > 0 and room > 0:
+                    if not separated and (advance > 0 or word.space_after is False):
+                        # Stretch the word to meet the next one; otherwise
+                        # extractors infer a space from the gap. Word boxes hug
+                        # the ink, so punctuation leaves up to about an em of
+                        # gap. Wider gaps are left alone, since they probably
+                        # separate unrelated text.
+                        if room - word.width <= 2 * font_size:
+                            word_tz *= room / word.width
+                    elif word.space_after:
+                        # Condense a word that leaves no room for the space;
+                        # otherwise some extractors disregard the space, since
+                        # the next word starts where this one ends. Do not
+                        # make a word that overlaps the next illegibly thin.
+                        needed = word.width + word.space_width * word_tz / 100
+                        if needed > room:
+                            word_tz *= max(room / needed, 0.5)
             else:
                 # Line-final words also need a trailing space, or extractors
                 # that skip positional analysis (pdfminer defaults, pypdf)
@@ -1002,6 +1009,9 @@ class Fpdf2PdfRenderer:
             # word to its right.
             space_on_left = separated and space_on_left
             start = word.x_baseline
+            if not is_last and advance < 0:
+                # The word starts at its right edge, which stays in place
+                start += word.width * (1 - word_tz / word.word_tz)
             if space_on_left:
                 start -= word.space_width * word_tz / 100
 

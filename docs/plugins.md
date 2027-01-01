@@ -419,6 +419,39 @@ for para in page.paragraphs:
     print(para.get_text_recursive())
 ```
 
+**Spaces between words:**
+
+Words do not contain the spaces around them. By default, the PDF renderer
+separates the words of a line with spaces, except between words in scripts
+written without them, such as Chinese and Japanese. If the OCR engine knows
+better, set `space_after` on a word:
+
+- `True`: a space follows, as between two Chinese words set apart on purpose.
+- `False`: no space follows, as when the engine reports a punctuation mark as
+  a word of its own. The renderer also closes the gap between the boxes, since
+  PDF readers take a gap for a space. It leaves gaps of more than twice the
+  text size alone.
+- `None`, the default: the renderer decides.
+
+```python
+line.children = [
+    OcrElement(OcrClass.WORD, bbox=..., text="Hello", space_after=False),
+    OcrElement(OcrClass.WORD, bbox=..., text=",", space_after=True),
+    OcrElement(OcrClass.WORD, bbox=..., text="world"),
+]
+```
+
+The next word is the next in reading order, which is how `children` should be
+ordered: to the left in right-to-left text, and below in text that runs down
+the page. `space_after` has no effect on the last word of a line. Put words in
+lines if you use it, as the renderer can only guess the lines of words that are
+direct children of the page. Do not add spaces to `text` instead: they would
+be squeezed into the word's box with its letters.
+
+:::{versionadded} 17.17.0
+`space_after`
+:::
+
 **OCR engine plugins:**
 
 Plugins implementing custom OCR engines can now output `OcrElement` trees
