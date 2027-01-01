@@ -655,3 +655,142 @@ class TestDeprecatedGetPageAnalysis:
         with pytest.warns(DeprecationWarning):
             page = get_page_analysis(resources / 'link.pdf', 0, pscript5_mode)
         assert isinstance(page, LTPage)
+
+
+class TestSimplifyTextboxesMixedLines:
+    """Ensure simplify_textboxes inspects every line and character in a textbox."""
+
+    @staticmethod
+    def _make_pdf(tmp_path, content: bytes, extra_fonts: dict | None = None):
+        path = tmp_path / 'mixed.pdf'
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=(400, 400))
+            fonts = Dictionary(
+                F1=Dictionary(
+                    Type=Name.Font,
+                    Subtype=Name.Type1,
+                    BaseFont=Name.Helvetica,
+                )
+            )
+            if extra_fonts:
+                for name, build in extra_fonts.items():
+                    fonts[name] = build(pdf)
+            page.Resources = Dictionary(Font=fonts)
+            page.Contents = pikepdf.Stream(pdf, content)
+            pdf.save(path)
+        return path
+
+    @staticmethod
+    def _unmapped_type3(pdf):
+        return Dictionary(
+            Type=Name.Font,
+            Subtype=Name.Type3,
+            FontBBox=[0, 0, 1000, 1000],
+            FontMatrix=[0.001, 0, 0, 0.001, 0, 0],
+            FirstChar=65,
+            LastChar=65,
+            Widths=[500],
+            CharProcs=Dictionary(
+                g1=pikepdf.Stream(pdf, b'500 0 0 0 400 700 d1 0 0 400 700 re f')
+            ),
+            Resources=Dictionary(),
+        )
+
+    @staticmethod
+    def _partial_tounicode_cid(pdf):
+        cmap = (
+            b'/CIDInit /ProcSet findresource begin\n'
+            b'12 dict begin\n'
+            b'begincmap\n'
+            b'/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n'
+            b'/CMapName /Adobe-Identity-UCS def\n'
+            b'/CMapType 2 def\n'
+            b'1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n'
+            b'1 beginbfchar\n<0001> <0041>\nendbfchar\n'
+            b'endcmap\n'
+            b'CMapName currentdict /CMap defineresource pop\n'
+            b'end\nend\n'
+        )
+        descriptor = Dictionary(
+            Type=Name.FontDescriptor,
+            FontName=Name('/PartialCID'),
+            Flags=4,
+            FontBBox=[0, 0, 1000, 1000],
+            ItalicAngle=0,
+            Ascent=800,
+            Descent=-200,
+            CapHeight=700,
+            StemV=80,
+        )
+        cidfont = Dictionary(
+            Type=Name.Font,
+            Subtype=Name.CIDFontType2,
+            BaseFont=Name('/PartialCID'),
+            CIDSystemInfo=Dictionary(
+                Registry='Adobe', Ordering='Identity', Supplement=0
+            ),
+            FontDescriptor=descriptor,
+            DW=500,
+        )
+        return Dictionary(
+            Type=Name.Font,
+            Subtype=Name.Type0,
+            BaseFont=Name('/PartialCID'),
+            Encoding=Name('/Identity-H'),
+            DescendantFonts=pikepdf.Array([cidfont]),
+            ToUnicode=pdf.make_stream(cmap),
+        )
+
+    @pytest.mark.parametrize(
+        ('first_tr', 'second_tr', 'visible_y'),
+        [
+            (3, 0, 186),  # invisible OCR line above visible text
+            (0, 3, 200),  # visible text above invisible OCR line
+        ],
+    )
+    def test_mixed_visibility_in_same_textbox(
+        self, tmp_path, first_tr, second_tr, visible_y
+    ):
+        pdf_path = self._make_pdf(
+            tmp_path,
+            f'BT /F1 12 Tf {first_tr} Tr 50 200 Td (first line) Tj ET\n'
+            f'BT /F1 12 Tf {second_tr} Tr 50 186 Td (second line) Tj ET\n'.encode(),
+        )
+        info = PdfInfo(pdf_path, detailed_analysis=True)[0]
+        visible_boxes = list(info.get_textareas(visible=True))
+        invisible_boxes = list(info.get_textareas(visible=False))
+        assert len(visible_boxes) == 1
+        assert len(invisible_boxes) == 1
+        assert visible_boxes[0][1] == pytest.approx(visible_y, abs=4)
+        assert visible_boxes[0] != invisible_boxes[0]
+
+    def test_corrupt_line_after_normal_line_in_same_textbox(self, tmp_path):
+        pdf_path = self._make_pdf(
+            tmp_path,
+            b'BT /F1 12 Tf 0 Tr 50 200 Td (normal text) Tj ET\n'
+            b'BT /F2 12 Tf 0 Tr 50 186 Td (A) Tj ET\n',
+            extra_fonts={Name.F2: self._unmapped_type3},
+        )
+        info = PdfInfo(pdf_path, detailed_analysis=True)[0]
+        assert info.has_corrupt_text
+        assert len(list(info.get_textareas(corrupt=False))) == 1
+        assert len(list(info.get_textareas(corrupt=True))) == 1
+
+    def test_corrupt_char_after_mapped_char_on_same_line(self, tmp_path):
+        pdf_path = self._make_pdf(
+            tmp_path,
+            b'BT /F2 12 Tf 0 Tr 50 200 Td <00010002> Tj ET\n',
+            extra_fonts={Name.F2: self._partial_tounicode_cid},
+        )
+        info = PdfInfo(pdf_path, detailed_analysis=True)[0]
+        assert info.has_corrupt_text
+
+    def test_uniform_multiline_textbox_stays_single_box(self, tmp_path):
+        pdf_path = self._make_pdf(
+            tmp_path,
+            b'BT /F1 12 Tf 0 Tr 50 200 Td (first line) Tj ET\n'
+            b'BT /F1 12 Tf 0 Tr 50 186 Td (second line) Tj ET\n',
+        )
+        info = PdfInfo(pdf_path, detailed_analysis=True)[0]
+        boxes = list(info.get_textareas(visible=True))
+        assert len(boxes) == 1
