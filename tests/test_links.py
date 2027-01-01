@@ -338,6 +338,7 @@ def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
                 _link(pdf, rect, Dest=Array([target, Name.FitV, 93.2])),
                 _link(pdf, rect, Dest=Array([target, Name.FitBH, None])),
                 _link(pdf, rect, Dest=Array([target, Name.FitBV, 93.2])),
+                _link(pdf, rect, Dest=Array([target, Name.FitV, None])),
             ]
         )
         pdf.save(infile)
@@ -367,9 +368,21 @@ def test_link_to_rasterized_page(tmp_path, outpdf, rotate, expected):
             [x, None, None] if rotate % 180 else [None, y, None]
         )
         if rotate % 180:
-            axes = [(Name.FitV, x), (Name.FitH, y), (Name.FitBV, None), (Name.FitBH, y)]
+            axes = [
+                (Name.FitV, x),
+                (Name.FitH, y),
+                (Name.FitBV, None),
+                (Name.FitBH, y),
+                (Name.FitH, None),
+            ]
         else:
-            axes = [(Name.FitH, y), (Name.FitV, x), (Name.FitBH, None), (Name.FitBV, x)]
+            axes = [
+                (Name.FitH, y),
+                (Name.FitV, x),
+                (Name.FitBH, None),
+                (Name.FitBV, x),
+                (Name.FitV, None),
+            ]
         for link, (kind, coord) in zip(axis_links, axes, strict=True):
             assert link.Dest[1] == kind
             if coord is None:
