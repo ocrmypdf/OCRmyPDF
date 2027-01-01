@@ -7,6 +7,20 @@ Batch processing
 This article provides information about running OCRmyPDF on multiple
 files or configuring it as a service triggered by file system events.
 
+Planning a large scanning job
+-----------------------------
+
+For several hundred pages, keep the original scans if you may need to redo
+OCR or adjust image processing later. Scanning at around 300 dpi with
+deskewing enabled usually gives Tesseract enough detail; do any scanner-side
+postprocessing before creating the PDFs.
+
+For the output, `--optimize 2` can reduce file size without lowering the scan
+resolution. Adjusting JPEG quality often preserves useful text detail better
+than downsampling the whole page, but inspect a few representative pages
+before choosing aggressive compression. See {doc}`performance` for memory and
+DPI tradeoffs and {doc}`optimizer` for the optimization levels.
+
 Batch jobs
 ----------
 
