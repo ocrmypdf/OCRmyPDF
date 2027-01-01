@@ -9,7 +9,15 @@ import img2pdf
 import pikepdf
 import pypdfium2
 import pytest
-from PIL import Image, ImageChops, ImageCms, ImageDraw, TiffImagePlugin
+from PIL import (
+    ExifTags,
+    Image,
+    ImageChops,
+    ImageCms,
+    ImageDraw,
+    ImageOps,
+    TiffImagePlugin,
+)
 
 import ocrmypdf
 
@@ -240,6 +248,103 @@ def test_palette_with_transparency_and_icc(outdir, outpdf):
     assert page.size == im.size
     difference = ImageChops.difference(page, im.convert('RGB'))
     assert max(high for _low, high in difference.getextrema()) <= 2
+
+
+def _tiff_page(orientation, mode='L', dpi=(72, 72)):
+    """Make a page without symmetry, and its settings for a TIFF."""
+    im = Image.new('L', (400, 200), 255)
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((0, 0, 60, 30), fill=0)
+    draw.rectangle((200, 100, 380, 120), fill=0)
+    tags = {ExifTags.Base.Orientation: orientation}
+    return im.convert(mode), dict(tiffinfo=tags, dpi=dpi)
+
+
+def _upright(im, orientation):
+    im = im.copy()
+    im.getexif()[ExifTags.Base.Orientation] = orientation
+    return ImageOps.exif_transpose(im)
+
+
+def _convert_tiff(input_image, outpdf):
+    """Convert a TIFF and return its pages, rendered at 72 dpi."""
+    check_ocrmypdf(
+        input_image,
+        outpdf,
+        '--output-type',
+        'pdf',
+        '--image-dpi',
+        '72',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pypdfium2.PdfDocument(outpdf) as pdf:
+        return [page.render().to_pil().convert('L') for page in pdf]
+
+
+def _assert_same_image(actual, expected):
+    assert actual.size == expected.size
+    difference = ImageChops.difference(actual, expected.convert('L'))
+    assert difference.getextrema()[1] <= 2
+
+
+@pytest.mark.parametrize('orientation', range(2, 9))
+def test_tiff_orientation(outdir, outpdf, orientation):
+    im, settings = _tiff_page(orientation, 'RGB')
+    input_image = outdir / 'turned.tif'
+    im.save(input_image, compression='tiff_lzw', **settings)
+
+    (page,) = _convert_tiff(input_image, outpdf)
+    _assert_same_image(page, _upright(im, orientation))
+
+
+@pytest.mark.parametrize(
+    'mode, compression',
+    [('1', 'group4'), ('1', 'group3'), ('L', None), ('L', 'tiff_lzw')],
+)
+def test_tiff_orientation_formats(outdir, outpdf, mode, compression):
+    im, settings = _tiff_page(6, mode)
+    input_image = outdir / 'turned.tif'
+    im.save(input_image, compression=compression, **settings)
+
+    (page,) = _convert_tiff(input_image, outpdf)
+    _assert_same_image(page, _upright(im, 6))
+
+
+def test_tiff_orientation_of_each_page(outdir, outpdf):
+    images = []
+    for orientation in (1, 6, 3):
+        im, settings = _tiff_page(orientation)
+        im.encoderinfo = settings
+        images.append(im)
+    input_image = outdir / 'pages.tif'
+    images[0].save(input_image, save_all=True, append_images=images[1:], dpi=(72, 72))
+    with Image.open(input_image) as saved:
+        saved.seek(1)
+        assert saved.getexif()[ExifTags.Base.Orientation] == 6
+
+    pages = _convert_tiff(input_image, outpdf)
+    assert len(pages) == 3
+    for page, im, orientation in zip(pages, images, (1, 6, 3), strict=True):
+        _assert_same_image(page, _upright(im, orientation))
+
+
+def test_tiff_orientation_nonsquare_resolution(outdir, outpdf):
+    im, settings = _tiff_page(6, dpi=(200, 100))
+    input_image = outdir / 'fax.tif'
+    im.save(input_image, compression='tiff_lzw', **settings)
+
+    check_ocrmypdf(
+        input_image,
+        outpdf,
+        '--output-type',
+        'pdf',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        # 400 pixels at 200 dpi and 200 pixels at 100 dpi are both 2 inches
+        assert pdf.pages[0].mediabox[2:] == pytest.approx([144, 144], abs=0.1)
 
 
 def test_img2pdf_fails(resources, no_outpdf):
