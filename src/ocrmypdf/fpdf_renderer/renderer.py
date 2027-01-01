@@ -23,7 +23,7 @@ from fpdf.enums import PDFResourceType, TextMode
 from fpdf.fonts import TTFFont
 from pikepdf import Matrix, Rectangle
 
-from ocrmypdf._scripts import is_hangul
+from ocrmypdf._scripts import is_cjk, is_unspaced
 from ocrmypdf.font import FontManager, MultiFontManager
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
@@ -1106,7 +1106,7 @@ class Fpdf2PdfRenderer:
 
         We should not insert spaces between adjacent words of such text.
         """
-        return self._is_cjk_only(text) and not any(is_hangul(c) for c in text)
+        return all(is_unspaced(char) for char in text)
 
     def _is_cjk_only(self, text: str) -> bool:
         """Check if text contains only CJK characters.
@@ -1120,31 +1120,7 @@ class Fpdf2PdfRenderer:
         Returns:
             True if text contains only CJK characters
         """
-        for char in text:
-            cp = ord(char)
-            # Check if character is in CJK ranges
-            if not (
-                0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
-                or 0x3400 <= cp <= 0x4DBF  # CJK Extension A
-                or 0x20000 <= cp <= 0x2A6DF  # CJK Extension B
-                or 0x2A700 <= cp <= 0x2B73F  # CJK Extension C
-                or 0x2B740 <= cp <= 0x2B81F  # CJK Extension D
-                or 0x2B820 <= cp <= 0x2CEAF  # CJK Extension E
-                or 0x2CEB0 <= cp <= 0x2EBEF  # CJK Extension F
-                or 0x30000 <= cp <= 0x3134F  # CJK Extension G
-                or 0x3040 <= cp <= 0x309F  # Hiragana
-                or 0x30A0 <= cp <= 0x30FF  # Katakana
-                or 0x31F0 <= cp <= 0x31FF  # Katakana Phonetic Extensions
-                or 0xAC00 <= cp <= 0xD7AF  # Hangul Syllables
-                or 0x1100 <= cp <= 0x11FF  # Hangul Jamo
-                or 0x3130 <= cp <= 0x318F  # Hangul Compatibility Jamo
-                or 0xA960 <= cp <= 0xA97F  # Hangul Jamo Extended-A
-                or 0xD7B0 <= cp <= 0xD7FF  # Hangul Jamo Extended-B
-                or 0x3000 <= cp <= 0x303F  # CJK Symbols and Punctuation
-                or 0xFF00 <= cp <= 0xFFEF  # Halfwidth and Fullwidth Forms
-            ):
-                return False
-        return True
+        return all(is_cjk(char) for char in text)
 
     def _render_debug_line_bbox(
         self,

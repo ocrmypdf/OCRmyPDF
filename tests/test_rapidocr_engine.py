@@ -488,6 +488,25 @@ class TestConversion:
         # Characters of scripts without spaces stay divided from each other
         assert [w.text for w in page.lines[0].words] == ['「서울」', '大', '韓민국']
 
+    def test_spaces_around_cjk_are_kept(self):
+        text = '地图 地图Python 3.12'
+        pieces = ['地', '图', '地', '图', 'Python', '3.12']
+        words = (
+            tuple(
+                (piece, 1.0, rect(100 + 90 * n, 100, 180 + 90 * n, 150))
+                for n, piece in enumerate(pieces)
+            ),
+        )
+        page = convert([rect(100, 100, 630, 150)], (text,), words, language='chi_sim')
+        line = page.lines[0].words
+        assert [w.text for w in line] == pieces
+        # Between words of other scripts, the renderer's rules suffice
+        assert [w.space_after for w in line] == [False, True, False, False, None, None]
+
+    def test_spaces_around_cjk_are_kept_without_word_boxes(self):
+        page = convert([rect(100, 100, 600, 150)], ('地图 地图 a b',))
+        assert [w.space_after for w in page.lines[0].words] == [True, True, None, None]
+
     def test_divided_word_is_joined_in_vertical_line(self):
         words = (
             (
