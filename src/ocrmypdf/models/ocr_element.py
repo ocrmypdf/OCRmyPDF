@@ -142,6 +142,14 @@ class OcrElement:
             (hOCR ``x_size``): x-height plus ascenders plus descenders
         x_descenders: Descender depth of the line in source pixels (hOCR
             ``x_descenders``), a positive distance below the baseline
+        space_after: Whether a space separates this word from the next word of
+            its line in reading order, which in right-to-left text is the word
+            to its left, and in text that runs down the page the word below.
+            True and False are for engines that know; None lets the PDF
+            renderer decide from the script and position of the words. It has
+            no effect on the last word of a line. Words that are not in a line
+            are grouped into rows by the renderer, so put words in lines for
+            this to be reliable.
     """
 
     ocr_class: str
@@ -183,6 +191,9 @@ class OcrElement:
     x_size: float | None = None
     x_descenders: float | None = None
 
+    # Word separation (for words)
+    space_after: bool | None = None
+
     def iter_by_class(self, *ocr_classes: str) -> list[OcrElement]:
         """Iterate over all descendants matching the given class(es).
 
@@ -220,12 +231,19 @@ class OcrElement:
         """Get the combined text of this element and all descendants.
 
         Returns:
-            Combined text content, with words separated by spaces
+            Combined text content, with words separated by spaces, except
+            after words whose ``space_after`` is False
         """
         if self.text:
             return self.text
-        texts = [child.get_text_recursive() for child in self.children]
-        return " ".join(t for t in texts if t)
+        combined = ""
+        separator = ""
+        for child in self.children:
+            text = child.get_text_recursive()
+            if text:
+                combined += separator + text
+                separator = "" if child.space_after is False else " "
+        return combined
 
     @property
     def words(self) -> list[OcrElement]:

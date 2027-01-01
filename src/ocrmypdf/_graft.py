@@ -937,6 +937,7 @@ class OcrGrafter:
     def _parse_hocr_pages(self) -> list[Fpdf2ParsedPage]:
         """Render all pages to multi-page PDF with shared fonts, then graft."""
         from ocrmypdf.hocrtransform.hocr_parser import HocrParser
+        from ocrmypdf.hocrtransform.word_breaks import apply_word_breaks
 
         log.debug(
             "Parsing %d pages with HocrParser",
@@ -952,6 +953,12 @@ class OcrGrafter:
             # Parse hOCR to OcrElement
             parser = HocrParser(page_info.hocr_path)
             ocr_tree = parser.parse()
+
+            # OCR engines write the page's plain text next to its hOCR
+            text_path = page_info.hocr_path.with_suffix('.txt')
+            if text_path.exists():
+                text = text_path.read_text(encoding='utf-8', errors='replace')
+                apply_word_breaks(ocr_tree, text)
 
             # Use DPI from hOCR (scan_res) which reflects actual rasterization DPI.
             # Fall back to pdfinfo DPI or VECTOR_PAGE_DPI for vector-only pages.

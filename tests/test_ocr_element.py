@@ -164,6 +164,26 @@ class TestOcrElement:
 
         assert line.get_text_recursive() == "Hello World"
 
+    @pytest.mark.parametrize(
+        ('spaces', 'expected'),
+        [
+            ([None, None, None], "a b c"),
+            ([True, True, True], "a b c"),
+            ([False, None, None], "ab c"),
+            ([None, False, False], "a bc"),
+        ],
+    )
+    def test_get_text_recursive_space_after(self, spaces, expected):
+        words = [
+            OcrElement(ocr_class=OcrClass.WORD, text=text, space_after=space)
+            for text, space in zip("abc", spaces, strict=True)
+        ]
+        lines = [OcrElement(ocr_class=OcrClass.LINE, children=words)] * 2
+        page = OcrElement(ocr_class=OcrClass.PAGE, children=lines)
+        assert lines[0].get_text_recursive() == expected
+        # The last word of a line does not run into the next line
+        assert page.get_text_recursive() == f"{expected} {expected}"
+
     def test_words_property(self):
         words = [
             OcrElement(ocr_class=OcrClass.WORD, text="a"),

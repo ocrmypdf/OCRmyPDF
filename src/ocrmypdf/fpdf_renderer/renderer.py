@@ -23,6 +23,7 @@ from fpdf.enums import PDFResourceType, TextMode
 from fpdf.fonts import TTFFont
 from pikepdf import Matrix, Rectangle
 
+from ocrmypdf._scripts import is_cjk, is_unspaced
 from ocrmypdf.font import FontManager, MultiFontManager
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
@@ -188,6 +189,7 @@ class WordRenderData:
     is_rtl: bool
     width: float = 0.0  # word length along the baseline, in points
     space_width: float = 0.0  # natural width of a space in the first run's font
+    space_after: bool | None = None
 
 
 @dataclass
@@ -716,6 +718,7 @@ class Fpdf2PdfRenderer:
                     is_rtl=word_is_rtl,
                     width=word_width_pt,
                     space_width=space_width,
+                    space_after=word.space_after,
                 )
             )
 
@@ -885,11 +888,9 @@ class Fpdf2PdfRenderer:
         """Emit a single BT block for the entire line using raw PDF operators.
 
         Writes all words in a single BT..ET block with relative Td positioning
-        and per-word Tz. Each non-last word gets a trailing space appended, with
-        Tz calculated so the rendered width of "word " spans from the current
-        word's start to the next word's start. This works around a poppler bug
-        where Tz is not carried across BT/ET boundaries, which affects all
-        poppler-based viewers and tools (Evince, pdftotext, etc.).
+        and per-word Tz. Infer word breaks from script and position unless the
+        engine supplied them. Using one text object works around a Poppler
+        bug where Tz is not carried across BT/ET boundaries.
 
         Args:
             pdf: FPDF instance
@@ -945,7 +946,7 @@ class Fpdf2PdfRenderer:
 
             # Use word_tz (fits word into its hOCR bbox) — Td handles
             # inter-word gaps, so Tz should not stretch to fill them,
-            # except between CJK words as described below.
+            # except between words without a space as described below.
             word_tz = word.word_tz
 
             # Decide whether the word gets a separating space
@@ -953,30 +954,48 @@ class Fpdf2PdfRenderer:
                 next_word = word_render_data[i + 1]
                 advance = next_word.x_baseline - word.x_baseline
 
-                both_cjk = self._is_cjk_only(word.text) and self._is_cjk_only(
+                both_unspaced = self._is_unspaced(word.text) and self._is_unspaced(
                     next_word.text
                 )
-                # Add a space for text extraction unless both are CJK. Words
-                # of a right-to-left line advance leftwards, so any change of
-                # position marks a word break (issue #1782).
-                separated = advance != 0 and not both_cjk
+                # Without word from the engine, add a space for text extraction
+                # unless both are in scripts written without spaces, such as
+                # Chinese and Japanese. Words of a right-to-left line advance
+                # leftwards, so any change of position marks a word break
+                # (issue #1782).
+                separated = word.space_after
+                if separated is None:
+                    separated = advance != 0 and not both_unspaced
                 space_on_left = advance < 0
-                # CJK words carry no separator, so stretch the word to
-                # meet the next one; otherwise extractors infer a space
-                # from the gap. Word boxes hug the ink, so punctuation
-                # leaves up to about an em of gap. Wider gaps are left
-                # alone, since they probably separate unrelated text.
-                gap = advance - word.width
-                if both_cjk and word.width > 0 and advance > 0 and gap <= 2 * font_size:
-                    word_tz = word.word_tz * advance / word.width
+                # How much of the line there is for this word, from the edge
+                # where it starts to the edge where the next one does
+                room = advance
+                if advance < 0:
+                    room = word.width - advance - next_word.width
+                if word.width > 0 and room > 0:
+                    if not separated and (advance > 0 or word.space_after is False):
+                        # Stretch the word to meet the next one; otherwise
+                        # extractors infer a space from the gap. Word boxes hug
+                        # the ink, so punctuation leaves up to about an em of
+                        # gap. Wider gaps are left alone, since they probably
+                        # separate unrelated text.
+                        if room - word.width <= 2 * font_size:
+                            word_tz *= room / word.width
+                    elif word.space_after:
+                        # Condense a word that leaves no room for the space;
+                        # otherwise some extractors disregard the space, since
+                        # the next word starts where this one ends. Do not
+                        # make a word that overlaps the next illegibly thin.
+                        needed = word.width + word.space_width * word_tz / 100
+                        if needed > room:
+                            word_tz *= max(room / needed, 0.5)
             else:
                 # Line-final words also need a trailing space, or extractors
                 # that skip positional analysis (pdfminer defaults, pypdf)
                 # join them to the next line's first word. Tesseract's own
-                # PDF renderer does the same. Skip for CJK, which must
-                # concatenate across lines without separators, and for
-                # whitespace-only words, which need no further separation.
-                separated = bool(word.text.strip()) and not self._is_cjk_only(word.text)
+                # PDF renderer does the same. Skip for Chinese and Japanese,
+                # which must concatenate across lines without separators, and
+                # for whitespace-only words, which need no further separation.
+                separated = bool(word.text.strip()) and not self._is_unspaced(word.text)
                 # Continue in the direction the line advances
                 if i > 0 and word.x_baseline != word_render_data[i - 1].x_baseline:
                     space_on_left = word.x_baseline < word_render_data[i - 1].x_baseline
@@ -990,6 +1009,9 @@ class Fpdf2PdfRenderer:
             # word to its right.
             space_on_left = separated and space_on_left
             start = word.x_baseline
+            if not is_last and advance < 0:
+                # The word starts at its right edge, which stays in place
+                start += word.width * (1 - word_tz / word.word_tz)
             if space_on_left:
                 start -= word.space_width * word_tz / 100
 
@@ -1079,11 +1101,18 @@ class Fpdf2PdfRenderer:
                     return f"({font.escape_text(mapped)}) Tj"
         return font.encode_text(text)
 
+    def _is_unspaced(self, text: str) -> bool:
+        """Check if text is only in scripts that have no spaces between words.
+
+        We should not insert spaces between adjacent words of such text.
+        """
+        return all(is_unspaced(char) for char in text)
+
     def _is_cjk_only(self, text: str) -> bool:
         """Check if text contains only CJK characters.
 
-        CJK scripts don't use spaces between words, so we should not insert
-        spaces between adjacent CJK words.
+        This includes Korean, which can be set vertically, but is written with
+        spaces: see _is_unspaced().
 
         Args:
             text: Text to check
@@ -1091,31 +1120,7 @@ class Fpdf2PdfRenderer:
         Returns:
             True if text contains only CJK characters
         """
-        for char in text:
-            cp = ord(char)
-            # Check if character is in CJK ranges
-            if not (
-                0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
-                or 0x3400 <= cp <= 0x4DBF  # CJK Extension A
-                or 0x20000 <= cp <= 0x2A6DF  # CJK Extension B
-                or 0x2A700 <= cp <= 0x2B73F  # CJK Extension C
-                or 0x2B740 <= cp <= 0x2B81F  # CJK Extension D
-                or 0x2B820 <= cp <= 0x2CEAF  # CJK Extension E
-                or 0x2CEB0 <= cp <= 0x2EBEF  # CJK Extension F
-                or 0x30000 <= cp <= 0x3134F  # CJK Extension G
-                or 0x3040 <= cp <= 0x309F  # Hiragana
-                or 0x30A0 <= cp <= 0x30FF  # Katakana
-                or 0x31F0 <= cp <= 0x31FF  # Katakana Phonetic Extensions
-                or 0xAC00 <= cp <= 0xD7AF  # Hangul Syllables
-                or 0x1100 <= cp <= 0x11FF  # Hangul Jamo
-                or 0x3130 <= cp <= 0x318F  # Hangul Compatibility Jamo
-                or 0xA960 <= cp <= 0xA97F  # Hangul Jamo Extended-A
-                or 0xD7B0 <= cp <= 0xD7FF  # Hangul Jamo Extended-B
-                or 0x3000 <= cp <= 0x303F  # CJK Symbols and Punctuation
-                or 0xFF00 <= cp <= 0xFFEF  # Halfwidth and Fullwidth Forms
-            ):
-                return False
-        return True
+        return all(is_cjk(char) for char in text)
 
     def _render_debug_line_bbox(
         self,

@@ -183,13 +183,19 @@ def _map_destination(
         xa, ya = map_point(float(dest[2]), float(dest[3]))
         xb, yb = map_point(float(dest[4]), float(dest[5]))
         dest[2:6] = [min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)]
-    elif len(dest) == 3 and dest[2] is not None:
-        # Viewers use 0 for the axis that these don't have, also after a turn.
-        # 0 can be outside the old page, but PDF.js ignores a negative /FitH.
-        if dest[1] in (Name.FitH, Name.FitBH):
-            dest[2] = max(0, map_point(0, float(dest[2]))[1])
-        elif dest[1] in (Name.FitV, Name.FitBV):
-            dest[2] = max(0, map_point(float(dest[2]), 0)[0])
+    elif len(dest) == 3 and dest[1] in (Name.FitH, Name.FitBH):
+        # A quarter turn makes a horizontal line vertical, even for a null top.
+        if dest[2] is not None:
+            x, y = map_point(0, float(dest[2]))
+            dest[2] = x if rotation % 180 else y
+        if rotation % 180:
+            dest[1] = Name.FitV if dest[1] == Name.FitH else Name.FitBV
+    elif len(dest) == 3 and dest[1] in (Name.FitV, Name.FitBV):
+        if dest[2] is not None:
+            x, y = map_point(float(dest[2]), 0)
+            dest[2] = y if rotation % 180 else x
+        if rotation % 180:
+            dest[1] = Name.FitH if dest[1] == Name.FitV else Name.FitBH
 
 
 def page_point_mapper(
