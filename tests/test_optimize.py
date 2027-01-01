@@ -452,6 +452,25 @@ def test_keeps_page_resources_used_by_type3_glyphs(
         assert resource_names(pdf.pages[0]) == {'/Font/F1', *kept}
 
 
+def test_keeps_all_page_resources_if_type3_glyph_is_unreadable(tmp_path):
+    """A glyph that can't be read may use anything."""
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page()
+        type3 = type3_font(pdf, b'')
+        type3.CharProcs.a.write(b'not compressed', filter=Name.FlateDecode)
+        page.Resources = Dictionary(
+            Font=Dictionary(F1=type3), XObject=Dictionary(X1=square_form(pdf))
+        )
+        page.Contents = pdf.make_stream(b'BT /F1 12 Tf 72 720 Td (A) Tj ET')
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, 1)
+
+    with pikepdf.open(out_pdf) as pdf:
+        assert resource_names(pdf.pages[0]) == {'/Font/F1', '/XObject/X1'}
+
+
 def test_removes_resources_only_unused_type3_glyphs_name(tmp_path):
     """Only the fonts that a page uses keep its resources."""
     in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
