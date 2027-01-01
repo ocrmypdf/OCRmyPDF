@@ -675,6 +675,52 @@ def test_watcher_accepts_long_inline_json_settings(data_dirs, watcher_log):
         proc.wait()
 
 
+@pytest.mark.parametrize('encoding', ['utf-8', 'utf-8-sig', 'utf-16'])
+def test_watcher_reads_unicode_settings_file(
+    data_dirs, watcher_log, tmp_path, encoding
+):
+    input_dir, output_dir, processed_dir, work_dir = data_dirs
+    title = 'Relatório de Inspeção'
+    settings = tmp_path / 'watcher.json'
+    settings.write_text(
+        json.dumps(
+            {'title': title, 'ocr_engine': 'none', 'output_type': 'pdf'},
+            ensure_ascii=False,
+        ),
+        encoding=encoding,
+    )
+
+    proc = _spawn_watcher(
+        input_dir,
+        output_dir,
+        processed_dir,
+        work_dir,
+        watcher_log,
+        env_extra={'OCR_JSON_SETTINGS': str(settings)},
+    )
+    try:
+        _wait_for(
+            lambda: (
+                proc.poll() is not None or WATCHING_MESSAGE in _read_log(watcher_log)
+            ),
+            "the watcher to start up or exit",
+            watcher_log,
+        )
+        assert proc.poll() is None, _read_log(watcher_log)
+        _wait_for_watch_live(input_dir, watcher_log)
+
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page()
+            pdf.save(tmp_path / 'blank.pdf')
+        shutil.move(tmp_path / 'blank.pdf', input_dir / 'blank.pdf')
+        _wait_for_log(watcher_log, 'OCR is done', "the PDF to be processed")
+    finally:
+        _stop_watcher(proc)
+
+    with pikepdf.open(output_dir / 'blank.pdf') as pdf:
+        assert pdf.docinfo[pikepdf.Name.Title] == title
+
+
 def test_watcher_rejects_plugin_in_data_dir(data_dirs, watcher_log):
     input_dir, output_dir, processed_dir, work_dir = data_dirs
     settings = json.dumps({'plugins': [str(input_dir / 'evil.py')]})

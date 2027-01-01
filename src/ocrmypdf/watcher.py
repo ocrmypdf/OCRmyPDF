@@ -516,7 +516,9 @@ def main(
         if ocr_json_settings and is_settings_file(ocr_json_settings):
             settings_path = Path(ocr_json_settings)
             assert_settings_file_safe(settings_path, data_dirs)
-            json_settings = json.loads(settings_path.read_text())
+            # As bytes, so that json detects UTF-8 or UTF-16. As text, Windows
+            # would decode the file with the ANSI code page.
+            json_settings = json.loads(settings_path.read_bytes())
         else:
             json_settings = json.loads(ocr_json_settings or '{}')
 
