@@ -71,6 +71,13 @@ def test_repair_docinfo_nuls_undecodable_key(caplog):
     assert 'malformed DocumentInfo' in caplog.text
 
 
+def test_repair_docinfo_nuls_adds_no_docinfo():
+    """Ghostscript reports an empty DocumentInfo block as an error in the file."""
+    with pikepdf.new() as pdf:
+        assert repair_docinfo_nuls(pdf) is False
+        assert pikepdf.Name.Info not in pdf.trailer
+
+
 @pytest.mark.parametrize('conversion_mode', ['explicit', 'implicit'])
 def test_repair_docinfo_nuls_removes_nuls(conversion_mode):
     pdf = pikepdf.Pdf.new(conversion_mode=conversion_mode)

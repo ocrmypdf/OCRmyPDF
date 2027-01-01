@@ -53,6 +53,11 @@ GS_JPEG_TRUNCATION_FIXED = Version('10.7.0')
 GS_TOUNICODE_MULTICHAR_FIRST = Version('10.5.0')
 GS_TOUNICODE_MULTICHAR_FIXED = Version('10.7.0')
 
+# Since 10.05.0, pdfwrite does not end a clipping path set by text (text rendering
+# modes 4 to 7) at the end of the page, so the next page can come out blank. Not
+# fixed upstream as of 10.08.1 and the development version of 2026-12-19.
+GS_TEXT_CLIP_FIRST = Version('10.5.0')
+
 # OcrOptions.extra_attrs key set when Ghostscript actually generated the PDF/A.
 # The truncation workarounds are only warranted when Ghostscript touched the file.
 GS_GENERATED_PDFA = '_ghostscript_generated_pdfa'
@@ -114,6 +119,17 @@ def tounicode_multichar_bug(gs_version: Version | None = None) -> bool:
     if gs_version is None:
         gs_version = version()
     return GS_TOUNICODE_MULTICHAR_FIRST <= gs_version < GS_TOUNICODE_MULTICHAR_FIXED
+
+
+def text_clip_bug(gs_version: Version | None = None) -> bool:
+    """Does this Ghostscript let a clip set by text affect the next page?
+
+    Args:
+        gs_version: Version to test, or None to probe the installed Ghostscript.
+    """
+    if gs_version is None:
+        gs_version = version()
+    return gs_version >= GS_TEXT_CLIP_FIRST
 
 
 def _ensure_log_filter_installed() -> None:
