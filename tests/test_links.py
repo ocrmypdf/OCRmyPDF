@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 James R. Barlow
+# SPDX-FileCopyrightText: 2027 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 """Tests that hyperlinks (Link annotations) survive OCR."""

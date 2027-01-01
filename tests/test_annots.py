@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2024 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Jonas Walti
 # SPDX-FileCopyrightText: 2026 linhongyu510
+# SPDX-FileCopyrightText: 2027 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations

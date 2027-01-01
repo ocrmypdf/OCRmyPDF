@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2024 James R. Barlow
 # SPDX-FileCopyrightText: 2026 linhongyu510
+# SPDX-FileCopyrightText: 2027 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 """OCRmyPDF PDF annotation cleanup."""
