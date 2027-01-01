@@ -146,6 +146,7 @@ def check_options_strip(options: OcrOptions) -> None:
         return
     incompatible = {
         '--deskew': options.deskew,
+        '--force-grayscale': options.force_grayscale,
         '--clean': options.clean,
         '--clean-final': options.clean_final,
         '--remove-background': options.remove_background,

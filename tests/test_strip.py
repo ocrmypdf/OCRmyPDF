@@ -63,9 +63,10 @@ def test_mode_strip_preserves_visible_text(resources, outpdf):
     assert PdfInfo(out, detailed_analysis=True)[0].has_text
 
 
-def test_mode_strip_rejects_image_processing_options(resources, no_outpdf):
+@pytest.mark.parametrize('option', ['--deskew', '--force-grayscale'])
+def test_mode_strip_rejects_image_processing_options(resources, no_outpdf, option):
     """Options requiring rasterization/OCR are rejected in strip mode."""
-    with pytest.raises(BadArgsError, match=r'--deskew'):
+    with pytest.raises(BadArgsError, match=option):
         run_ocrmypdf_api(
-            resources / 'graph_ocred.pdf', no_outpdf, '--mode', 'strip', '--deskew'
+            resources / 'graph_ocred.pdf', no_outpdf, '--mode', 'strip', option
         )
