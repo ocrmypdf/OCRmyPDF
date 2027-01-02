@@ -423,10 +423,12 @@ Things to know:
   (6.8 MB, Apache-2.0) says which way; an upside down page, or a sideways one
   the model is unsure of, is confirmed by reading the longest lines both ways
   up. A page is turned only when both agree, so upright charts, maps and
-  covers stay as they are. The model downloads from Hugging Face on first
-  use, into RapidOCR's model directory, or OCRmyPDF's user cache directory
-  if that cannot be written; without it, orientation is judged by reading
-  lines both ways up on every page, which takes a few seconds longer per page.
+  covers stay as they are. A page that the model takes for upright is left
+  alone without looking for its lines, which saves most of the time. The
+  model downloads from Hugging Face on first use, into RapidOCR's model
+  directory, or OCRmyPDF's user cache directory if that cannot be written;
+  without it, orientation is judged by reading lines both ways up on every
+  page, which takes a few seconds longer per page.
   Confidence is on Tesseract's scale, so `--rotate-pages-threshold` keeps its
   meaning: clear agreement scores about 27, and the default threshold of 14
   leaves doubtful pages alone. Lines that are upside down on an otherwise

@@ -1706,6 +1706,7 @@ class TestAngleClassifierDisabled:
         Image.new('L', (200, 100), 255).save(image, dpi=(300, 300))
         ocr = _RecordingOcr()
         _use_engine(monkeypatch, ocr)
+        monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda d: None)
         getattr(rapidocr_ocr.RapidOcrEngine, method)(image, _options())
         assert ocr.calls
         assert all(call.get('use_cls') is False for call in ocr.calls)
@@ -3213,6 +3214,25 @@ class TestOrientationModelFallback:
         monkeypatch.setattr(rapidocr_engine, '_mean_rec_score', no_recognition)
         found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
         assert found.angle == 270
+        assert found.confidence >= 14
+
+    def test_upright_page_skips_detection(self, monkeypatch, tmp_path):
+        from PIL import Image
+
+        image = tmp_path / 'page.png'
+        Image.new('L', (2550, 3300), 255).save(image, dpi=(300, 300))
+        monkeypatch.setattr(
+            rapidocr_ocr,
+            '_orientation_model',
+            lambda model_dir: lambda img: _direction(0, 0.9),
+        )
+
+        def no_engine(options):
+            raise AssertionError("RapidOCR should not be needed")
+
+        monkeypatch.setattr(rapidocr_ocr, '_engine_for', no_engine)
+        found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
+        assert found.angle == 0
         assert found.confidence >= 14
 
 
