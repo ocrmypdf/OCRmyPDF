@@ -252,6 +252,9 @@ def test_tesseract_crash_autorotate(resources, no_outpdf, caplog):
         resources / 'ccitt.pdf',
         no_outpdf,
         '-r',
+        # RapidOCR, if installed, would see that the page is upright
+        '--ocr-engine',
+        'tesseract',
         '--plugin',
         'tests/plugins/tesseract_crash.py',
     )

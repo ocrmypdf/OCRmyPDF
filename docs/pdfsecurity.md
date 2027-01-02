@@ -95,7 +95,8 @@ applies to OCRmyPDF too. In addition:
   :::
 
   Some OCR plugins need the network. RapidOCR downloads its model weights
-  the first time it runs; download them in advance
+  the first time it runs, also if it only helps Tesseract with
+  `--rotate-pages`; download them in advance
   (`python -m ocrmypdf.builtin_plugins.rapidocr_ocr download`), point
   `OCRMYPDF_RAPIDOCR_MODEL_DIR` at them, and then run without network
   access.

@@ -20,9 +20,12 @@ from pathlib import Path
 
 import pytest
 
+from ocrmypdf._exec import tesseract
 from ocrmypdf.builtin_plugins import rapidocr_ocr
+from ocrmypdf.builtin_plugins.tesseract_ocr import TesseractOcrEngine
 from ocrmypdf.exceptions import BadArgsError, MissingDependencyError
 from ocrmypdf.hocrtransform import BoundingBox, HocrParser, OcrClass
+from ocrmypdf.pluginspec import OrientationConfidence
 from ocrmypdf.rapidocr import engine as rapidocr_engine
 from ocrmypdf.rapidocr import models as rapidocr_models
 from ocrmypdf.rapidocr import orientation as rapidocr_orientation
@@ -3287,6 +3290,170 @@ class TestDocOrientationModelLive:
             result = model(page.rotate(turn, expand=True))
         assert result.angle == (360 - turn) % 360
         assert result.probability > 0.5
+
+
+class TestOrientationWithTesseract:
+    """RapidOCR helps Tesseract to judge page orientation, if it is installed."""
+
+    @staticmethod
+    def _options(*args):
+        from ocrmypdf.cli import get_options_and_plugins
+
+        return get_options_and_plugins(args=[*args, 'in.pdf', 'out.pdf'])[0]
+
+    @pytest.fixture
+    def page(self, tmp_path):
+        from PIL import Image
+
+        image = tmp_path / 'page.png'
+        Image.new('L', (3300, 2550), 255).save(image, dpi=(300, 300))
+        return image
+
+    @pytest.fixture
+    def answers(self, monkeypatch):
+        """What each judge of page orientation answers, and which were asked."""
+        answers = {
+            'model': (0, 0.25),
+            'tesseract': (0, 0.0),
+            'lines': (0, 0.0),
+            'asked': [],
+        }
+
+        def answer(judge, kind=OrientationConfidence):
+            answers['asked'].append(judge)
+            return kind(*answers[judge])
+
+        monkeypatch.setattr(rapidocr_ocr, '_import_rapidocr', lambda: None)
+        monkeypatch.setattr(
+            rapidocr_ocr,
+            '_orientation_model',
+            lambda model_dir: lambda image: answer('model', _direction),
+        )
+        monkeypatch.setattr(
+            rapidocr_ocr.RapidOcrEngine,
+            'get_orientation',
+            staticmethod(lambda input_file, options: answer('lines')),
+        )
+        monkeypatch.setattr(
+            tesseract, 'get_orientation', lambda *args, **kwargs: answer('tesseract')
+        )
+        return answers
+
+    def test_upright_page_needs_only_the_model(self, page, answers):
+        answers.update(model=(0, 0.9), tesseract=(180, 20.0))
+        found = TesseractOcrEngine.get_orientation(page, self._options())
+        assert found.angle == 0
+        assert found.confidence == pytest.approx(26)
+        assert answers['asked'] == ['model']
+
+    @pytest.mark.parametrize(
+        'model, by_tesseract, expected',
+        [
+            pytest.param((90, 0.9), (90, 6.0), (90, 32.0), id='agree'),
+            pytest.param((90, 0.9), (270, 6.0), (270, 6.0), id='disagree'),
+            pytest.param((90, 0.9), (270, 20.0), (270, 20.0), id='tesseract sure'),
+            pytest.param((0, 0.7), (180, 20.0), (180, 20.0), id='not sure of upright'),
+            pytest.param((0, 0.7), (0, 6.0), (0, 24.0), id='agree on upright'),
+        ],
+    )
+    def test_turned_page_needs_both(self, page, answers, model, by_tesseract, expected):
+        answers.update(model=model, tesseract=by_tesseract, lines=(90, 30.0))
+        found = TesseractOcrEngine.get_orientation(page, self._options())
+        assert found == pytest.approx(expected)
+        assert answers['asked'] == ['model', 'tesseract']
+
+    @pytest.mark.parametrize(
+        'by_tesseract, by_lines, expected',
+        [
+            pytest.param((0, 0.0), (270, 25.0), (270, 25.0), id='no answer'),
+            pytest.param((90, 1.5), (270, 25.0), (270, 25.0), id='guess'),
+            pytest.param((270, 1.5), (0, 0.0), (270, 1.5), id='no lines'),
+        ],
+    )
+    def test_lines_decide_if_tesseract_cannot(
+        self, page, answers, by_tesseract, by_lines, expected
+    ):
+        answers.update(model=(270, 0.9), tesseract=by_tesseract, lines=by_lines)
+        found = TesseractOcrEngine.get_orientation(page, self._options())
+        assert found == expected
+        assert answers['asked'] == ['model', 'tesseract', 'lines']
+
+    def test_tesseract_alone_if_selected(self, page, answers):
+        answers.update(model=(0, 0.9), tesseract=(270, 1.5))
+        options = self._options('--ocr-engine', 'tesseract')
+        assert TesseractOcrEngine.get_orientation(page, options) == (270, 1.5)
+        assert answers['asked'] == ['tesseract']
+
+    def test_tesseract_alone_if_not_installed(self, page, answers, monkeypatch, caplog):
+        def missing():
+            raise MissingDependencyError("not installed")
+
+        monkeypatch.setattr(rapidocr_ocr, '_import_rapidocr', missing)
+        answers['tesseract'] = (270, 1.5)
+        found = TesseractOcrEngine.get_orientation(page, self._options())
+        assert found == (270, 1.5)
+        assert answers['asked'] == ['tesseract']
+        assert not caplog.records
+
+    def test_tesseract_alone_without_the_model(self, page, answers, monkeypatch):
+        monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda model_dir: None)
+        answers['tesseract'] = (270, 1.5)
+        found = TesseractOcrEngine.get_orientation(page, self._options())
+        assert found == (270, 1.5)
+        assert answers['asked'] == ['tesseract']
+
+    def test_lines_cannot_be_found(self, page, answers, monkeypatch, caplog):
+        def broken(input_file, options):
+            raise MissingDependencyError("could not load its model")
+
+        monkeypatch.setattr(
+            rapidocr_ocr.RapidOcrEngine, 'get_orientation', staticmethod(broken)
+        )
+        answers.update(model=(270, 0.9), tesseract=(270, 1.5))
+        found = TesseractOcrEngine.get_orientation(page, self._options())
+        assert found == (270, 1.5)
+        assert 'could not load its model' in caplog.text
+
+    def test_language_rapidocr_cannot_read(self, page, monkeypatch):
+        configs = []
+        result = type('Result', (), {'boxes': TestOrientation.page(True, 20)})()
+
+        def get_engine(config):
+            configs.append(config)
+            return lambda img, **kw: result
+
+        monkeypatch.setattr(rapidocr_ocr, '_import_rapidocr', lambda: None)
+        monkeypatch.setattr(rapidocr_ocr, '_get_engine', get_engine)
+        monkeypatch.setattr(
+            rapidocr_ocr,
+            '_orientation_model',
+            lambda model_dir: lambda img: _direction(270, 0.9),
+        )
+        monkeypatch.setattr(
+            tesseract,
+            'get_orientation',
+            lambda *args, **kwargs: OrientationConfidence(0, 0.0),
+        )
+        found = TesseractOcrEngine.get_orientation(page, self._options('-l', 'heb'))
+        assert found.angle == 270
+        assert found.confidence >= 14
+        assert [c.rec for c in configs] == [rec_model_for_languages(['eng'])]
+
+    @needs_rapidocr
+    @pytest.mark.parametrize('dpi', [75, 150])
+    @pytest.mark.parametrize('turn', [0, 90, 180, 270])
+    def test_live(self, resources, tmp_path, turn, dpi):
+        from PIL import Image
+
+        _orientation_model_or_skip()
+        png = _rasterize(resources / 'cardinal.pdf', tmp_path / 'page.png')
+        turned = tmp_path / 'turned.png'
+        with Image.open(png) as page:
+            page.thumbnail((11 * dpi, 11 * dpi))
+            page.rotate(turn, expand=True).save(turned, dpi=(dpi, dpi))
+        found = TesseractOcrEngine.get_orientation(turned, self._options())
+        assert found.angle == (360 - turn) % 360
+        assert found.confidence >= 14
 
 
 class TestDownloadCommand:

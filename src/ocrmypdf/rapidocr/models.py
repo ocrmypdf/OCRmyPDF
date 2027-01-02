@@ -190,8 +190,8 @@ def _orientation_model_path(model_dir: Path | None = None) -> Path | None:
                 path = download_orientation_model(model_dir)
             except MissingDependencyError as e:
                 log.warning(
-                    f"{e} Judging page orientation by recognizing text instead, "
-                    f"which is slower. To download the model in advance, run: "
+                    f"{e} Judging page orientation without it, which is slower "
+                    f"or less reliable. To download the model in advance, run: "
                     f"{DOWNLOAD_COMMAND}"
                 )
                 path = None

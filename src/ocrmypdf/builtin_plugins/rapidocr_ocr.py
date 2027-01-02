@@ -6,7 +6,7 @@
 RapidOCR runs PaddleOCR's PP-OCR detection, line orientation and recognition
 models on ONNX Runtime. It is an optional dependency, installed with
 ``uv tool install 'ocrmypdf[rapidocr]'``, and is imported only when this
-engine is selected.
+engine is selected, or to help Tesseract judge page orientation.
 
 Usage:
     ocrmypdf --ocr-engine rapidocr input.pdf output.pdf
@@ -73,6 +73,7 @@ from ocrmypdf.rapidocr.models import (
     rapidocr_models_dir,
 )
 from ocrmypdf.rapidocr.orientation import (
+    MAX_MODEL_CONFIDENCE,
     ORIENTATION_MAX_SIDE_LEN,
     AxisVotes,
     PageAxis,
@@ -289,6 +290,48 @@ class RapidOcrEngine(OcrEngine):
             "RapidOCR cannot generate PDFs directly. "
             "Use --pdf-renderer fpdf2 instead of sandwich mode."
         )
+
+
+def quick_orientation(
+    input_file: Path, options: OcrOptions
+) -> OrientationConfidence | None:
+    """Judge page orientation by the page orientation model alone.
+
+    This takes a fraction of the time that either OCR engine needs, but the
+    model takes some upright pages for turned ones, so another OCR engine that
+    asks should confirm any turn.
+
+    Returns:
+        The model's judgement, or None if RapidOCR or the model is not available.
+    """
+    try:
+        _import_rapidocr()
+    except MissingDependencyError:
+        return None
+    model = _orientation_model(options.rapidocr.model_dir)
+    if model is None:
+        return None
+    direction = model(load_page_image(input_file).image)
+    return OrientationConfidence(
+        angle=direction.angle, confidence=MAX_MODEL_CONFIDENCE * direction.certainty
+    )
+
+
+def orientation_by_lines(
+    input_file: Path, options: OcrOptions
+) -> OrientationConfidence:
+    """Judge page orientation as RapidOcrEngine does, for another OCR engine.
+
+    Lines are read both ways up with the bundled recognition model, whatever
+    the language, so that no other model has to be downloaded.
+    """
+    try:
+        return RapidOcrEngine.get_orientation(
+            input_file, options.model_copy(update={'languages': ['eng']})
+        )
+    except MissingDependencyError as e:
+        log.warning(f"Judging page orientation without RapidOCR. {e}")
+        return OrientationConfidence(angle=0, confidence=0.0)
 
 
 def _selected(options) -> bool:

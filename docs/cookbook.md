@@ -71,6 +71,16 @@ of `2.0` will produce more rotations, and more false positives. Run with
 `-v1` to see the confidence level for each page to see if there may be a
 better value for your files.
 
+Tesseract is often unsure which way up a page is, especially if the page has
+little text, such as a letter or a form, or is a low resolution scan. If
+{ref}`RapidOCR <rapidocr-engine>` is installed, its page orientation model
+helps, also when Tesseract does the OCR. It looks at each page first, in a
+fraction of the time that Tesseract needs, and a page that it takes for
+upright is left alone. Any other page is turned if Tesseract finds the same,
+even if Tesseract alone would not be confident enough. Where Tesseract can
+hardly tell, RapidOCR decides by the lines of text on the page. To have
+Tesseract judge all pages alone, use `--ocr-engine tesseract`.
+
 If the page is \"just a little off horizontal\", like a crooked picture,
 then you want `--deskew`. `--rotate-pages` is for when the cardinal
 angle is wrong.
@@ -432,7 +442,9 @@ Things to know:
   Confidence is on Tesseract's scale, so `--rotate-pages-threshold` keeps its
   meaning: clear agreement scores about 27, and the default threshold of 14
   leaves doubtful pages alone. Lines that are upside down on an otherwise
-  upright page are not read correctly.
+  upright page are not read correctly. With Tesseract, `--rotate-pages` uses
+  the same model to find more of the turned pages, unless `--ocr-engine
+  tesseract` is given.
 - **Renderer.** Only the default fpdf2 renderer is supported;
   `--pdf-renderer sandwich` is rejected.
 - **Cost.** RapidOCR uses much more CPU and memory than Tesseract: roughly

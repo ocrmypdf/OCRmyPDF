@@ -207,6 +207,11 @@ class ModelOrientation:
     angle: int
     probability: float
 
+    @property
+    def certainty(self) -> float:
+        """The probability, rescaled from chance (0.25) to 1."""
+        return _clamp((self.probability - 0.25) / 0.75)
+
 
 @dataclass(frozen=True, slots=True)
 class AxisVotes:
@@ -338,7 +343,7 @@ def combine_orientation(
         or direction.probability < MIN_MODEL_PROBABILITY
     ):
         return no_decision
-    certainty = _clamp((direction.probability - 0.25) / 0.75)
+    certainty = direction.certainty
     if needs_recognition(votes, direction):
         if recognition is None or recognition.angle != direction.angle:
             return no_decision
