@@ -2700,10 +2700,11 @@ class TestDownscale:
         return image
 
     @pytest.mark.parametrize(
-        'method', ['generate_ocr', 'get_deskew', 'get_orientation']
+        'method, longest',
+        [('generate_ocr', 2000), ('get_deskew', 2000), ('get_orientation', 1280)],
     )
     def test_engine_never_sees_more_than_max_side_len(
-        self, monkeypatch, tmp_path, method
+        self, monkeypatch, tmp_path, method, longest
     ):
         ocr = _SizeRecordingOcr()
         _use_engine(monkeypatch, ocr)
@@ -2711,7 +2712,16 @@ class TestDownscale:
         image = self._page(tmp_path, 4400, 3400)
         getattr(rapidocr_ocr.RapidOcrEngine, method)(image, _options())
         assert ocr.sizes
-        assert all(max(size) == 2000 for size in ocr.sizes)
+        assert all(max(size) == longest for size in ocr.sizes)
+
+    def test_orientation_follows_smaller_max_side_len(self, monkeypatch, tmp_path):
+        ocr = _SizeRecordingOcr()
+        _use_engine(monkeypatch, ocr)
+        monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda d: None)
+        image = self._page(tmp_path, 4400, 3400)
+        options = _options('--rapidocr-max-side-len', '1000')
+        rapidocr_ocr.RapidOcrEngine.get_orientation(image, options)
+        assert ocr.sizes == [(1000, 773)]
 
     def test_follows_max_side_len_option(self, monkeypatch, tmp_path):
         ocr = _SizeRecordingOcr()
@@ -3179,7 +3189,7 @@ class TestOrientationModelFallback:
 
         image = tmp_path / 'page.png'
         Image.new('L', (2550, 3300), 255).save(image, dpi=(300, 300))
-        quads = TestOrientation.page(False, 20)
+        quads = TestOrientation.page(False, 12)
         result = type('Result', (), {'boxes': quads})()
         monkeypatch.setattr(
             rapidocr_ocr, '_engine_for', lambda options: lambda img, **kw: result

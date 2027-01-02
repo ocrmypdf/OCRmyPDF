@@ -22,6 +22,10 @@ from ocrmypdf.rapidocr.geometry import (
     _quad_dims,
 )
 
+#: Longest side of the page image that lines are found in to judge orientation.
+#: It shows which way they run as well as the larger image that text is read
+#: from, in less than half the time.
+ORIENTATION_MAX_SIDE_LEN = 1280
 #: Orientation is judged by recognizing this many of the longest lines both
 #: ways up, and needs at least ORIENTATION_MIN_LINES of them.
 ORIENTATION_LINES = 10

@@ -73,6 +73,7 @@ from ocrmypdf.rapidocr.models import (
     rapidocr_models_dir,
 )
 from ocrmypdf.rapidocr.orientation import (
+    ORIENTATION_MAX_SIDE_LEN,
     AxisVotes,
     PageAxis,
     axis_votes,
@@ -210,7 +211,8 @@ class RapidOcrEngine(OcrEngine):
             log.debug(f"Orientation: {direction}")
             return combine_orientation(AxisVotes(along=1.0, sideways=0.0), direction)
         engine = _engine_for(options)
-        quads = _ocr(engine, image, options.rapidocr.max_side_len, rec=False).boxes
+        max_side_len = min(options.rapidocr.max_side_len, ORIENTATION_MAX_SIDE_LEN)
+        quads = _ocr(engine, image, max_side_len, rec=False).boxes
         votes = axis_votes(quads, image.size)
         if page_axis(votes) is PageAxis.UNCLEAR:
             log.debug(f"Orientation: {votes}; too few lines, or lines both ways")
