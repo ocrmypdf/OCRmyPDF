@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Ludovic Berset
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -171,6 +172,23 @@ def test_image_too_large_pdf(monkeypatch, resources, outdir):
     assert Path(outdir / 'txt.txt').read_text() == '[skipped page]'
     if os.name != 'nt':  # different semantics
         assert Path(outdir / 'pdf.pdf').stat().st_size == 0
+
+
+def test_image_too_large_deskew(monkeypatch, resources):
+    def dummy_run(args, *, env=None, **kwargs):
+        raise subprocess.CalledProcessError(1, 'tesseract', output=b'Image too large')
+
+    monkeypatch.setattr(tesseract, 'run', dummy_run)
+    assert tesseract.get_deskew(resources / 'crom.png', ['eng'], None, 180.0) == 0.0
+
+
+def test_other_error_deskew(monkeypatch, resources):
+    def dummy_run(args, *, env=None, **kwargs):
+        raise subprocess.CalledProcessError(1, 'tesseract', output=b'Some other error')
+
+    monkeypatch.setattr(tesseract, 'run', dummy_run)
+    with pytest.raises(tesseract.SubprocessOutputError):
+        tesseract.get_deskew(resources / 'crom.png', ['eng'], None, 180.0)
 
 
 def test_timeout(caplog):

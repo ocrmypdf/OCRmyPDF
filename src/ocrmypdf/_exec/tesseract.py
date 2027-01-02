@@ -289,8 +289,8 @@ def get_deskew(
     except CalledProcessError as e:
         tesseract_log_output(e.stdout)
         tesseract_log_output(e.stderr)
-        if _is_empty_page_error(e):
-            # Not enough info for a skew angle
+        if _is_empty_page_error(e) or b'Image too large' in e.output:
+            # No skew angle available, leave the page as it is
             return 0.0
         raise SubprocessOutputError() from e
 
