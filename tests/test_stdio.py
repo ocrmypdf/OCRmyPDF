@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2027 CR4ZYJZ
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -52,6 +53,21 @@ def test_stdout(ocrmypdf_exec, resources, outpdf, stdout_name):
         run(p_args, stdout=output_stream, stderr=PIPE, stdin=DEVNULL, check=True)
 
     assert check_pdf(output_file)
+
+
+def test_sidecar_only_stdout(resources, outtxt):
+    args = ('--output-type=none', '--plugin', 'tests/plugins/tesseract_cache.py')
+    source = resources / 'ccitt.pdf'
+
+    saved = run_ocrmypdf(source, '-', *args, '--sidecar', outtxt, text=False)
+    assert saved.returncode == 0, saved.stderr
+    assert not saved.stdout
+    assert b'Output sent to stdout' not in saved.stderr
+
+    streamed = run_ocrmypdf(source, '-', *args, '--sidecar', '-', text=False)
+    assert streamed.returncode == 0, streamed.stderr
+    assert b'the' in streamed.stdout
+    assert streamed.stdout == outtxt.read_bytes()
 
 
 def test_stdout_protected_from_pollution(ocrmypdf_exec, resources, outpdf):

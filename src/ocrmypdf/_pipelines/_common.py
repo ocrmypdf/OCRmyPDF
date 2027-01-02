@@ -579,6 +579,9 @@ def report_output_pdf(
     *,
     plugin_manager: OcrmypdfPluginManager,
 ) -> ExitCode:
+    if options.output_type == 'none':
+        return ExitCode.ok
+
     destination = options.output_target
     if destination.is_stdio:
         log.info("Output sent to stdout")

@@ -119,19 +119,21 @@ use a program like Poppler\'s `pdftotext` or `pdfgrep`.
 ### Produce OCR text without a PDF
 
 Use `--output-type=none` with an explicit `--sidecar` filename. The
-command still requires an output argument. On Linux and macOS, use
-`/dev/null` for that argument:
+command still requires an output argument, so use `-` as a placeholder.
+This saves the recognized text in `output.txt` and produces no PDF.
 
 ```bash
-ocrmypdf --sidecar output.txt --output-type=none input.pdf /dev/null
+ocrmypdf --sidecar output.txt --output-type=none input.pdf -
 ```
 
-On Windows, use `nul` instead of `/dev/null`.
+To write the text to stdout, also use `-` as the sidecar filename.
 
-Only the sidecar is saved. If you use `-` as the output argument instead,
-redirect stdout away from the terminal; OCRmyPDF checks for a terminal
-even when PDF output is disabled. The sidecar contains newly recognized
-OCR text, not text that was already present in the input PDF.
+```bash
+ocrmypdf --sidecar - --output-type=none input.pdf -
+```
+
+The sidecar contains only newly recognized OCR text. It omits text that
+was already present in the input PDF.
 
 ### OCR images, not PDFs
 

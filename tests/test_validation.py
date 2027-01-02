@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2027 CR4ZYJZ
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -174,6 +175,12 @@ def test_pillow_max_image_pixels_not_overridden_when_unset():
 def test_output_tty():
     with patch('sys.stdout.isatty', return_value=True), pytest.raises(BadArgsError):
         vd.check_requested_output_file(make_opts(output_file='-'))
+
+
+def test_no_pdf_output_to_tty():
+    opts = make_opts(output_file='-', output_type='none', sidecar='out.txt')
+    with patch('sys.stdout.isatty', return_value=True):
+        vd.check_requested_output_file(opts)
 
 
 def test_report_file_size(tmp_path, caplog):
@@ -398,6 +405,14 @@ def test_sidecar_stdout_with_stdin_input_allowed():
 def test_sidecar_and_output_both_stdout_rejected():
     """Output PDF and sidecar cannot both use stdout."""
     opts = make_opts(input_file='in.pdf', output_file='-', sidecar='-')
+    with pytest.raises(BadArgsError, match=r'--sidecar file must be different'):
+        vd.check_options_sidecar(opts)
+
+
+def test_sidecar_cannot_overwrite_input_without_pdf_output():
+    opts = make_opts(
+        input_file='in.pdf', output_file='-', output_type='none', sidecar='./in.pdf'
+    )
     with pytest.raises(BadArgsError, match=r'--sidecar file must be different'):
         vd.check_options_sidecar(opts)
 
