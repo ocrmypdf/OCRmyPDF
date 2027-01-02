@@ -20,6 +20,12 @@ place following the PDF 2.0 specification (ISO 32000-2:2020):
   processor shall treat the box as its intersection with the media box." We
   clamp to that intersection, or discard the sub-box (so it inherits the
   MediaBox) when the intersection is empty (issue #1400).
+- **Malformed sub-box**: a crop, trim, bleed or art box that is not four
+  finite numbers (a non-numeric coordinate, the wrong number of elements, or
+  not an array at all) cannot be interpreted. We discard it, so it inherits
+  the MediaBox, rather than letting it crash later processing. The MediaBox
+  itself is left alone: qpdf already repairs a malformed one when it reads
+  or writes the file.
 
 A rectangle is treated as empty when its width or height is ``<= 0``; PDF 2.0
 permits zero-dimension rectangles and defines no minimum page size, so no other
@@ -50,8 +56,10 @@ class BoxRepair:
         kind: One of ``"reordered"`` (reversed corners normalized; lossless),
             ``"recoded"`` (non-numeric/exponential coordinate coerced),
             ``"clamped"`` (sub-box clamped to the MediaBox), ``"discarded"``
-            (sub-box removed because its MediaBox intersection was empty), or
-            ``"degenerate_mediabox"`` (MediaBox has zero width or height).
+            (sub-box removed because its MediaBox intersection was empty),
+            ``"discarded_malformed"`` (sub-box removed because it was not
+            four finite numbers), or ``"degenerate_mediabox"`` (MediaBox
+            has zero width or height).
     """
 
     box: str
@@ -175,8 +183,14 @@ def repair_page_boxes(page: pikepdf.Page) -> list[BoxRepair]:
         try:
             sub_result = _read_box(list(page.obj[name]))
         except (TypeError, RuntimeError):
-            continue
+            sub_result = None
         if sub_result is None:
+            # Not four finite numbers, so it cannot be interpreted. Discard
+            # it so the box inherits the MediaBox, instead of leaving a
+            # value that crashes later processing (for example PdfInfo
+            # converting the CropBox to floats).
+            del page.obj[name]
+            repairs.append(BoxRepair(box, 'discarded_malformed'))
             continue
         values = sub_result.values
         if sub_result.reordered:
@@ -210,6 +224,10 @@ _KIND_MESSAGES: dict[str, _KindMessage] = {
         '{box} lies outside the MediaBox and was discarded; '
         'the full page will be shown',
     ),
+    'discarded_malformed': _KindMessage(
+        logging.WARNING,
+        '{box} was malformed and was discarded; the full page will be shown',
+    ),
     'clamped': _KindMessage(
         logging.WARNING,
         '{box} extended beyond the MediaBox and was clamped to it',
@@ -230,7 +248,7 @@ _KIND_MESSAGES: dict[str, _KindMessage] = {
 }
 
 # Kinds that change page appearance and warrant manual review of the output.
-_INSPECT_KINDS = frozenset({'discarded', 'clamped', 'recoded'})
+_INSPECT_KINDS = frozenset({'discarded', 'discarded_malformed', 'clamped', 'recoded'})
 _INSPECT = ' Please visually inspect the output PDF.'
 
 
