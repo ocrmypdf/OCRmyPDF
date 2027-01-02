@@ -82,22 +82,25 @@ def _check_jpeg(data: bytes) -> None:
         im.load()
 
 
+def _load_jpx(data: bytes, reduce: int) -> None:
+    with Image.open(io.BytesIO(data)) as im:
+        if not isinstance(im, Jpeg2KImageFile):
+            raise ValueError("JPXDecode stream is not JPEG 2000 data")
+        im.reduce = reduce
+        im.load()
+
+
 def _check_jpx(data: bytes) -> None:
     """Decode the JPEG 2000 image at reduced resolution.
 
     A codestream with fewer resolution levels than the reduction cannot be
-    decoded reduced, so it is decoded at full resolution before being called
-    damaged.
+    decoded reduced, nor can an image so small that no pixels would be left, so
+    it is decoded at full resolution before being called damaged.
     """
     try:
-        with Image.open(io.BytesIO(data)) as im:
-            if not isinstance(im, Jpeg2KImageFile):
-                raise ValueError("JPXDecode stream is not JPEG 2000 data")
-            im.reduce = 5
-            im.load()
-    except OSError:
-        with Image.open(io.BytesIO(data)) as im:
-            im.load()
+        _load_jpx(data, reduce=5)
+    except (OSError, ValueError):
+        _load_jpx(data, reduce=0)
 
 
 def _check_bilevel(stream: pikepdf.Stream) -> None:

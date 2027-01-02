@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Ludovic Berset
+# SPDX-FileCopyrightText: 2027 gggodlin
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -16,13 +17,13 @@ from ocrmypdf._stream_check import check_streams
 from ocrmypdf.helpers import check_pdf
 
 
-def _noise_image() -> Image.Image:
-    return Image.effect_noise((256, 256), 64).convert('RGB')
+def _noise_image(size: tuple[int, int] = (256, 256)) -> Image.Image:
+    return Image.effect_noise(size, 64).convert('RGB')
 
 
-def _encoded(fmt: str) -> bytes:
+def _encoded(fmt: str, size: tuple[int, int] = (256, 256)) -> bytes:
     buf = io.BytesIO()
-    _noise_image().save(buf, fmt)
+    _noise_image(size).save(buf, fmt)
     return buf.getvalue()
 
 
@@ -123,6 +124,35 @@ def test_damaged_streams_are_reported(make_data, filters):
     assert len(problems) == 1
     objgen = pdf.pages[0].Resources.XObject.Im0.objgen
     assert f'{objgen[0]} {objgen[1]} R' in problems[0]
+
+
+# Reduced to 1/32, a side of fewer than 16 pixels has no pixels left
+jpx_sizes = pytest.mark.parametrize(
+    'size',
+    [(15, 200), (200, 15), (15, 15), (2, 1851), (16, 200), (16, 16)],
+    ids=str,
+)
+
+
+@needs_jpx
+@jpx_sizes
+def test_small_jpx_passes(size):
+    assert check_streams(_pdf_with(_encoded('JPEG2000', size), ['/JPXDecode'])) == []
+
+
+@needs_jpx
+@jpx_sizes
+def test_damaged_small_jpx_is_reported(size):
+    data = _truncated(_encoded('JPEG2000', size))
+    assert len(check_streams(_pdf_with(data, ['/JPXDecode']))) == 1
+
+
+@needs_jpx
+@pytest.mark.parametrize('size', [(8, 8), (256, 256)])
+def test_jpx_stream_in_another_format_is_reported(size):
+    problems = check_streams(_pdf_with(_encoded('PNG', size), ['/JPXDecode']))
+    assert len(problems) == 1
+    assert 'not JPEG 2000' in problems[0]
 
 
 @pytest.mark.parametrize('name', ['ccitt.pdf', 'jbig2.pdf', 'jbig2_baddevicen.pdf'])
