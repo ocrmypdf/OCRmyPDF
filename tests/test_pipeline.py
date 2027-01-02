@@ -356,11 +356,24 @@ def test_select_device_1bit_palette(tmp_path, base, palette, device):
             '[/DeviceN [/Black] /DeviceGray << /FunctionType 4 >>]',
             GhostscriptRasterDevice.PNGMONOD,
         ),
+        (
+            '[/DeviceN [/Orange] /DeviceRGB << /FunctionType 4 >>]',
+            GhostscriptRasterDevice.PNG16M,
+        ),
+        (
+            '[/Separation /Black /DeviceGray << /FunctionType 4 >>]',
+            GhostscriptRasterDevice.PNGMONOD,
+        ),
+        (
+            '[/Separation /Orange /DeviceRGB << /FunctionType 4 >>]',
+            GhostscriptRasterDevice.PNG16M,
+        ),
+        ('[/Separation]', GhostscriptRasterDevice.PNG16M),  # incomplete
         ('/DeviceGray', GhostscriptRasterDevice.PNGMONOD),
     ],
 )
 def test_select_device_1bit_channels(tmp_path, colorspace, device):
-    """One bit in each of several channels is not black and white."""
+    """One bit per channel, or of a spot color, is not black and white."""
     pdf = pikepdf.Pdf.new()
     pdf.add_blank_page(page_size=(72, 72))
     image = pikepdf.Stream(pdf, b'\xf0' * 32)
