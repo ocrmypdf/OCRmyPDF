@@ -356,10 +356,9 @@ def orientation_model_input(image: Image.Image) -> Any:
     """
     import numpy as np
 
-    rgb = image.convert('RGB')
-    width, height = rgb.size
+    width, height = image.size
     scale = ORIENTATION_RESIZE_SHORT / min(width, height)
-    resized = rgb.resize(
+    resized = image.resize(
         (max(1, round(width * scale)), max(1, round(height * scale))),
         Image.Resampling.LANCZOS,
         reducing_gap=3.0,
@@ -367,7 +366,7 @@ def orientation_model_input(image: Image.Image) -> Any:
     left = (resized.width - ORIENTATION_CROP) // 2
     top = (resized.height - ORIENTATION_CROP) // 2
     cropped = resized.crop((left, top, left + ORIENTATION_CROP, top + ORIENTATION_CROP))
-    pixels = np.asarray(cropped, dtype=np.float32) / 255.0
+    pixels = np.asarray(cropped.convert('RGB'), dtype=np.float32) / 255.0
     mean = np.array(_IMAGENET_MEAN, dtype=np.float32)
     std = np.array(_IMAGENET_STD, dtype=np.float32)
     return ((pixels - mean) / std).transpose(2, 0, 1)[None].astype(np.float32)
