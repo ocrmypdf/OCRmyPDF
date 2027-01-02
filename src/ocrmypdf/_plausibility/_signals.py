@@ -151,6 +151,20 @@ _LEADER = re.compile(r'[.\-_·…]{3,}')
 _REPEAT = re.compile(r'([^\W\d_])\1{3,}')
 
 
+def _belongs_in_word(char: str) -> bool:
+    """Whether a character may stand inside a word.
+
+    Many scripts spell words with combining marks and joiners, which are
+    neither letters nor digits.
+    """
+    return (
+        char.isalnum()
+        or char in _INTERIOR_OK
+        or char in _ALLOWED_FORMAT
+        or unicodedata.category(char).startswith('M')
+    )
+
+
 def _strip_wrapping(text: str) -> str:
     start, end = 0, len(text)
     while start < end and text[start] in _LEADING:
@@ -216,7 +230,7 @@ def shape(token: Token) -> float:
     if relapses:
         score -= 1.0
 
-    odd = sum(1 for c in core[1:-1] if not (c.isalnum() or c in _INTERIOR_OK))
+    odd = sum(1 for c in core[1:-1] if not _belongs_in_word(c))
     if unicodedata.category(core[0]).startswith('M'):
         odd += 1  # a combining mark with nothing to combine with
     if odd:

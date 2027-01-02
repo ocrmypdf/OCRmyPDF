@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from ocrmypdf._plausibility._ngram import Lexicon, NgramModel
+from ocrmypdf._plausibility._ngram import Lexicon, NgramModel, letter_runs
 from ocrmypdf._plausibility._signals import (
     Token,
     confidence,
@@ -101,6 +101,23 @@ class TestShape:
     )
     def test_sign_letters_are_not_a_script_mix(self, word):
         assert shape(Token(word)) > 0
+
+    @pytest.mark.parametrize(
+        'word',
+        [
+            'हिन्दी',  # Devanagari vowel signs and virama
+            'ครับ',  # Thai vowel above its consonant
+            'العَرَبِيَّة',  # Arabic with the vowels written out
+            'שָׁלוֹם',  # Hebrew with points
+            'cafe\u0301s',  # decomposed accent
+            'می\u200cخواهم',  # Persian with a zero width non-joiner
+        ],
+    )
+    def test_marks_and_joiners_inside_a_word_are_ordinary(self, word):
+        assert shape(Token(word)) > 0
+
+    def test_mark_without_a_letter_is_negative(self):
+        assert shape(Token('\u0301word')) < 0
 
     @pytest.mark.parametrize(
         'number',
@@ -264,6 +281,18 @@ class TestNgram:
 
     def test_case_insensitive(self, model):
         assert model.llr('THERE') == pytest.approx(model.llr('there'))
+
+    @pytest.mark.parametrize(
+        ('word', 'runs'),
+        [
+            ('हिन्दी', ['हिन्दी']),
+            ('ครับ', ['ครับ']),
+            ('İstanbul', ['i\u0307stanbul']),  # lowercase İ is i and a combining dot
+            ("l'été", ['l', 'été']),
+        ],
+    )
+    def test_marks_stay_with_their_letters(self, word, runs):
+        assert letter_runs(word) == runs
 
     def test_roundtrip(self, model, tmp_path):
         path = tmp_path / 'model.json.gz'

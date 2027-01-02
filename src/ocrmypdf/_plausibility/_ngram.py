@@ -51,7 +51,7 @@ _LETTER_RUN = re.compile(r'[^\W\d_]+')
 # Word lists and text write the apostrophe either way: l'été, l’été
 _APOSTROPHE = str.maketrans('’', "'")
 # Increase when the model or its cached files change form, to build them again
-_FORMAT = 1
+_FORMAT = 2
 
 
 def _normalize(word: str) -> str:
@@ -60,7 +60,12 @@ def _normalize(word: str) -> str:
 
 def letter_runs(word: str) -> list[str]:
     """Runs of letters (and their combining marks) in a word, normalized."""
-    return _LETTER_RUN.findall(_normalize(word))
+    word = _normalize(word)
+    if word.isalpha():
+        return [word]
+    # \w does not match combining marks, so a letter stands in for each of them
+    letters = ''.join('a' if unicodedata.category(c)[0] == 'M' else c for c in word)
+    return [word[m.start() : m.end()] for m in _LETTER_RUN.finditer(letters)]
 
 
 class NgramModel:
