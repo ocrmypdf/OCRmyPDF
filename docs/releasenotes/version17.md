@@ -26,6 +26,10 @@
   still being written, and then delete or archive the original. The new setting
   `OCR_SETTLE_SECONDS` changes the wait. The log now explains why a file is not
   processed yet. Thanks @Hexay.
+- A settings file for the folder watcher (`OCR_JSON_SETTINGS`) must now be saved
+  as UTF-8 or UTF-16 on Windows too. Before, accented letters in a UTF-8 file
+  were garbled there, and a file with a byte-order mark stopped the watcher.
+  Thanks @Marcello00921.
 - With `--oversample`, the visible page is no longer enlarged when `--deskew`
   or `--clean-final` replaces it. Only the image for OCR is. `--force-ocr`
   still uses the oversampled image in the output. Thanks @Surfire.
@@ -51,9 +55,17 @@
 - Headings, captions and other lines outside paragraphs in an hOCR file, and
   lines marked `ocrx_line`, are no longer left out of the output PDF. Thanks
   @linhongyu510 and @404rez.
+- Words outside any line in an hOCR file are no longer left out when the page also
+  has lines. Thanks @linhongyu510.
+- With `--output-type pdf`, text in some Type 3 fonts no longer disappears from
+  the page. Thanks @medricz.
 
 **Fixes: redoing OCR**
 
+- `--redo-ocr` and `--mode strip` now also replace or remove OCR text that is
+  hidden under the scan instead of being marked as invisible, as in files from
+  some versions of ABBYY FineReader and from OCRmyPDF v2.2 and earlier. The scan
+  must be an opaque image that covers the whole page. Thanks @palindromeRice.
 - `--redo-ocr` now hides existing text from OCR in the right place in PDFs
   whose fonts have misleading metrics. Before, parts of the text were
   recognized again. {issue}`1038` Thanks @emre1e for the report and
@@ -66,6 +78,10 @@
 
 **Fixes: images and optimization**
 
+- PDF/A conversion with Ghostscript 10.05 and later no longer leaves a page blank,
+  or fails, when the page before it ends with text used as a clipping path, as
+  in some OCR text layers. Thanks @medricz.
+- TIFF pages with an orientation tag are no longer turned twice. Thanks @Rachi40.
 - Color images with 1 bit per color channel are no longer made unreadable by
   optimization, and keep their colors when the page is replaced by an image.
   Thanks @himavanthkar.
@@ -85,17 +101,25 @@
   sheet is now kept. Thanks @Bembaby.
 - Very thin images no longer cause an error when they are reduced in size for
   OCR. Thanks @Ayushdevo.
+- A JBIG2 image in a DeviceN or Separation color space no longer causes an error
+  after the output is written. This began in v17.13.0. Thanks @ludzerr.
+- The default `--optimize 1` is faster and needs less temporary disk space for
+  losslessly compressed color and gray images. Thanks @thejesh23.
 
 **Other fixes**
 
 - When a page is replaced by an image, links that fit the page's width or height
   to the window now still lead to the same spot. Thanks @linhongyu510.
+- When a page is replaced by an image, bookmarks and named destinations now
+  still lead to the same spot. Thanks @medricz.
 - Links to destinations in the older `/Dests` dictionary are no longer disabled
   when the PDF also has a destination name tree. Thanks @linhongyu510.
 - `/dev/stdout` works again as the output file or sidecar. Since v17.8.0, the
   output went to stderr. Thanks @hichembenamara.
 - File descriptor paths, such as `/dev/fd/3`, work again as the output file or
   sidecar. Since v17.14.0, they received nothing. Thanks @hichembenamara.
+- Ghostscript's error messages are no longer lost when it exits immediately.
+  Thanks @karthikodes.
 - On Windows, OCRmyPDF no longer fails to start when the path of Tesseract's
   language data has characters outside ASCII and Python is in UTF-8 mode. Thanks
   @jayjay9191.
