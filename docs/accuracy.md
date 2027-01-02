@@ -233,10 +233,10 @@ as. If you add languages in an image of your own, build their models there
 too (see {doc}`docker`). Otherwise, a container running as a user other than
 `app` builds the model of each added language on every run.
 
-The Snap package includes every Tesseract language, too many to build in
-advance, so it builds each language's model the first time it is used. The
-models are kept in `~/snap/ocrmypdf/common/.cache`, so they survive updates
-of the snap.
+The Snap package includes only English and orientation language data and
+downloads other language packs on first use, so it builds each language's
+model the first time it is used. The models are kept in
+`~/snap/ocrmypdf/common/.cache`, so they survive updates of the snap.
 
 ## Using it from Python
 

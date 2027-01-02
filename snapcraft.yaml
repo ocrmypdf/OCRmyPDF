@@ -12,8 +12,10 @@ description: |
   OCRmyPDF adds an optical character recognition (OCR) text layer to scanned
   PDF files, allowing them to be searched or copy-pasted.
 
-  This snap bundles Tesseract with all language packs, Ghostscript, jbig2enc,
-  pngquant and unpaper.
+  This snap bundles Tesseract with English and orientation language data,
+  Ghostscript, jbig2enc, pngquant and unpaper. Other Tesseract language packs
+  are downloaded automatically the first time they are used and kept in
+  ~/snap/ocrmypdf/common/tessdata.
 
   Because the snap is strictly confined, it can only access files in your home
   folder and on removable media. For other locations, use stdin and stdout:
@@ -37,7 +39,15 @@ apps:
     # the bare interpreter without the venv's site-packages.
     command: bin/python3 -m ocrmypdf
     environment:
-      TESSDATA_PREFIX: $SNAP/usr/share/tesseract-ocr/5/tessdata
+      # Tesseract's language data lives in a writable directory that survives
+      # snap refreshes. The data staged in the snap is linked into it at
+      # startup, and languages requested with -l are downloaded on first use.
+      TESSDATA_PREFIX: $SNAP_USER_COMMON/tessdata
+      OCRMYPDF_TESSDATA_BUNDLED_DIR: $SNAP/usr/share/tesseract-ocr/5/tessdata
+      OCRMYPDF_DOWNLOAD_LANGUAGES: "1"
+      # Verify language pack downloads against the staged CA certificates.
+      SSL_CERT_FILE: $SNAP/etc/ssl/certs/ca-certificates.crt
+      SSL_CERT_DIR: $SNAP/etc/ssl/certs
       GS_LIB: $SNAP/usr/share/ghostscript/current/Resource/Init
       GS_FONTPATH: $SNAP/usr/share/ghostscript/current/Resource/Font
       # Models behind the estimate of OCR accuracy are built for each language
@@ -46,6 +56,7 @@ apps:
       XDG_CACHE_HOME: $SNAP_USER_COMMON/.cache
     plugs:
       - home
+      - network
       - removable-media
       - shm
 
@@ -63,6 +74,7 @@ parts:
     build-packages:
       - git
     stage-packages:
+      - ca-certificates
       - libpython3.14-minimal
       - libpython3.14-stdlib
       - python3-minimal
@@ -72,7 +84,9 @@ parts:
       - icc-profiles-free
       - jbig2
       - pngquant
-      - tesseract-ocr-all
+      # tesseract-ocr depends on tesseract-ocr-eng and tesseract-ocr-osd.
+      # Other language packs are downloaded on demand (see environment).
+      - tesseract-ocr
       - unpaper
     override-pull: |
       craftctl default
