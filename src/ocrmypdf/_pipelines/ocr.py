@@ -22,7 +22,6 @@ from ocrmypdf._options import OcrOptions
 from ocrmypdf._pipeline import (
     OcrEngineOutput,
     copy_final,
-    is_ocr_required,
     merge_sidecars,
     ocr_engine_direct,
     ocr_engine_hocr,
@@ -30,6 +29,7 @@ from ocrmypdf._pipeline import (
     prepare_raster_source,
     triage,
     validate_pdfinfo_options,
+    why_skip_ocr,
 )
 from ocrmypdf._pipelines._common import (
     PageResult,
@@ -48,6 +48,12 @@ from ocrmypdf._plausibility import Evidence
 from ocrmypdf._plausibility import _pipeline as plausibility
 from ocrmypdf._plugin_manager import OcrmypdfPluginManager, plugin_lock
 from ocrmypdf._progressbar import ProgressBar
+from ocrmypdf._sidecar import (
+    PageOutcome,
+    PageStatus,
+    read_outcome,
+    write_json_sidecar,
+)
 from ocrmypdf._validation import (
     check_requested_output_file,
     create_input_file,
@@ -81,11 +87,15 @@ def _exec_page_sync(page_context: PageContext) -> PageResult:
     """Execute a pipeline for a single page synchronously."""
     set_thread_pageno(page_context.pageno + 1)
 
-    if not is_ocr_required(page_context):
-        return PageResult(pageno=page_context.pageno)
+    skip = why_skip_ocr(page_context)
+    if skip is not None:
+        return PageResult(pageno=page_context.pageno, outcome=skip)
 
     images = process_page(page_context)
     engine_output = _image_to_ocr_text(page_context, images.ocr_image)
+    outcome = read_outcome(engine_output.text)
+    if page_context.options.ocr_engine == 'none':
+        outcome = PageOutcome(PageStatus.skipped, 'OCR is turned off')
     return PageResult(
         pageno=page_context.pageno,
         pdf_page_from_image=images.pdf_page_from_image,
@@ -94,6 +104,7 @@ def _exec_page_sync(page_context: PageContext) -> PageResult:
         orientation_correction=images.orientation_correction,
         ocr_tree=engine_output.ocr_tree,
         plausibility=_page_plausibility(page_context, engine_output),
+        outcome=outcome,
     )
 
 
@@ -124,6 +135,7 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
         plausibility.scorer_for(tuple(options.languages), engine.confidence_profile())
 
     sidecars: list[Path | None] = [None] * len(context.pdfinfo)
+    outcomes: list[PageOutcome | None] = [None] * len(context.pdfinfo)
     page_plausibility: dict[int, Evidence] = {}
     ocrgraft = OcrGrafter(context)
 
@@ -132,6 +144,7 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
         try:
             set_thread_pageno(result.pageno + 1)
             sidecars[result.pageno] = result.text
+            outcomes[result.pageno] = result.outcome
             if result.plausibility is not None:
                 page_plausibility[result.pageno] = result.plausibility
             pbar.update(0.5)
@@ -164,7 +177,10 @@ def exec_concurrent(context: PdfContext, executor: Executor) -> Sequence[str]:
 
     # Output sidecar text
     if options.sidecar:
-        text = merge_sidecars(sidecars, context)
+        if options.sidecar_format == 'json':
+            text = write_json_sidecar(sidecars, outcomes, context)
+        else:
+            text = merge_sidecars(sidecars, context)
         # Copy text file to destination
         copy_final(text, options.sidecar)
 

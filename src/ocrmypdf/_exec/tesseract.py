@@ -19,6 +19,7 @@ from subprocess import PIPE, STDOUT, CalledProcessError, TimeoutExpired
 from packaging.version import Version
 
 from ocrmypdf._exec._probe import ToolProbe
+from ocrmypdf._sidecar import PageStatus, record_outcome
 from ocrmypdf.exceptions import (
     MissingDependencyError,
     SubprocessOutputError,
@@ -367,6 +368,26 @@ def page_timedout(timeout: float) -> None:
     log.warning("[tesseract] took too long to OCR - skipping")
 
 
+def _record_timeout(output_text: Path, timeout: float) -> None:
+    if timeout == 0:
+        record_outcome(
+            output_text, PageStatus.skipped, 'OCR is turned off by a timeout of 0'
+        )
+    else:
+        record_outcome(
+            output_text, PageStatus.timeout, f'OCR took longer than {timeout:g} seconds'
+        )
+
+
+def _record_gave_up(output_text: Path, output: bytes) -> None:
+    if b'Image too large' in output:
+        record_outcome(
+            output_text, PageStatus.too_big, 'image is too large for Tesseract'
+        )
+    else:
+        record_outcome(output_text, PageStatus.ocr)  # Tesseract saw an empty page
+
+
 def _generate_null_hocr(output_hocr: Path, output_text: Path, image: Path) -> None:
     """Produce an empty .hocr file.
 
@@ -428,10 +449,12 @@ def generate_hocr(
         # it does not have a valid hOCR file.
         page_timedout(timeout)
         _generate_null_hocr(output_hocr, output_text, input_file)
+        _record_timeout(output_text, timeout)
     except CalledProcessError as e:
         tesseract_log_output(e.output)
         if b'Image too large' in e.output or b'Empty page!!' in e.output:
             _generate_null_hocr(output_hocr, output_text, input_file)
+            _record_gave_up(output_text, e.output)
             return
 
         raise SubprocessOutputError() from e
@@ -520,10 +543,12 @@ def generate_pdf(
     except TimeoutExpired:
         page_timedout(timeout)
         use_skip_page(output_pdf, output_text)
+        _record_timeout(output_text, timeout)
     except CalledProcessError as e:
         tesseract_log_output(e.output)
         if b'Image too large' in e.output or b'Empty page!!' in e.output:
             use_skip_page(output_pdf, output_text)
+            _record_gave_up(output_text, e.output)
             return
         raise SubprocessOutputError() from e
     else:

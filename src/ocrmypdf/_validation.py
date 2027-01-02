@@ -104,9 +104,12 @@ def check_options_sidecar(options: OcrOptions) -> None:
             raise BadArgsError(
                 "--sidecar filename needed when output file is not a path."
             )
-        options.sidecar = os.fspath(options.output_file) + '.txt'
+        suffix = '.json' if options.sidecar_format == 'json' else '.txt'
+        options.sidecar = os.fspath(options.output_file) + suffix
     sidecar = options.sidecar_target
     if sidecar is None:
+        if options.sidecar_format != 'text':
+            raise BadArgsError("--sidecar-format requires --sidecar")
         return
     if sidecar.same_target(options.input_target) or sidecar.same_target(
         options.output_target

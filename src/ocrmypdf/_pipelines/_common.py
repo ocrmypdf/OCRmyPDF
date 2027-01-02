@@ -54,6 +54,7 @@ from ocrmypdf._pipeline import (
     undo_visible_page_oversampling,
 )
 from ocrmypdf._plugin_manager import OcrmypdfPluginManager
+from ocrmypdf._sidecar import PageOutcome
 from ocrmypdf._validation import (
     report_output_file_size,
 )
@@ -118,6 +119,9 @@ class PageResult(NamedTuple):
 
     plausibility: Evidence | None = None
     """Evidence on whether the page's OCR is plausible text."""
+
+    outcome: PageOutcome | None = None
+    """Why the page has no OCR text; None means OCR ran."""
 
 
 class HOCRResultEncoder(json.JSONEncoder):

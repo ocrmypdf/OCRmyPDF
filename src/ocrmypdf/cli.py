@@ -231,6 +231,15 @@ Online documentation is located at:
         "convenient way to preview OCR quality). The output file and sidecar "
         "may not both use stdout at the same time.",
     )
+    parser.add_argument(
+        '--sidecar-format',
+        choices=['text', 'json'],
+        default='text',
+        help="Choose the format of the --sidecar file. 'text' (the default) is "
+        "plain text with a marker where pages were not OCRed. 'json' has one entry "
+        "for every page, with its text, its status, and why it was not OCRed. "
+        "If the --sidecar FILE is omitted, it is named {output_file}.json.",
+    )
 
     parser.add_argument(
         '-n',

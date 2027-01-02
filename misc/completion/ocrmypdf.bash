@@ -13,6 +13,7 @@ __ocrmypdf_arguments()
 --output-dpi                    (limit the DPI of images in the output)
 --output-type                   (select PDF output options)
 --sidecar                       (write OCR to text file)
+--sidecar-format                (write the sidecar as text or JSON)
 --version                       (print program version and exit)
 --jobs                          (how many worker processes to use)
 --quiet                         (suppress INFO messages)
@@ -289,6 +290,10 @@ __ocrmypdf_check_previous()
             ;;
         --output-type)
             __ocrmypdf_output-type
+            return 0
+            ;;
+        --sidecar-format)
+            COMPREPLY=( $( compgen -W $'text\njson' -- "$cur" ) )
             return 0
             ;;
         -j|--jobs)
