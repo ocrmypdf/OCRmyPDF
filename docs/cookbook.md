@@ -247,6 +247,9 @@ split each line into pieces, even if OCR recognized the words correctly. Other
 programs, such as Chromium, read the same file correctly. Straightening the
 page before OCR avoids the problem.
 
+`--tesseract-thresholding` also applies when Tesseract measures the skew. If a
+page is left crooked, another thresholding method, such as `sauvola`, may help.
+
 Image processing commands can be combined. The order in which options
 are given does not matter. OCRmyPDF always applies the steps of the
 image processing pipeline in the same order (rotate, remove background,
