@@ -1706,6 +1706,7 @@ class TestAngleClassifierDisabled:
         Image.new('L', (200, 100), 255).save(image, dpi=(300, 300))
         ocr = _RecordingOcr()
         _use_engine(monkeypatch, ocr)
+        monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda d: None)
         getattr(rapidocr_ocr.RapidOcrEngine, method)(image, _options())
         assert ocr.calls
         assert all(call.get('use_cls') is False for call in ocr.calls)
@@ -2699,10 +2700,11 @@ class TestDownscale:
         return image
 
     @pytest.mark.parametrize(
-        'method', ['generate_ocr', 'get_deskew', 'get_orientation']
+        'method, longest',
+        [('generate_ocr', 2000), ('get_deskew', 2000), ('get_orientation', 1280)],
     )
     def test_engine_never_sees_more_than_max_side_len(
-        self, monkeypatch, tmp_path, method
+        self, monkeypatch, tmp_path, method, longest
     ):
         ocr = _SizeRecordingOcr()
         _use_engine(monkeypatch, ocr)
@@ -2710,7 +2712,16 @@ class TestDownscale:
         image = self._page(tmp_path, 4400, 3400)
         getattr(rapidocr_ocr.RapidOcrEngine, method)(image, _options())
         assert ocr.sizes
-        assert all(max(size) == 2000 for size in ocr.sizes)
+        assert all(max(size) == longest for size in ocr.sizes)
+
+    def test_orientation_follows_smaller_max_side_len(self, monkeypatch, tmp_path):
+        ocr = _SizeRecordingOcr()
+        _use_engine(monkeypatch, ocr)
+        monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda d: None)
+        image = self._page(tmp_path, 4400, 3400)
+        options = _options('--rapidocr-max-side-len', '1000')
+        rapidocr_ocr.RapidOcrEngine.get_orientation(image, options)
+        assert ocr.sizes == [(1000, 773)]
 
     def test_follows_max_side_len_option(self, monkeypatch, tmp_path):
         ocr = _SizeRecordingOcr()
@@ -3173,23 +3184,38 @@ class TestOrientationModelFallback:
         warnings = [r for r in caplog.records if 'orientation model' in r.message]
         assert len(warnings) == 1
 
-    def test_get_orientation_uses_recognition(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        'scores, lines_read',
+        [
+            # Upright, then turned over
+            ([0.55, 0.9], [4, 4]),
+            # The first lines are not clear
+            ([0.6, 0.7, 0.55, 0.9], [4, 4, 10, 10]),
+        ],
+    )
+    def test_get_orientation_uses_recognition(
+        self, monkeypatch, tmp_path, scores, lines_read
+    ):
         from PIL import Image
 
         image = tmp_path / 'page.png'
         Image.new('L', (2550, 3300), 255).save(image, dpi=(300, 300))
-        quads = TestOrientation.page(False, 20)
+        quads = TestOrientation.page(False, 12)
         result = type('Result', (), {'boxes': quads})()
         monkeypatch.setattr(
             rapidocr_ocr, '_engine_for', lambda options: lambda img, **kw: result
         )
         monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda model_dir: None)
-        scores = iter([0.55, 0.9])  # upright, then turned over
-        monkeypatch.setattr(
-            rapidocr_engine, '_mean_rec_score', lambda engine, crops: next(scores)
-        )
+        read = []
+
+        def mean_rec_score(engine, crops):
+            read.append(len(crops))
+            return scores[len(read) - 1]
+
+        monkeypatch.setattr(rapidocr_engine, '_mean_rec_score', mean_rec_score)
         found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
-        assert found.angle == 180
+        assert found == (180, pytest.approx(35))
+        assert read == lines_read
 
     def test_model_skips_recognition(self, monkeypatch, tmp_path):
         from PIL import Image
@@ -3213,6 +3239,25 @@ class TestOrientationModelFallback:
         monkeypatch.setattr(rapidocr_engine, '_mean_rec_score', no_recognition)
         found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
         assert found.angle == 270
+        assert found.confidence >= 14
+
+    def test_upright_page_skips_detection(self, monkeypatch, tmp_path):
+        from PIL import Image
+
+        image = tmp_path / 'page.png'
+        Image.new('L', (2550, 3300), 255).save(image, dpi=(300, 300))
+        monkeypatch.setattr(
+            rapidocr_ocr,
+            '_orientation_model',
+            lambda model_dir: lambda img: _direction(0, 0.9),
+        )
+
+        def no_engine(options):
+            raise AssertionError("RapidOCR should not be needed")
+
+        monkeypatch.setattr(rapidocr_ocr, '_engine_for', no_engine)
+        found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
+        assert found.angle == 0
         assert found.confidence >= 14
 
 
