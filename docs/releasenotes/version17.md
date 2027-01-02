@@ -3,6 +3,118 @@
 
 # v17
 
+## v17.17.0
+
+**New features**
+
+- Added `--output-dpi`, which limits the resolution of images in the output
+  after OCR has used the full resolution. For example, scan at 600 DPI so that
+  small print is recognized, and deliver a 300 DPI file with
+  `--output-dpi 300`. {issue}`1698` Thanks @sviat-barbutsa.
+- Added `--force-grayscale`, which converts color pages in the output to
+  grayscale, and keeps colors of similar brightness distinguishable. OCR still
+  uses the color image. {issue}`1699` Thanks @ikeago and
+  @thiteswapnil1212-hue.
+- OCR engine plugins can now say whether a space follows a word, by setting
+  `space_after` on an `OcrElement`. {issue}`1798` Thanks @poss89 for the
+  request and @jayjay9191 for the implementation.
+
+**Changes**
+
+- The folder watcher now waits until a new file has not changed for 5 seconds,
+  and then checks that it is complete. Before, it could process a file that was
+  still being written, and then delete or archive the original. The new setting
+  `OCR_SETTLE_SECONDS` changes the wait. The log now explains why a file is not
+  processed yet. Thanks @Hexay.
+- With `--oversample`, the visible page is no longer enlarged when `--deskew`
+  or `--clean-final` replaces it. Only the image for OCR is. `--force-ocr`
+  still uses the oversampled image in the output. Thanks @Surfire.
+- The RapidOCR engine no longer accepts Georgian and Vietnamese, because none
+  of its models can read them correctly. Thanks @palindromeRice.
+- The console output is quieter by default. Source file names are shown only
+  with `-v 1` and above.
+
+**Fixes: searching and copying text**
+
+- Korean words are now separated by spaces in the output PDF. Before, the words
+  of a line ran together. {issue}`1798`
+- Spaces in Chinese and Japanese text now match the OCR engine's text. Before,
+  spaces that set words apart were lost, and false ones were added around
+  numbers, Latin words and punctuation. {issue}`1798`
+- Words in Hindi and other Indic scripts, Thai, Khmer and Burmese can now be
+  searched and copied correctly. Before, many contained stray characters or
+  spaces. Thanks @palindromeRice.
+- Text lines that are exactly vertical, as on a page scanned sideways, are no
+  longer missing from the output PDF. Thanks @ItsLimitlezz.
+- With the RapidOCR engine, words are no longer split into pieces in the output
+  PDF, and Arabic words are no longer spelled backwards. Thanks @palindromeRice.
+- Headings, captions and other lines outside paragraphs in an hOCR file, and
+  lines marked `ocrx_line`, are no longer left out of the output PDF. Thanks
+  @linhongyu510 and @404rez.
+
+**Fixes: redoing OCR**
+
+- `--redo-ocr` now hides existing text from OCR in the right place in PDFs
+  whose fonts have misleading metrics. Before, parts of the text were
+  recognized again. {issue}`1038` Thanks @emre1e for the report and
+  @Aschenbath for the fix.
+- `--redo-ocr` with `--rotate-pages` now hides existing text in the right place
+  on pages that are turned. Thanks @lorenzespinosa.
+- `--redo-ocr` and `--mode strip` no longer remove visible text that is drawn
+  by a form used in several places, such as a shared page header. Thanks
+  @marco8154.
+
+**Fixes: images and optimization**
+
+- Color images with 1 bit per color channel are no longer made unreadable by
+  optimization, and keep their colors when the page is replaced by an image.
+  Thanks @himavanthkar.
+- `--optimize 2` and `3` no longer reduce a JPEG that has a mask to a few
+  colors. Thanks @himavanthkar.
+- `--optimize 2` and `3` no longer stop with an error at a damaged JPEG. The
+  image is left unchanged. Thanks @nusaardi.
+- PNG and GIF input with a small transparent palette no longer produces a blank
+  page. Thanks @Rafaelrr5.
+- Scans on pages with a `UserUnit` are no longer reduced to a low resolution for
+  OCR, or in the output when the page is replaced by an image. Thanks
+  @hassaanch23.
+- `--remove-vectors` works again. With the default rasterizer, it had no effect.
+  It needs Ghostscript, and a warning now says so if that is not available.
+  Thanks @fernandogzp.
+- When a cropped page is replaced by an image, a bleed box that covers the full
+  sheet is now kept. Thanks @Bembaby.
+- Very thin images no longer cause an error when they are reduced in size for
+  OCR. Thanks @Ayushdevo.
+
+**Other fixes**
+
+- When a page is replaced by an image, links that fit the page's width or height
+  to the window now still lead to the same spot. Thanks @linhongyu510.
+- Links to destinations in the older `/Dests` dictionary are no longer disabled
+  when the PDF also has a destination name tree. Thanks @linhongyu510.
+- `/dev/stdout` works again as the output file or sidecar. Since v17.8.0, the
+  output went to stderr. Thanks @hichembenamara.
+- File descriptor paths, such as `/dev/fd/3`, work again as the output file or
+  sidecar. Since v17.14.0, they received nothing. Thanks @hichembenamara.
+- On Windows, OCRmyPDF no longer fails to start when the path of Tesseract's
+  language data has characters outside ASCII and Python is in UTF-8 mode. Thanks
+  @jayjay9191.
+- In the Python API, `jpeg_quality` no longer also sets Ghostscript's JPEG
+  quality. Use `ghostscript_jpeg_quality` for that. Thanks @fernandogzp.
+- In the Python API, changes to settings such as `tesseract_timeout` are no
+  longer ignored when an `OcrOptions` object is used again. Thanks @iskhakovzak.
+- The RapidOCR engine can now read Arabic, Persian, Urdu and Uyghur. They failed
+  because `ocrmypdf[rapidocr]` did not install `python-bidi`. Thanks
+  @palindromeRice.
+- hOCR files exported by the RapidOCR engine now place text lines more
+  precisely. Thanks @790395245.
+- The OCR accuracy estimate no longer scores words with a typographic
+  apostrophe, such as l’été, or symbols such as µm and Nº as implausible. Thanks
+  @leocarboo and @Egbertjing.
+- The README has a new demo that shows a scan becoming searchable.
+  {issue}`1299`
+- Release process improvements.
+
 ## v17.16.1
 
 **Fixes**
