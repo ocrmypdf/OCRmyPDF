@@ -55,6 +55,8 @@ def test_json_serialization_multiprocessing():
         languages=['eng', 'deu'],
         optimize=2,
         tesseract_timeout=120.0,
+        user_words=PurePath('words.txt'),
+        user_patterns=PurePath('patterns.txt'),
         fast_web_view=2.5,
         deskew=True,
         clean=False,
@@ -72,6 +74,8 @@ def test_json_serialization_multiprocessing():
     assert reconstructed.input_file == options.input_file
     assert reconstructed.output_file == options.output_file
     assert reconstructed.languages == options.languages
+    assert reconstructed.user_words == Path('words.txt')
+    assert reconstructed.user_patterns == Path('patterns.txt')
     assert reconstructed.optimize == options.optimize
     assert reconstructed.tesseract_timeout == options.tesseract.timeout
     assert reconstructed.fast_web_view == options.fast_web_view
@@ -219,3 +223,9 @@ def test_json_safe_carries_plugin_models(monkeypatch):
 
     assert restored.tesseract.timeout == 42.0
     assert isinstance(restored.tesseract, TesseractOptions)
+
+
+def test_bytes_input_path():
+    options = OcrOptions(input_file=b'in.pdf', output_file='out.pdf')
+    restored = OcrOptions.model_validate_json_safe(options.model_dump_json_safe())
+    assert restored.input_file == Path('in.pdf')

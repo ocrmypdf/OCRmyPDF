@@ -523,8 +523,8 @@ class OcrOptions(BaseModel):
 
         # Handle special types that don't serialize to JSON directly
         def _serialize_value(value):
-            if isinstance(value, Path):
-                return {'__type__': 'Path', 'value': str(value)}
+            if isinstance(value, os.PathLike | bytes):
+                return {'__type__': 'Path', 'value': os.fsdecode(value)}
             elif (
                 isinstance(value, BinaryIO | IOBase)
                 or hasattr(value, 'read')
