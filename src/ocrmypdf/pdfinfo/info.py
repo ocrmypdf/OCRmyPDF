@@ -77,15 +77,29 @@ def simplify_textboxes(
     We do this to save memory and ensure that our objects are pickleable.
     """
     for box in textbox_getter(miner_page):
-        first_line = box._objs[0]  # pylint: disable=protected-access
-        first_char = first_line._objs[0]  # pylint: disable=protected-access
-        if not isinstance(first_char, LTStateAwareChar):
+        lines: list[TextboxInfo] = []
+        for line in box:
+            chars = [c for c in line if isinstance(c, LTStateAwareChar)]
+            if not chars:
+                continue
+            # Same modes _contentstream's analyzer treats as invisible; checking only
+            # mode 3 let 7 Tr (clip) layers mask textareas over scan ink in --redo-ocr.
+            # LTStateAwareChar.is_compatible keeps render mode uniform per line,
+            # but pdfminer groups lines into a textbox regardless of mode or mapping,
+            # and a single font may map only some of its characters.
+            visible = chars[0].rendermode not in _INVISIBLE_TEXT_RENDER_MODES
+            corrupt = any(c.get_text() == '\ufffd' for c in chars)
+            lines.append(TextboxInfo(line.bbox, visible, corrupt))
+        if not lines:
             continue
-        # Same modes _contentstream's analyzer treats as invisible; checking only
-        # mode 3 let 7 Tr (clip) layers mask textareas over scan ink in --redo-ocr.
-        visible = first_char.rendermode not in _INVISIBLE_TEXT_RENDER_MODES
-        corrupt = first_char.get_text() == '\ufffd'
-        yield TextboxInfo(box.bbox, visible, corrupt)
+        first = lines[0]
+        if all(
+            line.is_visible == first.is_visible and line.is_corrupt == first.is_corrupt
+            for line in lines[1:]
+        ):
+            yield TextboxInfo(box.bbox, first.is_visible, first.is_corrupt)
+        else:
+            yield from lines
 
 
 class PageResolutionProfile(NamedTuple):
