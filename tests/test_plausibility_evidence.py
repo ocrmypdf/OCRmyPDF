@@ -352,6 +352,11 @@ class TestMisreadEvidence:
         a = self._misread_lines(30, 3, 7).accuracy()
         assert a.mean == pytest.approx(0.3, abs=0.08)
 
+    @pytest.mark.parametrize(('good', 'bad'), [(0, 10), (1, 9), (2, 8)])
+    def test_interval_contains_the_mean_when_little_is_right(self, good, bad):
+        a = self._misread_lines(30, good, bad).accuracy()
+        assert a.low < a.mean < a.high < 0.5
+
     def test_misreads_pass_as_words_without_it(self):
         assert self._misread_lines(30, 7, 3, misread_info=False).accuracy().mean > 0.8
 
