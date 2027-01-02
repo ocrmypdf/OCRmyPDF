@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2023 James R. Barlow
+# SPDX-FileCopyrightText: 2026 iamnotokaysinceuleft
 # SPDX-License-Identifier: MPL-2.0
 
 """OCRmyPDF page processing pipeline functions."""
@@ -420,11 +421,20 @@ def metadata_fixup(
                 raise_failure=False,
             )
             _fix_metadata(meta_original, meta_pdf)
+            # Both Ghostscript and the DocInfo import can flatten the sequence.
+            keep_creators = options.author is None and isinstance(
+                meta_original.get('dc:creator'), list
+            )
+            if keep_creators:
+                meta_pdf.copy_properties(meta_original, ['dc:creator'], overwrite=True)
             keys_before_unset = set(meta_original.keys())
             _unset_empty_metadata(meta_original, options, docinfo['/Subject'])
             _unset_empty_metadata(meta_pdf, options, docinfo['/Subject'])
             unset_keys = keys_before_unset - set(meta_original.keys())
 
+        if keep_creators and docinfo['/Author']:
+            # Closing the XMP editor joins the names. PDF/A syncs DocInfo below.
+            pdf.docinfo[Name.Author] = docinfo['/Author']
         _set_language(pdf, options.languages)
         if pdfa_output_type is not None:
             from ocrmypdf.pdfa import prepare_pdfa

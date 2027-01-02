@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 iamnotokaysinceuleft
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -226,6 +227,62 @@ def test_unset_subject_and_keywords_xmp(field, resources, outdir):
             assert meta.get('dc:description') == 'A subject'
             assert 'dc:subject' not in meta
             assert 'pdf:Keywords' not in meta
+
+
+def _pdf_with_creators(resources, outdir, creators, author):
+    input_file = outdir / 'authors.pdf'
+    with pikepdf.open(resources / 'trivial.pdf') as pdf:
+        with pdf.open_metadata(update_docinfo=False) as meta:
+            meta['dc:creator'] = creators
+        if author is not None:
+            pdf.docinfo.Author = author
+        elif '/Author' in pdf.docinfo:
+            del pdf.docinfo.Author
+        pdf.save(input_file)
+    return input_file
+
+
+@pytest.mark.parametrize(
+    'creators, author',
+    [
+        (['Alice', 'Bob'], 'Alice'),
+        (['Alice', 'Bob'], 'Alice; Bob'),
+        (['Alice', 'Bob'], 'Alice & Bob'),
+        (['Alice', 'Bob'], 'Other'),
+        (['Alice'], 'Other'),
+        (['Alice', 'Bob'], None),
+    ],
+)
+def test_preserve_xmp_creators(creators, author, resources, outdir, outpdf):
+    input_file = _pdf_with_creators(resources, outdir, creators, author)
+    check_ocrmypdf(input_file, outpdf, '--output-type', 'pdf', '--ocr-engine', 'none')
+
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.open_metadata().get('dc:creator') == creators
+        assert pdf.docinfo.Author == (author or '; '.join(creators))
+
+
+@pytest.mark.parametrize(
+    'output_type, override, expected_author, expected_creators',
+    [
+        ('pdfa-1', None, None, ['Alice', 'Bob']),
+        ('pdfa-2', None, 'Alice; Bob', ['Alice', 'Bob']),
+        ('pdfa-3', None, 'Alice; Bob', ['Alice', 'Bob']),
+        ('pdf', 'Alice', 'Alice', ['Alice']),
+        ('pdf', '', None, None),
+    ],
+)
+def test_xmp_creators(
+    output_type, override, expected_author, expected_creators, resources, outdir, outpdf
+):
+    input_file = _pdf_with_creators(resources, outdir, ['Alice', 'Bob'], 'Other')
+    args = ['--author', override] if override is not None else []
+    check_ocrmypdf(
+        input_file, outpdf, '--output-type', output_type, '--ocr-engine', 'none', *args
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.docinfo.get('/Author') == expected_author
+        assert pdf.open_metadata().get('dc:creator') == expected_creators
 
 
 def test_high_unicode(jpeg_scan, no_outpdf):

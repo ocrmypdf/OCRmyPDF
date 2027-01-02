@@ -26,6 +26,16 @@ ocrmypdf input.pdf output.pdf
 ocrmypdf --output-type pdf input.pdf output.pdf
 ```
 
+### Set document metadata
+
+The `--title`, `--author`, `--subject` and `--keywords` options set simple
+text values. They cannot express all the structures in XMP metadata, such
+as an ordered list of authors.
+
+Omit `--author` to keep the input's XMP creator list, even if the PDF's
+`/Author` field differs. Use `--author "Alice Smith"` to replace the list
+with one name, or `--author ""` to clear it.
+
 ### Create a PDF/A with all color and grayscale images converted to JPEG
 
 ```bash
