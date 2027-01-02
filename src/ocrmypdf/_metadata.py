@@ -209,19 +209,6 @@ def _docinfo_to_copy(docinfo: dict[str, str], meta: PdfMetadata) -> dict[str, st
     return to_copy
 
 
-def _matches_creator_list(meta: PdfMetadata, author: str) -> bool:
-    """Check for the first creator or pikepdf's semicolon-separated list."""
-    if not author:
-        return False
-    creators = meta.get('dc:creator')
-    return (
-        isinstance(creators, list)
-        and len(creators) > 1
-        and all(isinstance(name, str) and name.strip() for name in creators)
-        and (author == creators[0] or author == '; '.join(creators))
-    )
-
-
 # XMP properties that describe this file rather than the document, and are
 # written afresh for the output, so they are never copied from the input.
 _XMP_REGENERATED_PROPERTIES = frozenset(
@@ -433,10 +420,8 @@ def metadata_fixup(
             )
             _fix_metadata(meta_original, meta_pdf)
             # Both Ghostscript and the DocInfo import can flatten the sequence.
-            keep_creators = (
-                options.author is None
-                and _matches_creator_list(meta_original, docinfo['/Author'])
-                and isinstance(original.docinfo.get(Name.Author), pikepdf.String)
+            keep_creators = options.author is None and isinstance(
+                meta_original.get('dc:creator'), list
             )
             if keep_creators:
                 meta_pdf.copy_properties(meta_original, ['dc:creator'], overwrite=True)
@@ -445,7 +430,7 @@ def metadata_fixup(
             _unset_empty_metadata(meta_pdf, options, docinfo['/Subject'])
             unset_keys = keys_before_unset - set(meta_original.keys())
 
-        if keep_creators:
+        if keep_creators and docinfo['/Author']:
             # Closing the XMP editor joins the names. PDF/A syncs DocInfo below.
             pdf.docinfo[Name.Author] = docinfo['/Author']
         _set_language(pdf, options.languages)
