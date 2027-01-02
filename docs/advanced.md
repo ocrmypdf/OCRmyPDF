@@ -367,6 +367,24 @@ If pypdfium2 is not installed and `--rasterizer pypdfium` is requested,
 OCRmyPDF will exit with an error. Install it with: `pip install pypdfium2`
 :::
 
+(remove-vectors)=
+
+### Removing vector graphics from OCR
+
+Use `--remove-vectors` to keep line art, rules and logos from being read as
+characters. Filtering applies only to the image sent to OCR, even when
+`--deskew` or `--clean-final` also preprocesses the visible page.
+
+With pypdfium, the option omits filled and stroked paths and shadings, including
+those inside form XObjects. Paths filled with a tiling pattern are also omitted.
+Images retain their clipping, and painted text (including Type 3 text),
+annotations and form fields are still drawn. The default `--rasterizer auto`
+continues to prefer pypdfium when this option is used. If Ghostscript is
+selected, its `-dFILTERVECTOR` rules apply.
+
+When a shape is removed, OCR can read what it covered, including text hidden
+under it. OCR cannot see text used only to clip a shape that was removed.
+
 ## Changing the PDF renderer
 
 rendering
