@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 """Utilities for PDF/A production, with pikepdf or Ghostscript."""
@@ -14,7 +15,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pikepdf
-from pikepdf import Name, NamePath, Object, Pdf
+from pikepdf import (
+    Name,
+    NamePath,
+    Object,
+    Page,
+    Pdf,
+    PikepdfError,
+    parse_content_stream,
+)
+
+from ocrmypdf.pdfinfo._contentstream import _text_render_mode
 
 if TYPE_CHECKING:
     from pikepdf.pdfa import Flavour, PrepareResult, Report
@@ -491,6 +502,56 @@ def log_prepare_result(result: PrepareResult | None) -> None:
         return
     for level, sentence in result.messages():
         log.log(logging.getLevelName(level.upper()), '%s', sentence)
+
+
+def _open_text_clip_depth(page: Page) -> int | None:
+    """Count the unmatched q at the end of a page where text may still clip.
+
+    Any Tr that sets a clipping mode (4 to 7) counts, also if no text follows it.
+
+    Returns:
+        None if a Q has ended every such Tr, or if the page can't be put in q and
+        Q, because it has a Q without a q.
+    """
+    clipped = False
+    stack: list[bool] = []
+    try:
+        for instruction in parse_content_stream(page, operators='q Q Tr'):
+            operator = str(instruction.operator)
+            if operator == 'q':
+                stack.append(clipped)
+            elif operator == 'Q':
+                if not stack:
+                    return None
+                clipped = stack.pop()
+            elif _text_render_mode(instruction.operands) in (4, 5, 6, 7):
+                clipped = True
+    except PikepdfError:
+        return None
+    return len(stack) if clipped else None
+
+
+def confine_text_clips_for_ghostscript(pdf: Pdf) -> bool:
+    """End the clipping path that text has set at the end of its page.
+
+    If no Q ends it, Ghostscript (10.05.0 and later) doesn't end it with
+    the page either. The next page can come out blank, and after the last page,
+    Ghostscript can write a damaged file without reporting an error.
+
+    Args:
+        pdf: Opened PDF file, modified in place.
+
+    Returns:
+        True if any page was changed.
+    """
+    modified = False
+    for page in pdf.pages:
+        depth = _open_text_clip_depth(page)
+        if depth is not None:
+            page.contents_add(b'q', prepend=True)
+            page.contents_add(b'Q ' * (depth + 1))
+            modified = True
+    return modified
 
 
 def repair_annotations_for_ghostscript(pdf: Pdf, *, report_removed: bool) -> bool:

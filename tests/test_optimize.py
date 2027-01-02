@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
+# SPDX-FileCopyrightText: 2027 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -382,6 +383,129 @@ def test_optimize_off(resources, outpdf):
         '--plugin',
         'tests/plugins/tesseract_noop.py',
     )
+
+
+def type3_font(pdf, glyph):
+    """Create a Type 3 font with the letter A, without its own /Resources."""
+    return Dictionary(
+        Type=Name.Font,
+        Subtype=Name.Type3,
+        FontBBox=[0, 0, 1000, 1000],
+        FontMatrix=[0.001, 0, 0, 0.001, 0, 0],
+        FirstChar=65,
+        LastChar=65,
+        Widths=[600],
+        Encoding=Dictionary(Type=Name.Encoding, Differences=[65, Name.a]),
+        CharProcs=Dictionary(a=pdf.make_stream(glyph)),
+    )
+
+
+def square_form(pdf):
+    return pdf.make_stream(
+        b'0 0 500 700 re f', Type=Name.XObject, Subtype=Name.Form, BBox=[0, 0, 500, 700]
+    )
+
+
+def resource_names(page):
+    return {
+        category + name
+        for category in ('/Font', '/XObject')
+        for name in page.Resources.get(category, {}).keys()
+    }
+
+
+@pytest.mark.parametrize(
+    ('glyph', 'own_resources', 'kept'),
+    [
+        (b'600 0 d0 BT /F2 1000 Tf (A) Tj ET', False, {'/Font/F2'}),
+        (b'600 0 d0 /X1 Do', False, {'/XObject/X1'}),
+        (b'600 0 d0 /X#ff Do', False, {'/XObject/X\udcff'}),  # not UTF-8
+        (b'600 0 d0 /X1 Do', True, set()),
+        (b'600 0 d0 0 0 500 700 re f', False, set()),
+    ],
+)
+def test_keeps_page_resources_used_by_type3_glyphs(
+    tmp_path, glyph, own_resources, kept
+):
+    """A Type 3 font without /Resources uses those of the page for its glyphs."""
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page()
+        form = square_form(pdf)
+        type3 = type3_font(pdf, glyph)
+        if own_resources:
+            type3.Resources = Dictionary(XObject=Dictionary(X1=form))
+        helvetica = Dictionary(
+            Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica
+        )
+        xobjects = pikepdf.Object.parse(b'<< /X#ff << >> >>')
+        xobjects.X1 = form
+        page.Resources = Dictionary(
+            Font=Dictionary(F1=type3, F2=helvetica), XObject=xobjects
+        )
+        page.Contents = pdf.make_stream(b'BT /F1 12 Tf 72 720 Td (A) Tj ET')
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, 1)
+
+    with pikepdf.open(out_pdf) as pdf:
+        assert resource_names(pdf.pages[0]) == {'/Font/F1', *kept}
+
+
+def test_keeps_all_page_resources_if_type3_glyph_is_unreadable(tmp_path):
+    """A glyph that can't be read may use anything."""
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page()
+        type3 = type3_font(pdf, b'')
+        type3.CharProcs.a.write(b'not compressed', filter=Name.FlateDecode)
+        page.Resources = Dictionary(
+            Font=Dictionary(F1=type3), XObject=Dictionary(X1=square_form(pdf))
+        )
+        page.Contents = pdf.make_stream(b'BT /F1 12 Tf 72 720 Td (A) Tj ET')
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, 1)
+
+    with pikepdf.open(out_pdf) as pdf:
+        assert resource_names(pdf.pages[0]) == {'/Font/F1', '/XObject/X1'}
+
+
+def test_removes_resources_only_unused_type3_glyphs_name(tmp_path):
+    """Only the fonts that a page uses keep its resources."""
+    in_pdf, out_pdf = tmp_path / 'in.pdf', tmp_path / 'out.pdf'
+    with pikepdf.new() as pdf:
+        for _ in range(2):
+            pdf.add_blank_page()
+        # A form with its own X3
+        form = square_form(pdf)
+        form.write(b'/X3 Do')
+        form.Resources = Dictionary(XObject=Dictionary(X3=square_form(pdf)))
+        pdf.pages[0].Resources = Dictionary(
+            Font=Dictionary(
+                F1=type3_font(pdf, b'600 0 d0 /X1 Do'),
+                F2=type3_font(pdf, b'600 0 d0 /X2 Do'),
+            ),
+            XObject=Dictionary(
+                X1=square_form(pdf), X2=square_form(pdf), X3=square_form(pdf), F2=form
+            ),
+        )
+        # F2 is only used as an XObject, but qpdf keeps the font, too
+        pdf.pages[0].Contents = pdf.make_stream(
+            b'BT /F1 12 Tf 72 720 Td (A) Tj ET /F2 Do'
+        )
+        # The same name on a page that doesn't use it
+        pdf.pages[1].Resources = Dictionary(XObject=Dictionary(X1=square_form(pdf)))
+        pdf.save(in_pdf)
+
+    opt.main(in_pdf, out_pdf, 1)
+
+    with pikepdf.open(out_pdf) as pdf:
+        names = [resource_names(page) for page in pdf.pages]
+    assert names == [
+        {'/Font/F1', '/Font/F2', '/XObject/F2', '/XObject/X1'},
+        set(),
+    ]
 
 
 def test_group3(resources):
@@ -1024,6 +1148,16 @@ def test_jpeg_is_never_transcoded_to_png(tmp_path, monkeypatch, level):
     )
     assert result is None or result.ext == '.jpg'
     assert not list(tmp_path.glob('*.png'))
+
+
+@pytest.mark.parametrize(('level', 'n_pngs'), [(1, 0), (2, 3), (3, 3)])
+def test_pngs_are_extracted_only_if_they_are_used(resources, tmp_path, level, n_pngs):
+    """Only pngquant uses the PNGs, and it only runs at --optimize 2 and above."""
+    with pikepdf.open(resources / 'multipage.pdf') as pdf:
+        del pdf.pages[1]  # its image is slow to decode
+        _, pngs = opt.extract_images_generic(pdf, tmp_path, _optimize_options(level))
+    assert len(list(tmp_path.glob('*.png'))) == n_pngs
+    assert len(pngs) == n_pngs
 
 
 def test_jpeg_extracted_as_jpeg_when_jpegs_are_optimized(tmp_path):

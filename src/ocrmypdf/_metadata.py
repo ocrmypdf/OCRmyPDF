@@ -149,6 +149,8 @@ def repair_docinfo_nuls(pdf):
 
     If the DocumentInfo block is malformed, log an error and continue.
     """
+    if pdf.trailer.get(Name.Info) is None:
+        return False  # Ghostscript complains about the empty one pdf.docinfo adds
     modified = False
     try:
         if not isinstance(pdf.docinfo, Dictionary):
