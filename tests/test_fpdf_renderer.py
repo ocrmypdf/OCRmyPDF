@@ -1024,6 +1024,130 @@ class TestWordSegmentation:
         assert "Bijdrage" in words_found
         assert "4835" in words_found
 
+    @pytest.mark.parametrize('slope', [0.0, 0.05])
+    def test_rtl_line_words_written_left_to_right(
+        self, any_font_manager, tmp_path, slope
+    ):
+        """Words of a right-to-left line are written from left to right.
+
+        pdf.js (Firefox) and MuPDF join glyphs into one line only while they
+        move to the right, and apply the bidi algorithm to that line. Where the
+        text steps back to the left they break the line, drop the space and
+        put the pieces together in visual order, so a Hebrew line came out as
+        one glued word (pdf.js) or one word per line (MuPDF).
+        """
+        import pikepdf
+
+        from ocrmypdf.models.ocr_element import BoundingBox, OcrElement
+
+        # Reading order: right to left on the page
+        texts = ['שלום', 'עולם', 'זו', 'שורה', 'בעברית']
+        words = []
+        right = 500
+        for text in texts:
+            width = 14 * len(text)
+            words.append(
+                OcrElement(
+                    ocr_class=OcrClass.WORD,
+                    text=text,
+                    bbox=BoundingBox(
+                        left=right - width, top=100, right=right, bottom=116
+                    ),
+                )
+            )
+            right -= width + 10
+        line = OcrElement(
+            ocr_class=OcrClass.LINE,
+            bbox=BoundingBox(left=right + 10, top=100, right=500, bottom=116),
+            baseline=Baseline(slope=slope, intercept=0),
+            direction='rtl',
+            children=words,
+        )
+        page = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=612, bottom=792),
+            children=[line],
+        )
+        output_path = tmp_path / 'rtl_line.pdf'
+        Fpdf2PdfRenderer(page=page, dpi=72, multi_font_manager=any_font_manager).render(
+            output_path
+        )
+
+        with pikepdf.open(output_path) as pdf:
+            starts = []
+            x = 0.0
+            for operands, operator in pikepdf.parse_content_stream(pdf.pages[0]):
+                if str(operator) == 'BT':
+                    x = 0.0
+                elif str(operator) == 'Td':
+                    x += float(operands[0])
+                    starts.append(x)
+        assert len(starts) == len(texts)
+        assert starts == sorted(starts)
+
+    def test_rtl_line_gaps_fitted(self):
+        """The gaps between the words of a right-to-left line are fitted.
+
+        pdf.js keeps a line in one text item only while each gap is between
+        0.102 and 0.6 times the font size. At a wider or narrower gap it starts
+        a new item, and it joins the items in the order they are written, which
+        reverses the words of a right-to-left line.
+        """
+        from ocrmypdf.fpdf_renderer.renderer import (
+            TextRun,
+            WordRenderData,
+            _PlacedWord,
+        )
+
+        font_size = 10.0
+        space_width = 2.5
+
+        def placed_word(left, width, space_on_left=True):
+            word = WordRenderData(
+                text='שלום',
+                x_baseline=left,
+                runs=(TextRun('f', 'םולש'),),
+                word_tz=100.0,
+                is_rtl=True,
+                width=width,
+                space_width=space_width,
+            )
+            start = left - space_width if space_on_left else left
+            return _PlacedWord(start, 100.0, list(word.runs), word, space_on_left)
+
+        # Word boxes from left to right; the gaps between them are -2 (the
+        # boxes overlap), 3, 8 and 30
+        boxes = [(0, 40), (38, 70), (73, 100), (108, 140), (170, 200)]
+        placed = [placed_word(left, right - left) for left, right in boxes]
+        Fpdf2PdfRenderer._fit_gaps_between_words(placed, font_size)
+
+        ends = [p.word.x_baseline + p.word.width * p.word_tz / 100 for p in placed]
+        gaps = [
+            q.word.x_baseline - end
+            for end, q in zip(ends[:-1], placed[1:], strict=True)
+        ]
+        # Overlapping words end 0.15 times the font size before the next one
+        assert gaps[0] == pytest.approx(1.5)
+        assert gaps[1] == pytest.approx(3)
+        # A wide gap is narrowed to 0.5 times the font size
+        assert gaps[2] == pytest.approx(5)
+        # A gap of more than 1.5 times the font size separates columns
+        assert gaps[3] == pytest.approx(30)
+        # The space drawn on the left of a word is scaled with the word
+        assert placed[0].start == pytest.approx(-space_width * placed[0].word_tz / 100)
+
+        # A word without width is left alone, and a shrunk word with its space
+        # on the right still starts at its box
+        placed = [
+            placed_word(0, 0),
+            placed_word(10, 40, space_on_left=False),
+            placed_word(48, 10),
+        ]
+        Fpdf2PdfRenderer._fit_gaps_between_words(placed, font_size)
+        assert placed[0].word_tz == 100.0
+        assert placed[1].word_tz == pytest.approx(100 * (48 - 1.5 - 10) / 40)
+        assert placed[1].start == 10
+
     def test_latin_hocr_word_segmentation(
         self, resources, multi_font_manager, tmp_path
     ):
