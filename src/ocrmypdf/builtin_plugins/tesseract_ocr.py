@@ -16,14 +16,26 @@ from ocrmypdf import hookimpl
 from ocrmypdf._exec import tesseract
 from ocrmypdf._exec.tesseract import ThresholdingMethod
 from ocrmypdf._jobcontext import PageContext
+from ocrmypdf.builtin_plugins.rapidocr_ocr import (
+    orientation_by_lines,
+    quick_orientation,
+)
 from ocrmypdf.cli import numeric
 from ocrmypdf.exceptions import BadArgsError, MissingDependencyError
 from ocrmypdf.helpers import available_cpu_count, clamp
 from ocrmypdf.imageops import calculate_downsample, downsample_image
-from ocrmypdf.pluginspec import OcrEngine
+from ocrmypdf.pluginspec import OcrEngine, OrientationConfidence
 from ocrmypdf.subprocess import check_external_program
 
 log = logging.getLogger(__name__)
+
+#: If RapidOCR is installed, its page orientation model looks at a page before
+#: Tesseract does, in a fraction of the time. A page that it takes for upright
+#: with at least this confidence is left alone without asking Tesseract.
+SURE_UPRIGHT = 20.0
+#: Tesseract's judgement of page orientation is often wrong if its confidence is
+#: lower than this. RapidOCR then decides by the page's lines.
+MIN_OSD_CONFIDENCE = 5.0
 
 
 def _thresholding_method_converter(value: str) -> ThresholdingMethod:
@@ -429,12 +441,28 @@ class TesseractOcrEngine(OcrEngine):
 
     @staticmethod
     def get_orientation(input_file, options):
-        return tesseract.get_orientation(
+        by_model = None
+        if getattr(options, 'ocr_engine', 'auto') == 'auto':
+            by_model = quick_orientation(input_file, options)
+            if by_model and by_model.angle == 0 and by_model.confidence >= SURE_UPRIGHT:
+                return by_model
+        by_tesseract = tesseract.get_orientation(
             input_file,
             engine_mode=options.tesseract.oem,
             timeout=options.tesseract.non_ocr_timeout,
             omp_thread_limit=options.tesseract.omp_thread_limit,
         )
+        if by_model is None:
+            return by_tesseract
+        log.debug(f"Orientation: {by_model} by model, {by_tesseract} by Tesseract")
+        if by_tesseract.confidence < MIN_OSD_CONFIDENCE:
+            by_lines = orientation_by_lines(input_file, options)
+            return max(by_tesseract, by_lines, key=lambda found: found.confidence)
+        if by_tesseract.angle == by_model.angle:
+            return OrientationConfidence(
+                by_model.angle, by_tesseract.confidence + by_model.confidence
+            )
+        return by_tesseract
 
     @staticmethod
     def get_deskew(input_file, options) -> float:
