@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2025 James R. Barlow
 # SPDX-FileCopyrightText: 2026 Belal Embaby
+# SPDX-FileCopyrightText: 2026 linhongyu510
 # SPDX-License-Identifier: MPL-2.0
 
 """Unit tests for HocrParser class."""
@@ -657,6 +658,41 @@ class TestHocrParserEdgeCases:
         assert len(page.children) == 2
         assert page.children[0].text == "Direct"
         assert page.children[1].text == "Word"
+
+    def test_words_around_a_line_without_bbox(self, tmp_path):
+        """Keep the page-wide word fallback when no line can be parsed."""
+        hocr_file = tmp_path / "no_line_boxes.hocr"
+        hocr_file.write_text(
+            """<html><body><div class="ocr_page" title="bbox 0 0 500 500">
+              <span class="ocrx_word" title="bbox 10 10 110 40">One</span>
+              <span class="ocr_line">
+                <span class="ocrx_word" title="bbox 10 100 110 130">Two</span>
+              </span>
+            </div></body></html>""",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_file).parse()
+        assert [word.text for word in page.words] == ['One', 'Two']
+
+    def test_word_fallback_ignores_empty_words_around_skipped_paragraph(self, tmp_path):
+        """Recover the paragraph's words once when its only line has no box."""
+        hocr_file = tmp_path / "no_paragraph_lines.hocr"
+        hocr_file.write_text(
+            """<html><body><div class="ocr_page" title="bbox 0 0 500 500">
+              <div class="ocr_carea">
+                <span class="ocrx_word" title="bbox 10 10 110 40">One</span>
+                <span class="ocrx_word" title="bbox 110 10 120 40"> </span>
+                <p class="ocr_par">
+                  <span class="ocr_line">
+                    <span class="ocrx_word" title="bbox 10 100 110 130">Two</span>
+                  </span>
+                </p>
+              </div>
+            </div></body></html>""",
+            encoding='utf-8',
+        )
+        page = HocrParser(hocr_file).parse()
+        assert [child.text for child in page.children] == ['One', 'Two']
 
     def test_skip_empty_blocks_between_standalone_lines(self, tmp_path):
         """An empty paragraph or a line without a box must not hide its siblings."""

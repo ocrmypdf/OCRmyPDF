@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import logging
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import groupby
 from math import atan, copysign, cos, degrees, radians, sin, sqrt
 from pathlib import Path
 from typing import cast
@@ -353,24 +355,8 @@ class Fpdf2PdfRenderer:
             )
         )
 
-        # The depth-first traversal includes both standalone and paragraph
-        # lines, in reading order, with inherited properties already resolved.
-        for line in self.page.lines:
+        for line in self._lines_in_page_order():
             self._render_line(pdf, line)
-
-        # Words that belong to no line, as when the OCR engine reported words
-        # only, are grouped into lines by row. This runs even after paragraphs
-        # or lines were rendered, so stray words next to them are kept too.
-        orphan_words = [w for w in self.page.children if w.ocr_class == OcrClass.WORD]
-        if orphan_words:
-            lines = _group_words_into_lines(orphan_words)
-            log.debug(
-                "hOCR page has words outside any line; rendering %d words as %d lines",
-                len(orphan_words),
-                len(lines),
-            )
-            for line in lines:
-                self._render_line(pdf, line)
 
         # Place image on top of text layer (sandwich mode)
         if self.image is not None:
@@ -381,6 +367,30 @@ class Fpdf2PdfRenderer:
                 w=self.coord_transform.page_width_pt,
                 h=self.coord_transform.page_height_pt,
             )
+
+    def _lines_in_page_order(self) -> Iterator[OcrElement]:
+        """Yield the page's lines, and its loose words grouped into lines.
+
+        Words that belong to no line, as when the OCR engine reported words
+        only, are grouped by row. A line or paragraph between two loose words
+        keeps them apart, even if they are in the same row.
+        """
+        for is_word, children in groupby(
+            self.page.children, key=lambda child: child.ocr_class == OcrClass.WORD
+        ):
+            if is_word:
+                words = list(children)
+                lines = _group_words_into_lines(words)
+                log.debug(
+                    "hOCR page has words outside any line; "
+                    "rendering %d words as %d lines",
+                    len(words),
+                    len(lines),
+                )
+                yield from lines
+            else:
+                for child in children:
+                    yield from child.lines
 
     def _register_font(self, pdf: FPDF, font_manager: FontManager) -> str:
         """Register font with fpdf2 if not already registered.
