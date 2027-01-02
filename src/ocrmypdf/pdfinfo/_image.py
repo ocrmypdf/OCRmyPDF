@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-FileCopyrightText: 2026 fernandogzp
 # SPDX-FileCopyrightText: 2026 Himavanth Karpurapu
+# SPDX-FileCopyrightText: 2027 Sallar
 # SPDX-License-Identifier: MPL-2.0
 """PDF image analysis."""
 
@@ -80,6 +81,21 @@ def _palette_ink(pim: PdfImage | PdfInlineImage) -> Ink:
     if Ink.color in inks:
         return Ink.color
     return Ink.gray if inks else Ink.mono
+
+
+def _single_colorant_ink(pim: PdfImage | PdfInlineImage) -> Ink:
+    """Classify the ink of a 1-bit Separation image, or DeviceN with one colorant.
+
+    Only the black ink is known to be black. The color of any other ink depends
+    on the tint transform, which we do not evaluate.
+    """
+    try:
+        colorant = pim.obj.ColorSpace[1]
+        if isinstance(colorant, Array):
+            colorant = colorant[0]
+    except (AttributeError, IndexError, TypeError):
+        return Ink.color  # conservative: we cannot prove it is achromatic
+    return Ink.mono if colorant == Name.Black else Ink.color
 
 
 class ImageInfo:
@@ -195,6 +211,8 @@ class ImageInfo:
             elif self._comp is not None and self._comp > 1:
                 # One bit in each of several channels gives more than two colors
                 self._one_bit_ink = Ink.color
+            elif self._color in (Colorspace.sep, Colorspace.devn):
+                self._one_bit_ink = _single_colorant_ink(pim)
 
     def _init_icc(self, pim: PdfImage):
         try:
@@ -240,7 +258,8 @@ class ImageInfo:
         1-bit indexed image with the two colors of its palette. This reports
         whether those are mono/gray/color so the rasterizer can choose a device
         that does not discard the distinction. An image with 1 bit in each of
-        several channels is in color. Other images return None.
+        several channels is in color, and so is one with a single ink other than
+        black. Other images return None.
         """
         return self._fill_ink if self._type == 'stencil' else self._one_bit_ink
 
