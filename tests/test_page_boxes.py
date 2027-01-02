@@ -235,6 +235,42 @@ def test_repair_exponential_coordinate_is_coerced():
     assert any(r.box == 'TrimBox' and r.kind == 'recoded' for r in repairs)
 
 
+def test_repair_malformed_cropbox_is_discarded():
+    # A CropBox with a non-numeric coordinate cannot be interpreted; it is
+    # discarded so it inherits the MediaBox, instead of crashing PdfInfo
+    # when it converts the box to floats.
+    _pdf, page = _one_page_pdf(
+        MediaBox=[0, 0, 612, 792], CropBox=[0, 0, pikepdf.String('abc'), 792]
+    )
+    repairs = repair_page_boxes(page)
+    assert '/CropBox' not in page.obj
+    assert [float(x) for x in page.cropbox] == [0, 0, 612, 792]
+    assert any(r.box == 'CropBox' and r.kind == 'discarded_malformed' for r in repairs)
+
+
+@pytest.mark.parametrize(
+    'box, value',
+    [
+        ('TrimBox', [0, 0, 612]),  # too few elements
+        ('ArtBox', [0, 0, 612, 792, 999]),  # too many elements
+        ('BleedBox', [0, 0, pikepdf.Name('/Wide'), 792]),  # non-numeric
+    ],
+)
+def test_repair_malformed_subbox_is_discarded(box, value):
+    _pdf, page = _one_page_pdf(MediaBox=[0, 0, 612, 792], **{box: value})
+    repairs = repair_page_boxes(page)
+    assert f'/{box}' not in page.obj
+    assert any(r.box == box and r.kind == 'discarded_malformed' for r in repairs)
+
+
+def test_repair_non_array_subbox_is_discarded():
+    _pdf, page = _one_page_pdf(MediaBox=[0, 0, 612, 792])
+    page.obj.CropBox = pikepdf.String('not a box')
+    repairs = repair_page_boxes(page)
+    assert '/CropBox' not in page.obj
+    assert any(r.box == 'CropBox' and r.kind == 'discarded_malformed' for r in repairs)
+
+
 def test_repair_degenerate_mediabox_is_reported():
     _pdf, page = _one_page_pdf(MediaBox=[0, 0, 0, 792])  # zero width
     repairs = repair_page_boxes(page)
