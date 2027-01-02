@@ -33,12 +33,19 @@ from PIL import ExifTags, Image, ImageCms, ImageColor, ImageDraw, ImageSequence
 
 from ocrmypdf._annots import page_point_mapper
 from ocrmypdf._concurrent import Executor
+from ocrmypdf._covered_text import hide_covered_text
 from ocrmypdf._exec import unpaper
 from ocrmypdf._forms import refresh_appearances, warn_not_updated
 from ocrmypdf._iotarget import IOKind, IOTarget
 from ocrmypdf._jobcontext import PageContext, PdfContext
 from ocrmypdf._metadata import metadata_fixup, repair_docinfo_nuls
-from ocrmypdf._options import OcrOptions, PathOrIO, ProcessingMode, TaggedPdfMode
+from ocrmypdf._options import (
+    OcrOptions,
+    PathOrIO,
+    ProcessingMode,
+    TaggedPdfMode,
+    _pages_from_ranges,
+)
 from ocrmypdf._pageboxes import log_box_repairs, repair_page_boxes
 from ocrmypdf._stdoutprotect import get_protected_stdout_fd
 from ocrmypdf.exceptions import (
@@ -374,6 +381,13 @@ def triage(
                     }
                     log_box_repairs(repairs_by_page)
                     unwrap_single_filter_arrays(pdf)
+                    if options.mode in (ProcessingMode.redo, ProcessingMode.strip_text):
+                        pages = options.pages
+                        if isinstance(pages, str):  # refers to the last page
+                            pages = _pages_from_ranges(pages, len(pdf.pages))
+                        for n, page in enumerate(pdf.pages):
+                            if not pages or n in pages:
+                                hide_covered_text(pdf, page)
                     pdf.save(output_file)
             except pikepdf.PdfError as e:
                 raise InputFileError() from e

@@ -112,10 +112,10 @@ is stripped out. Then an image of each page is created with visible text
 masked out. The page image is sent for OCR, and any additional text is
 inserted as OCR. If a file contains a mix of text and bitmap images that
 contain text, OCRmyPDF will locate the additional text in images without
-disrupting the existing text. Some PDF OCR solutions render text as
-technically printable or visible in some way, perhaps by drawing it and
-then painting over it. OCRmyPDF cannot distinguish this type of OCR
-text from real text, so it will not be "redone".
+disrupting the existing text. Some PDF OCR solutions draw ordinary text and
+then paint the scan over it. This text also counts as invisible, if the scan is
+an opaque image that covers the whole page. OCRmyPDF cannot distinguish OCR
+text that was hidden in other ways from real text, so it will not be "redone".
 
 If `--mode force` (or `--force-ocr`) is issued, then all pages will be rasterized to
 images, discarding any hidden OCR text, rasterizing any printable

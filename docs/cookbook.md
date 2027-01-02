@@ -305,14 +305,13 @@ ocrmypdf --mode strip input.pdf output.pdf
 Why would you want to do this? Perhaps you have a PDF where OCR failed to
 produce useful results and you simply want to get rid of it.
 
-`--mode strip` removes only text drawn as *invisible* (PDF text render
-mode 3), which is how OCRmyPDF and most OCR tools add a searchable layer
-over a scanned page. Some OCR products -- and OCRmyPDF v2.2 and earlier --
-instead draw *visible* text and paint an opaque image on top of it. That
-text is part of the visible page, so `--mode strip` cannot remove it
-without altering the page's appearance.
+`--mode strip` removes only text that cannot be seen. This is text drawn as
+*invisible* (PDF text render mode 3), which is how OCRmyPDF and most OCR tools
+add a searchable layer over a scanned page. It is also text under an opaque
+image that covers the whole page, which is how some OCR products -- and OCRmyPDF
+v2.2 and earlier -- hide it.
 
-To strip *all* text, including such visible text, rasterize the whole page
+To strip *all* text, including visible text, rasterize the whole page
 into a \"bag of images\" PDF instead (this rebuilds every page as an image,
 so the file usually grows and vector content is lost):
 
@@ -558,10 +557,10 @@ and OCR, digital text will be ignored and OCR will be replaced. As such
 this mode is incompatible with image processing options, since they
 alter the appearance of the file.
 
-In some cases, existing OCR cannot be detected or replaced. Files
-produced by OCRmyPDF v2.2 or earlier, for example, are internally
-represented as having visible text with an opaque image drawn on top.
-This situation cannot be detected.
+Some OCR software draws visible text with an opaque image on top. Files
+produced by ABBYY FineReader or by OCRmyPDF v2.2 or earlier, for example, may be
+internally represented this way. This OCR is replaced too, if the image covers
+the whole page. In some other cases, existing OCR cannot be detected or replaced.
 
 If `--redo-ocr` does not work, you can use `--force-ocr`, which will
 force rasterization of all pages, potentially reducing quality or losing
