@@ -25,6 +25,8 @@ from ocrmypdf.rapidocr.models import (
     rapidocr_models_dir,
 )
 from ocrmypdf.rapidocr.orientation import (
+    CLEAR_RECOGNITION,
+    ORIENTATION_FIRST_LINES,
     ORIENTATION_MIN_LINES,
     DocOrientationModel,
     orientation_crops,
@@ -492,11 +494,16 @@ def _orientation_by_recognition(
     crops = [c for c in crops if c.upright.size]
     if len(crops) < ORIENTATION_MIN_LINES:
         return OrientationConfidence(angle=0, confidence=0.0)
-    upright = _mean_rec_score(engine, [c.upright for c in crops])
-    turned = _mean_rec_score(engine, [c.turned for c in crops])
-    return orientation_from_scores(
-        selected.vertical, upright, turned, selected.axis_share
-    )
+    found = OrientationConfidence(angle=0, confidence=0.0)
+    for n in sorted({min(ORIENTATION_FIRST_LINES, len(crops)), len(crops)}):
+        upright = _mean_rec_score(engine, [c.upright for c in crops[:n]])
+        turned = _mean_rec_score(engine, [c.turned for c in crops[:n]])
+        found = orientation_from_scores(
+            selected.vertical, upright, turned, selected.axis_share
+        )
+        if found.confidence >= CLEAR_RECOGNITION:
+            break
+    return found
 
 
 def read_page(

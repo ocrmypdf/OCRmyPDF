@@ -30,6 +30,10 @@ ORIENTATION_MAX_SIDE_LEN = 1280
 #: ways up, and needs at least ORIENTATION_MIN_LINES of them.
 ORIENTATION_LINES = 10
 ORIENTATION_MIN_LINES = 3
+#: This many are recognized first, and the others only if that is not clear:
+#: if its confidence is less than CLEAR_RECOGNITION.
+ORIENTATION_FIRST_LINES = 4
+CLEAR_RECOGNITION = 20.0
 #: Line crops longer than this many times their thickness are trimmed to
 #: their middle, to bound recognition cost.
 ORIENTATION_MAX_ASPECT = 25
@@ -338,7 +342,7 @@ def combine_orientation(
     if needs_recognition(votes, direction):
         if recognition is None or recognition.angle != direction.angle:
             return no_decision
-        certainty = max(certainty, _clamp(recognition.confidence / 20))
+        certainty = max(certainty, _clamp(recognition.confidence / CLEAR_RECOGNITION))
     share = max(votes.along, votes.sideways) / (votes.along + votes.sideways)
     confidence = MAX_MODEL_CONFIDENCE * certainty * _clamp((share - 0.5) * 4)
     return OrientationConfidence(angle=direction.angle, confidence=confidence)

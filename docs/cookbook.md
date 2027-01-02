@@ -428,7 +428,7 @@ Things to know:
   model downloads from Hugging Face on first use, into RapidOCR's model
   directory, or OCRmyPDF's user cache directory if that cannot be written;
   without it, orientation is judged by reading lines both ways up on every
-  page, which takes a few seconds longer per page.
+  page, which takes much longer.
   Confidence is on Tesseract's scale, so `--rotate-pages-threshold` keeps its
   meaning: clear agreement scores about 27, and the default threshold of 14
   leaves doubtful pages alone. Lines that are upside down on an otherwise

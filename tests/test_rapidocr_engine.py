@@ -3184,7 +3184,18 @@ class TestOrientationModelFallback:
         warnings = [r for r in caplog.records if 'orientation model' in r.message]
         assert len(warnings) == 1
 
-    def test_get_orientation_uses_recognition(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        'scores, lines_read',
+        [
+            # Upright, then turned over
+            ([0.55, 0.9], [4, 4]),
+            # The first lines are not clear
+            ([0.6, 0.7, 0.55, 0.9], [4, 4, 10, 10]),
+        ],
+    )
+    def test_get_orientation_uses_recognition(
+        self, monkeypatch, tmp_path, scores, lines_read
+    ):
         from PIL import Image
 
         image = tmp_path / 'page.png'
@@ -3195,12 +3206,16 @@ class TestOrientationModelFallback:
             rapidocr_ocr, '_engine_for', lambda options: lambda img, **kw: result
         )
         monkeypatch.setattr(rapidocr_ocr, '_orientation_model', lambda model_dir: None)
-        scores = iter([0.55, 0.9])  # upright, then turned over
-        monkeypatch.setattr(
-            rapidocr_engine, '_mean_rec_score', lambda engine, crops: next(scores)
-        )
+        read = []
+
+        def mean_rec_score(engine, crops):
+            read.append(len(crops))
+            return scores[len(read) - 1]
+
+        monkeypatch.setattr(rapidocr_engine, '_mean_rec_score', mean_rec_score)
         found = rapidocr_ocr.RapidOcrEngine.get_orientation(image, _options())
-        assert found.angle == 180
+        assert found == (180, pytest.approx(35))
+        assert read == lines_read
 
     def test_model_skips_recognition(self, monkeypatch, tmp_path):
         from PIL import Image
