@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
 # SPDX-FileCopyrightText: 2026 teachershuang
+# SPDX-FileCopyrightText: 2026 medricz
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -11,14 +12,18 @@ from io import BytesIO
 from itertools import islice
 
 import pikepdf
+import pypdfium2 as pdfium
 import pytest
 from pikepdf import Name
 from pikepdf.pdfa import validate_written
 
+from ocrmypdf import _pipeline
+from ocrmypdf._exec import ghostscript
 from ocrmypdf.exceptions import ExitCode, MissingDependencyError
 from ocrmypdf.pdfa import (
     _iter_fonts,
     add_simple_font_tounicode,
+    confine_text_clips_for_ghostscript,
     file_claims_pdfa,
     find_nonembedded_cid_fonts,
     find_nonembedded_fonts,
@@ -1127,3 +1132,103 @@ class TestFindNonembeddedFonts:
 )
 def test_is_standard14_font(name, expected):
     assert is_standard14_font(name) == expected
+
+
+@pytest.mark.parametrize('clip_pages', [1, 3], ids=['first_page', 'all_pages'])
+@pytest.mark.parametrize(
+    'text',
+    [
+        b'4 Tr (clip) Tj ET',
+        b'7 Tr (clip) Tj ET',
+        b'7 %comment\nTr (clip) Tj ET',
+        b'ET q BT 7 Tr (clip) Tj ET q',
+    ],
+    ids=['fill', 'invisible', 'comment', 'unmatched_q'],
+)
+def test_ghostscript_pdfa_keeps_text_clip_on_its_page(
+    tmp_path, outpdf, text, clip_pages
+):
+    """Ghostscript 10.05 to 10.08 don't end a clip set by text with its page.
+
+    The next page is blank or drawn on the page before it, or if it is the last
+    page, the file can be damaged.
+    """
+    with pikepdf.new() as pdf:
+        for n in range(3):
+            page = pdf.add_blank_page(page_size=(200, 200))
+            page.Resources = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(
+                    F1=pikepdf.Dictionary(
+                        Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica
+                    )
+                )
+            )
+            page.Contents = pdf.make_stream(
+                b'%d 0 40 200 re f BT /F1 12 Tf 150 100 Td ' % (n * 50)
+                + (text if n < clip_pages else b'(text) Tj ET')
+            )
+        pdf.save(tmp_path / 'in.pdf')
+    check_ocrmypdf(
+        tmp_path / 'in.pdf',
+        outpdf,
+        '--skip-text',
+        '--output-type=pdfa',
+        '--pdfa-backend=ghostscript',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pdfium.PdfDocument(outpdf) as pdf:
+        images = [page.render(scale=1).to_pil().convert('L') for page in pdf]
+    bars = [[image.getpixel((x, 150)) == 0 for x in (20, 70, 120)] for image in images]
+    assert bars == [[True, False, False], [False, True, False], [False, False, True]]
+
+
+@pytest.mark.parametrize(
+    'content, expected',
+    [
+        (b'BT 7 Tr (a) Tj ET', 'q BT Tr Tj ET Q'),
+        (b'q BT 7 Tr (a) Tj ET', 'q q BT Tr Tj ET Q Q'),
+        (b'q BT 7 Tr (a) Tj ET Q', None),
+        (b'BT 3 Tr (7 Tr) Tj ET', None),
+        # Its Q would end the added q, and undo the cm that is still in use
+        (b'2 0 0 2 0 0 cm Q BT 7 Tr (a) Tj ET', None),
+    ],
+    ids=['clip', 'unmatched_q', 'ended', 'no_clip', 'unmatched_Q'],
+)
+def test_confine_text_clips_for_ghostscript(content, expected):
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page()
+        # read_bytes() can't decode this filter
+        page.Contents = pdf.make_stream(b'')
+        page.Contents.write(
+            bytes([len(content) - 1]) + content + b'\x80', filter=Name.RunLengthDecode
+        )
+        assert confine_text_clips_for_ghostscript(pdf) == (expected is not None)
+        if expected:
+            operators = [str(i.operator) for i in pikepdf.parse_content_stream(page)]
+            assert ' '.join(operators) == expected
+
+
+@pytest.mark.parametrize('affected', [True, False])
+def test_text_clips_confined_only_for_affected_ghostscript(
+    tmp_path, outpdf, monkeypatch, affected
+):
+    """Don't parse every page if Ghostscript ends the clip with the page."""
+    calls = []
+    monkeypatch.setattr(ghostscript, 'text_clip_bug', lambda: affected)
+    monkeypatch.setattr(
+        _pipeline,
+        'confine_text_clips_for_ghostscript',
+        lambda pdf: bool(calls.append(pdf)),
+    )
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page()
+        pdf.save(tmp_path / 'in.pdf')
+    run_ocrmypdf_api(
+        tmp_path / 'in.pdf',
+        outpdf,
+        '--ocr-engine=none',
+        '--output-type=pdfa',
+        '--pdfa-backend=ghostscript',
+    )
+    assert bool(calls) is affected

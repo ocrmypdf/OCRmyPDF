@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
+import pikepdf
 import pytest
 
 from ocrmypdf.font import MultiFontManager
@@ -639,6 +641,173 @@ class TestWordSegmentation:
         assert "World" in words_found
         assert "Test" in words_found
 
+    @pytest.mark.parametrize(
+        ('tokens', 'spaces', 'expected'),
+        [
+            (['한국어', '지도', '지도'], [True, False, None], '한국어 지도지도'),
+            (['汉语', '地图', '地图'], [True, False, None], '汉语 地图地图'),
+            (['漢語', '地圖', '地圖'], [True, False, None], '漢語 地圖地圖'),
+            (['Map', '456', '!'], [None, False, None], 'Map 456!'),
+            (['東京', '地図', '帳'], [None, None, None], '東京地図帳'),
+        ],
+    )
+    def test_word_space_after(
+        self, any_font_manager, tmp_path, tokens, spaces, expected
+    ):
+        """Explicit word breaks survive even when the ink boxes touch (#1798)."""
+        import pypdfium2 as pdfium
+
+        words = [
+            OcrElement(
+                ocr_class=OcrClass.WORD,
+                text=text,
+                bbox=BoundingBox(50 + i * 40, 50, 90 + i * 40, 70),
+                space_after=space,
+            )
+            for i, (text, space) in enumerate(zip(tokens, spaces, strict=True))
+        ]
+        line = OcrElement(
+            OcrClass.LINE, bbox=BoundingBox(50, 50, 170, 70), children=words
+        )
+        page = OcrElement(
+            OcrClass.PAGE, bbox=BoundingBox(0, 0, 300, 200), children=[line]
+        )
+        path = tmp_path / 'word_breaks.pdf'
+        Fpdf2PdfRenderer(page=page, dpi=72, multi_font_manager=any_font_manager).render(
+            path
+        )
+
+        # PDFium also handles the custom CMaps used for subsetted Noto CJK.
+        with pdfium.PdfDocument(path) as doc:
+            text_page = doc[0].get_textpage()
+            assert text_page.get_text_bounded().strip() == expected
+
+    def test_explicit_space_keeps_word_width(self, any_font_manager, tmp_path):
+        """A space between CJK words must not stretch the first word into the gap."""
+
+        def scales(gap):
+            words = [
+                OcrElement(
+                    OcrClass.WORD,
+                    bbox=BoundingBox(x, 50, x + 40, 70),
+                    text="地图",
+                    space_after=True,
+                )
+                for x in (50, 90 + gap)
+            ]
+            line = OcrElement(
+                OcrClass.LINE, bbox=BoundingBox(50, 50, 130 + gap, 70), children=words
+            )
+            page = OcrElement(
+                OcrClass.PAGE, bbox=BoundingBox(0, 0, 300, 200), children=[line]
+            )
+            path = tmp_path / f'gap-{gap}.pdf'
+            Fpdf2PdfRenderer(
+                page=page, dpi=72, multi_font_manager=any_font_manager
+            ).render(path)
+            with pikepdf.open(path) as pdf:
+                return [
+                    float(op.operands[0])
+                    for op in pikepdf.parse_content_stream(pdf.pages[0])
+                    if str(op.operator) == 'Tz'
+                ]
+
+        near, far = scales(16), scales(30)
+        assert near
+        assert near == far
+        # Touching words leave no room for the space, so the first makes some
+        first, last = scales(0)
+        assert first < near[0]
+        assert last == near[1]
+
+    #: Ways a line can read: the angle of the line, and whether the next word
+    #: has the greater coordinate along it
+    LAYOUTS = {
+        'latin': (['Map', '456', 'Grid'], None, 1),
+        'rtl': (['שלום', 'עולם', 'טוב'], None, -1),
+        'down': (['Map', '456', 'Grid'], 270.0, 1),
+        'up': (['Map', '456', 'Grid'], 90.0, -1),
+    }
+
+    def _extract_line(
+        self, font_manager, path, pdftotext, tokens, spaces, gap, angle=None, step=1
+    ):
+        """Render words 40 long and ``gap`` apart, and extract them two ways."""
+        import pypdfium2 as pdfium
+
+        words = []
+        for i, (text, space) in enumerate(zip(tokens, spaces, strict=True)):
+            at = 50 + (i if step > 0 else len(tokens) - 1 - i) * (40 + gap)
+            box = (at, 50, at + 40, 70) if angle is None else (50, at, 70, at + 40)
+            words.append(
+                OcrElement(
+                    OcrClass.WORD, bbox=BoundingBox(*box), text=text, space_after=space
+                )
+            )
+        end = 50 + len(tokens) * (40 + gap) - gap
+        box = (50, 50, end, 70) if angle is None else (50, 50, 70, end)
+        line = OcrElement(
+            OcrClass.LINE, bbox=BoundingBox(*box), children=words, textangle=angle
+        )
+        page = OcrElement(
+            OcrClass.PAGE, bbox=BoundingBox(0, 0, 400, 400), children=[line]
+        )
+        Fpdf2PdfRenderer(page=page, dpi=72, multi_font_manager=font_manager).render(
+            path
+        )
+        with pdfium.PdfDocument(path) as doc:
+            by_pdfium = doc[0].get_textpage().get_text_bounded()
+        return [
+            re.sub('[\u200e\u200f\u202a-\u202e]', '', text).strip()
+            for text in (by_pdfium, pdftotext(path))
+        ]
+
+    @pytest.mark.parametrize('layout', LAYOUTS)
+    @pytest.mark.parametrize('gap', [0, 8])
+    def test_space_after_in_each_direction(
+        self, any_font_manager, tmp_path, pdftotext, layout, gap
+    ):
+        """The flag describes the next word in reading order, wherever it is."""
+        tokens, angle, step = self.LAYOUTS[layout]
+        texts = self._extract_line(
+            any_font_manager,
+            tmp_path / 'line.pdf',
+            pdftotext,
+            tokens,
+            [False, True, None],
+            gap,
+            angle,
+            step,
+        )
+        assert texts == [f'{tokens[0]}{tokens[1]} {tokens[2]}'] * 2
+
+    def test_no_space_leaves_wide_gap(self, any_font_manager, tmp_path, pdftotext):
+        """A word is not stretched across a column gap to meet the next."""
+        texts = self._extract_line(
+            any_font_manager,
+            tmp_path / 'line.pdf',
+            pdftotext,
+            ['Map', 'Grid'],
+            [False, None],
+            120,
+        )
+        assert [text.split() for text in texts] == [['Map', 'Grid']] * 2
+
+    def test_space_after_last_word_is_ignored(
+        self, any_font_manager, tmp_path, pdftotext
+    ):
+        """Line ends are the same whatever the last word says."""
+        contents = []
+        for space in (None, True, False):
+            path = tmp_path / f'{space}.pdf'
+            for tokens in (['Map', 'Grid'], ['東京', '地図']):
+                self._extract_line(
+                    any_font_manager, path, pdftotext, tokens, [None, space], 8
+                )
+                with pikepdf.open(path) as pdf:
+                    contents.append(pdf.pages[0].Contents.read_bytes())
+        assert contents[:2] == contents[2:4] == contents[4:]
+
     def test_cjk_no_spurious_spaces(self, multi_font_manager, tmp_path, pdftotext):
         """Test that CJK text does not get spurious spaces inserted.
 
@@ -1119,6 +1288,29 @@ class TestRotatedLines:
         output_path = self._render(page, any_font_manager, tmp_path)
         text = pdfium.PdfDocument(output_path)[0].get_textpage().get_text_range()
         assert text.strip() == "你好世界"
+
+    @pytest.mark.parametrize('gap', [0, 10])
+    def test_korean_words_are_separated(self, gap, any_font_manager, tmp_path):
+        """Korean is written with spaces, unlike Chinese and Japanese (#1798)."""
+        pdfium = pytest.importorskip('pypdfium2')
+        words = [
+            ("한국어", (100, 100, 190, 130)),
+            ("지도", (190 + gap, 100, 250 + gap, 130)),
+            ("지도", (250 + 2 * gap, 100, 310 + 2 * gap, 130)),
+        ]
+        page = _rotated_line_page(words, 0.0)
+        output_path = self._render(page, any_font_manager, tmp_path)
+        text = pdfium.PdfDocument(output_path)[0].get_textpage().get_text_range()
+        assert text.strip() == "한국어 지도 지도"
+
+    def test_vertical_korean_word_reads_downward(self, any_font_manager, tmp_path):
+        pdfium = pytest.importorskip('pypdfium2')
+        page = _rotated_line_page([("한국어", (300, 100, 330, 190))], 912.0)
+        output_path = self._render(page, any_font_manager, tmp_path)
+        textpage = pdfium.PdfDocument(output_path)[0].get_textpage()
+        assert textpage.get_text_range().strip() == "한국어"
+        # PDF y increases upward
+        assert textpage.get_charbox(0)[3] > textpage.get_charbox(2)[3]
 
     def test_horizontal_cjk_wide_gap_keeps_separation(self, any_font_manager, tmp_path):
         """CJK words far apart are not stretched to meet each other."""

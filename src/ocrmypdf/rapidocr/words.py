@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from ocrmypdf._scripts import is_hangul
 from ocrmypdf.rapidocr.geometry import Point, _lerp
 
 
@@ -33,11 +34,15 @@ def _reading_edges(quad: list[Point], textangle: float | None) -> _ReadingEdges:
 
 @dataclass(frozen=True, slots=True)
 class _WordQuad:
-    """A word, its recognition score, and its quad in image pixels."""
+    """A word, its recognition score, and its quad in image pixels.
+
+    ``space_after`` is that of :class:`~ocrmypdf.OcrElement`.
+    """
 
     text: str
     score: float
     quad: list[Point]
+    space_after: bool | None = None
 
 
 def _words_from_text(
@@ -69,12 +74,15 @@ def _words_from_text(
             )
         )
         pos += len(token) + 1
+    for i in range(len(words) - 1):
+        if _is_cjk_char(words[i].text[-1]) or _is_cjk_char(words[i + 1].text[0]):
+            words[i] = replace(words[i], space_after=True)
     return words
 
 
 def _is_cjk_char(char: str) -> bool:
     """Roughly: is this a character of a script written without spaces?"""
-    return ord(char) >= 0x2E80
+    return ord(char) >= 0x2E80 and not is_hangul(char)
 
 
 def _page_order(text: str) -> list[int]:
@@ -111,7 +119,7 @@ def _words_of_line(
 
     The line's text has neither problem, so the words are taken from it, and
     their places from the pieces. Characters of scripts written without
-    spaces stay divided.
+    spaces stay divided, but note whether the text has a space after them.
     """
     order = [i for i in _page_order(text) if not text[i].isspace()]
     spans = []
@@ -126,13 +134,16 @@ def _words_of_line(
     previous_end = 0
     for start, end, piece in sorted(spans, key=lambda span: span[0]):
         word = _WordQuad(text[start:end], piece.score, piece.quad)
-        if (
-            words
-            and start == previous_end
-            and not _is_cjk_char(text[start - 1])
-            and not _is_cjk_char(text[start])
-        ):
-            words[-1] = _join(words[-1], word, textangle)
+        if words:
+            divided = start == previous_end
+            sides = (text[previous_end - 1], text[start])
+            beside_cjk = any(_is_cjk_char(char) for char in sides)
+            if divided and (not beside_cjk or any(is_hangul(char) for char in sides)):
+                words[-1] = _join(words[-1], word, textangle)
+            else:
+                if beside_cjk:
+                    words[-1] = replace(words[-1], space_after=not divided)
+                words.append(word)
         else:
             words.append(word)
         previous_end = end
@@ -164,10 +175,8 @@ def _separate_words(word_quads: list[_WordQuad], min_gap: float) -> list[_WordQu
         if shift <= 0 or right - shift < left + 0.5 * (right - left):
             continue
         tl, tr, br, bl = quad
-        result[i] = _WordQuad(
-            word.text,
-            word.score,
-            [tl, (tr[0] - shift, tr[1]), (br[0] - shift, br[1]), bl],
+        result[i] = replace(
+            word, quad=[tl, (tr[0] - shift, tr[1]), (br[0] - shift, br[1]), bl]
         )
     return result
 

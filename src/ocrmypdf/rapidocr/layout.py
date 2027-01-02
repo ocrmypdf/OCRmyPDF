@@ -252,6 +252,7 @@ def _make_line(
             text=word.text,
             confidence=word.score,
             language=language,
+            space_after=word.space_after,
         )
         for word in word_quads
         if word.text.strip()

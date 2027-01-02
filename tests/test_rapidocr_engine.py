@@ -461,6 +461,52 @@ class TestConversion:
         assert line[2].bbox.right == 355.5  # leaves room for the space after it
         assert (line[3].bbox.left, line[3].bbox.right) == (368, 456)
 
+    def test_korean_syllables_are_joined(self):
+        # RapidOCR returns each syllable as a word, but Korean has spaces
+        text = '오늘 날씨가'
+        words = (
+            tuple(
+                (char, 1.0, rect(x, 100, x + 40, 150))
+                for char, x in zip('오늘날씨가', [100, 145, 210, 255, 300], strict=True)
+            ),
+        )
+        page = convert([rect(100, 100, 340, 150)], (text,), words, language='kor')
+        today, weather = page.lines[0].words
+        assert (today.text, weather.text) == ('오늘', '날씨가')
+        assert (weather.bbox.left, weather.bbox.right) == (210, 340)
+
+    def test_korean_is_joined_to_hanja_and_wide_punctuation(self):
+        text = '「서울」 大韓민국'
+        chars = text.replace(' ', '')
+        words = (
+            tuple(
+                (char, 1.0, rect(100 + 50 * n, 100, 140 + 50 * n, 150))
+                for n, char in enumerate(chars)
+            ),
+        )
+        page = convert([rect(100, 100, 490, 150)], (text,), words, language='kor')
+        # Characters of scripts without spaces stay divided from each other
+        assert [w.text for w in page.lines[0].words] == ['「서울」', '大', '韓민국']
+
+    def test_spaces_around_cjk_are_kept(self):
+        text = '地图 地图Python 3.12'
+        pieces = ['地', '图', '地', '图', 'Python', '3.12']
+        words = (
+            tuple(
+                (piece, 1.0, rect(100 + 90 * n, 100, 180 + 90 * n, 150))
+                for n, piece in enumerate(pieces)
+            ),
+        )
+        page = convert([rect(100, 100, 630, 150)], (text,), words, language='chi_sim')
+        line = page.lines[0].words
+        assert [w.text for w in line] == pieces
+        # Between words of other scripts, the renderer's rules suffice
+        assert [w.space_after for w in line] == [False, True, False, False, None, None]
+
+    def test_spaces_around_cjk_are_kept_without_word_boxes(self):
+        page = convert([rect(100, 100, 600, 150)], ('地图 地图 a b',))
+        assert [w.space_after for w in page.lines[0].words] == [True, True, None, None]
+
     def test_divided_word_is_joined_in_vertical_line(self):
         words = (
             (

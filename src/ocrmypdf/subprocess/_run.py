@@ -103,14 +103,13 @@ def run_polling_stderr(
 
     with Popen(args, env=env, **kwargs) as proc:
         lines = []
-        while proc.poll() is None:
-            if proc.stderr is None:
-                continue
+        if proc.stderr is not None:
             for msg in iter(proc.stderr.readline, ''):
                 if process_log.isEnabledFor(logging.DEBUG):
                     process_log.debug(msg.strip())
                 callback(msg)
                 lines.append(msg)
+        proc.wait()
         stderr = ''.join(lines)
 
         if check and proc.returncode != 0:

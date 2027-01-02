@@ -183,7 +183,7 @@ header-rows: 1
 * - OCR\_DESKEW
   - Apply deskew to crooked input PDFs
 * - OCR\_JSON\_SETTINGS
-  - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`. Set languages with `languages`, which takes a list: `{"languages": ["deu", "eng"]}`.
+  - A JSON string specifying any other fields of `ocrmypdf.OcrOptions`, e.g. `'OCR_JSON_SETTINGS={"rotate_pages": true, "optimize": "3"}'`. Set languages with `languages`, which takes a list: `{"languages": ["deu", "eng"]}`. This can also be the path of a file that contains the JSON. The file must be saved as UTF-8.
 * - OCR\_POLL\_NEW\_FILE\_SECONDS
   - Seconds between looks at new files, and the wait before a file that looks
     incomplete is checked again (default 1). The wait doubles after each check.

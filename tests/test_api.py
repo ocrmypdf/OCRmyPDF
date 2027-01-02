@@ -256,6 +256,45 @@ def test_hocr_to_pdf_api(resources: Path, outdir: Path, outpdf: Path):
     assert 'hocr' in text and 'the' not in text
 
 
+@pytest.mark.parametrize(
+    ('pieces', 'line_text'),
+    [
+        (['오늘', '날', '씨', '가'], '오늘 날씨가'),
+        (['地图', '地', '图', '。'], '地图 地图。'),
+    ],
+)
+def test_hocr_words_divided_by_engine(
+    resources: Path, outdir: Path, outpdf: Path, pieces, line_text
+):
+    """The engine's plain text shows where hOCR words are separated."""
+    pdfium = pytest.importorskip('pypdfium2')
+    ocrmypdf.api._pdf_to_hocr(
+        resources / 'ccitt.pdf',
+        outdir,
+        language='eng',
+        skip_text=True,
+        plugins=['tests/plugins/tesseract_cache.py'],
+    )
+    edges = [(100, 180), (210, 250), (275, 315), (315, 355)]
+    spans = ''.join(
+        f'<span class="ocrx_word" title="bbox {x0} 100 {x1} 140">{word}</span>'
+        for word, (x0, x1) in zip(pieces, edges, strict=True)
+    )
+    (outdir / '000001_ocr_hocr.hocr').write_text(
+        '<html><body><div class="ocr_page" title="bbox 0 0 1000 1000">'
+        f'<span class="ocr_line" title="bbox 100 100 355 140">{spans}</span>'
+        '</div></body></html>',
+        encoding='utf-8',
+    )
+    (outdir / '000001_ocr_hocr.txt').write_text(line_text + '\n', encoding='utf-8')
+
+    ocrmypdf.api._hocr_to_ocr_pdf(outdir, outpdf, optimize=0, output_type='pdf')
+
+    with pdfium.PdfDocument(outpdf) as pdf:
+        text = pdf[0].get_textpage().get_text_range()
+    assert text.split() == line_text.split()
+
+
 def test_hocr_result_json():
     result = ocrmypdf._pipelines._common.HOCRResult(
         pageno=1,

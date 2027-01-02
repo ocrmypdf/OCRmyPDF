@@ -36,8 +36,8 @@ from pikepdf import (
 )
 
 from ocrmypdf._annots import (
+    destinations_by_page,
     link_annotations,
-    link_destinations,
     transfer_link_annotations,
 )
 from ocrmypdf._jobcontext import PdfContext
@@ -777,7 +777,7 @@ class OcrGrafter:
         self.pdfinfo = context.pdfinfo
         self.output_file = context.get_path('graft_layers.pdf')
 
-        self._link_targets: dict[tuple[int, int], list[Array]] | None = None
+        self._destinations: dict[tuple[int, int], list[Array]] | None = None
         self.emplacements = 1
         self.render_mode = RenderMode.UNDERNEATH
 
@@ -829,12 +829,11 @@ class OcrGrafter:
             # page (without changing objgen, to preserve references)
             log.debug("Emplacement update")
             base_page = self.pdf_base.pages[pageno]
+            if self._destinations is None:
+                self._destinations = destinations_by_page(self.pdf_base)
+            destinations = self._destinations.get(base_page.obj.objgen, [])
             links = []
-            destinations = []
             if self.context.options.mode != ProcessingMode.force_ocr_no_links:
-                if self._link_targets is None:
-                    self._link_targets = link_destinations(self.pdf_base)
-                destinations = self._link_targets.get(base_page.obj.objgen, [])
                 links = link_annotations(base_page)
             old_mediabox = cast(
                 tuple[float, float, float, float],
@@ -938,6 +937,7 @@ class OcrGrafter:
     def _parse_hocr_pages(self) -> list[Fpdf2ParsedPage]:
         """Render all pages to multi-page PDF with shared fonts, then graft."""
         from ocrmypdf.hocrtransform.hocr_parser import HocrParser
+        from ocrmypdf.hocrtransform.word_breaks import apply_word_breaks
 
         log.debug(
             "Parsing %d pages with HocrParser",
@@ -953,6 +953,12 @@ class OcrGrafter:
             # Parse hOCR to OcrElement
             parser = HocrParser(page_info.hocr_path)
             ocr_tree = parser.parse()
+
+            # OCR engines write the page's plain text next to its hOCR
+            text_path = page_info.hocr_path.with_suffix('.txt')
+            if text_path.exists():
+                text = text_path.read_text(encoding='utf-8', errors='replace')
+                apply_word_breaks(ocr_tree, text)
 
             # Use DPI from hOCR (scan_res) which reflects actual rasterization DPI.
             # Fall back to pdfinfo DPI or VECTOR_PAGE_DPI for vector-only pages.
