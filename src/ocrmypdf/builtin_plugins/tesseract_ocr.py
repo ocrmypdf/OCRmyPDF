@@ -12,7 +12,7 @@ from typing import Annotated
 from PIL import Image
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from ocrmypdf import hookimpl
+from ocrmypdf import _snap_tessdata, hookimpl
 from ocrmypdf._exec import tesseract
 from ocrmypdf._exec.tesseract import ThresholdingMethod
 from ocrmypdf._jobcontext import PageContext
@@ -326,6 +326,11 @@ def check_options(options):
             "Tesseract 5.4.0 is not supported due to regressions in this version. "
             "Please upgrade to a newer or supported older version."
         )
+
+    # Read-only packagings such as the snap download language packs on demand.
+    # This must happen before Tesseract's installed languages are checked, so
+    # that newly downloaded data is seen.
+    _snap_tessdata.ensure_languages(options.languages)
 
     # Check version-specific feature compatibility
     if (

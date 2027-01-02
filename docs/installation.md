@@ -397,7 +397,10 @@ The OCRmyPDF Snap package (`snap install ocrmypdf`) tracks each OCRmyPDF
 release on the `stable` channel. Builds of the development branch are available
 with `snap install ocrmypdf --edge`. The snap is strictly confined and can only
 read and write files in your home folder or on removable media; for other
-locations, use `snap run ocrmypdf - - <input.pdf >output.pdf`.
+locations, use `snap run ocrmypdf - - <input.pdf >output.pdf`. Tesseract
+language packs other than English are downloaded the first time they are used
+with `-l` and stored in `~/snap/ocrmypdf/common/tessdata`; see
+{ref}`lang-packs`.
 :::
 
 (homebrew-linux)=

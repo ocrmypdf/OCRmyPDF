@@ -103,6 +103,19 @@ to what languages it should search for. Multiple languages can be
 requested using either `-l eng+fra` (English and French) or
 `-l eng -l fra`.
 
+### Snap
+
+The OCRmyPDF snap includes Tesseract's English and orientation language data.
+Other language packs are downloaded automatically from
+[tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) the first time
+they are requested with `-l`, and stored in `~/snap/ocrmypdf/common/tessdata`.
+Files in that folder survive updates of the snap, so each language pack is
+downloaded only once.
+
+Because the snap's own files are read-only, custom language packs must be
+placed in `~/snap/ocrmypdf/common/tessdata` instead of Tesseract's system
+folder.
+
 ### macOS
 
 You can install additional language packs by
