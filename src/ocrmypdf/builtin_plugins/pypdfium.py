@@ -22,7 +22,6 @@ else:
 from PIL import Image, ImageColor
 
 from ocrmypdf import hookimpl
-from ocrmypdf._exec import ghostscript
 from ocrmypdf.exceptions import MissingDependencyError
 from ocrmypdf.helpers import Resolution
 
@@ -53,14 +52,6 @@ def check_options(options):
         raise MissingDependencyError(
             "The --rasterizer pypdfium option requires the pypdfium2 package. "
             "Install it with: pip install pypdfium2"
-        )
-    # Only Ghostscript can leave out vectors, see rasterize_pdf_page
-    uses_pdfium = options.rasterizer == 'pypdfium' or (
-        options.rasterizer == 'auto' and not ghostscript.available()
-    )
-    if options.remove_vectors and pdfium is not None and uses_pdfium:
-        log.warning(
-            "--remove-vectors has no effect because it needs the Ghostscript rasterizer"
         )
 
 
@@ -178,6 +169,36 @@ def _scan_grid(page: pdfium.PdfPage) -> _PixelSize | None:
     return _PixelSize(columns, rows)
 
 
+def _deactivate_vectors(page: pdfium.PdfPage) -> None:
+    """Hide paths and shadings in page content for this render."""
+    raw = pdfium.raw
+    containers = [(page, raw.FPDFPage_CountObjects, raw.FPDFPage_GetObject)]
+    while containers:
+        parent, count_objects, get_object = containers.pop()
+        count = count_objects(parent)
+        if count < 0:
+            raise pdfium.PdfiumError(
+                "Failed to count page objects while filtering vectors"
+            )
+        for index in range(count):
+            obj = get_object(parent, index)
+            if not obj:
+                raise pdfium.PdfiumError(
+                    "Failed to read a page object while filtering vectors"
+                )
+            kind = raw.FPDFPageObj_GetType(obj)
+            if kind == raw.FPDF_PAGEOBJ_FORM:
+                # Visit each invocation, including repeated uses of the same form.
+                containers.append(
+                    (obj, raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject)
+                )
+            elif kind in (
+                raw.FPDF_PAGEOBJ_PATH,
+                raw.FPDF_PAGEOBJ_SHADING,
+            ) and not raw.FPDFPageObj_SetIsActive(obj, False):
+                raise pdfium.PdfiumError("Failed to deactivate a vector page object")
+
+
 def _render_to_size(page: pdfium.PdfPage, size: _PixelSize) -> pdfium.PdfBitmap:
     """Render a page in grayscale, stretched to exactly ``size`` pixels.
 
@@ -289,7 +310,6 @@ def _render_page_to_bitmap(
         # thresholding turns back into ragged strokes. Without smoothing, PDFium
         # samples the nearest image pixel, as Ghostscript does.
         no_smoothimage=mono,
-        # Note: pypdfium2 doesn't have a direct equivalent to filter_vector
     )
     return _RenderedBitmap(bitmap, expected_width, expected_height)
 
@@ -519,11 +539,6 @@ def rasterize_pdf_page(
     if pdfium is None:
         return None  # Fall back to Ghostscript
 
-    # PDFium cannot leave out vectors, so --remove-vectors needs Ghostscript
-    auto = options is not None and options.rasterizer == 'auto'
-    if filter_vector and auto and ghostscript.available():
-        return None
-
     log.debug("Rasterizing page %d with the pypdfium2 rasterizer", pageno)
 
     # Acquire lock to ensure thread-safe access to pypdfium2
@@ -536,6 +551,10 @@ def rasterize_pdf_page(
         except pdfium.PdfiumError as e:
             log.warning("Form fields on page %d cannot be drawn: %s", pageno, e)
         with closing(pdf[pageno - 1]) as page:
+            if filter_vector:
+                # Only images determine scan-grid eligibility. Hiding paths
+                # and shadings in memory works for both bitmap renderers.
+                _deactivate_vectors(page)
             # Render the page to a bitmap. PDFium ignores /UserUnit and measures the
             # page in user units, so it needs page_dpi, the resolution per user unit.
             rendered = _render_page_to_bitmap(

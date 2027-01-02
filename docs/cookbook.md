@@ -211,6 +211,9 @@ might remove desirable content, especially from poor quality scans.
 -   `--clean-final` uses unpaper to clean up pages before OCR and
     inserts the page into the final output. You will want to review each
     page to ensure that unpaper did not remove something important.
+-   `--remove-vectors` omits vector graphics such as line art from the
+    image sent to OCR. See {ref}`remove-vectors` for what each rasterizer
+    removes.
 -   `--force-grayscale` converts color pages in the final PDF to grayscale.
     It uses contrast-preserving decolorization so that text, highlights, and
     stamps with similar luminance remain distinguishable. The image sent to

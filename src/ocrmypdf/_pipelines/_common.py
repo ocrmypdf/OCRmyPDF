@@ -42,6 +42,7 @@ from ocrmypdf._pipeline import (
     create_pdf_page_from_image,
     create_visible_page_jpg,
     finish_output_pdf,
+    get_deskew_angle,
     get_orientation_correction,
     get_pdfinfo,
     is_vector_only_page,
@@ -417,14 +418,19 @@ def preprocess(
     remove_background: bool,
     deskew: bool,
     clean: bool,
+    *,
+    output_tag: str = '',
+    deskew_angle: float | None = None,
 ) -> Path:
     """Preprocess an image."""
     if remove_background:
         image = preprocess_remove_background(image, page_context)
     if deskew:
-        image = preprocess_deskew(image, page_context)
+        image = preprocess_deskew(
+            image, page_context, output_tag=output_tag, deskew_angle=deskew_angle
+        )
     if clean:
-        image = preprocess_clean(image, page_context)
+        image = preprocess_clean(image, page_context, output_tag=output_tag)
     return image
 
 
@@ -466,13 +472,23 @@ def make_intermediate_images(
             clean=False,
         )
     else:
+        deskew_angle = None
         if not lossless:
+            visible_raster = rasterize_out
+            if remove_background:
+                visible_raster = preprocess_remove_background(
+                    visible_raster, page_context
+                )
+            if deskew:
+                # Keep the OCR text aligned with the visible image.
+                deskew_angle = get_deskew_angle(visible_raster, page_context)
             preprocess_out = preprocess(
                 page_context,
-                rasterize_out,
-                remove_background,
-                deskew,
+                visible_raster,
+                remove_background=False,
+                deskew=deskew,
                 clean=clean_final,
+                deskew_angle=deskew_angle,
             )
         if options.remove_vectors:
             rasterize_ocr_out = rasterize(
@@ -499,6 +515,8 @@ def make_intermediate_images(
                 remove_background,
                 deskew,
                 clean=options.clean,
+                output_tag='_ocr' if preprocess_out is not None else '',
+                deskew_angle=deskew_angle,
             )
     return IntermediateImages(ocr_image=ocr_image, visible_image=preprocess_out)
 

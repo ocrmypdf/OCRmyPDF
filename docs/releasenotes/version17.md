@@ -95,8 +95,10 @@
   OCR, or in the output when the page is replaced by an image. Thanks
   @hassaanch23.
 - `--remove-vectors` works again. With the default rasterizer, it had no effect.
-  It needs Ghostscript, and a warning now says so if that is not available.
-  Thanks @fernandogzp.
+  Thanks @fernandogzp. It no longer needs Ghostscript: pypdfium leaves paths and
+  shadings out of the OCR image, and keeps images, painted text, annotations and
+  form fields. The visible page retains its graphics with `--deskew` or
+  `--clean-final`. {issue}`1910`
 - When a cropped page is replaced by an image, a bleed box that covers the full
   sheet is now kept. Thanks @Bembaby.
 - Very thin images no longer cause an error when they are reduced in size for

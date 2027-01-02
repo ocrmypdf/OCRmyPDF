@@ -8,10 +8,13 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from contextlib import closing
 
 import pikepdf
 import pytest
+from packaging.version import Version
+from pikepdf import Array, Dictionary, Name
 from PIL import Image, ImageChops, ImageStat
 
 from ocrmypdf.builtin_plugins import pypdfium
@@ -25,6 +28,9 @@ from ocrmypdf.builtin_plugins.pypdfium import (
 from ocrmypdf.cli import get_options_and_plugins
 from ocrmypdf.exceptions import MissingDependencyError
 from ocrmypdf.helpers import Resolution
+
+from .conftest import check_ocrmypdf
+from .plugins import tesseract_noop
 
 
 def _process_image_for_output(*args, **kwargs):
@@ -694,37 +700,350 @@ def test_process_image_mono_thresholds_without_dithering(raster_device):
     assert out.crop((8, 0, 16, 16)).getextrema() == (255, 255)
 
 
-def test_remove_vectors_with_auto_rasterizer_defers_to_ghostscript(resources, outdir):
-    out = outdir / 'out.png'
-    options = _options('--rasterizer', 'auto', '--remove-vectors')
-    src = resources / 'trivial.pdf'
-    assert _rasterize(options, src, out, filter_vector=True) is None
-    # The visible page keeps its vectors, so pypdfium still draws it
-    assert _rasterize(options, src, out, filter_vector=False) == out
+def _vector_filter_pdf(path, rotation):
+    """Draw removable vectors and retained content in separate test regions."""
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(120, 100))
+        page.obj.Rotate = rotation
 
+        def form(content, resources=None):
+            return pdf.make_stream(
+                content,
+                Type=Name.XObject,
+                Subtype=Name.Form,
+                BBox=Array([0, 0, 10, 10]),
+                Resources=Dictionary() if resources is None else resources,
+            )
 
-def test_remove_vectors_without_ghostscript_warns(
-    monkeypatch, caplog, resources, outdir
-):
-    monkeypatch.setattr('ocrmypdf._exec.ghostscript.available', lambda: False)
-    out = outdir / 'out.png'
-    options = _options('--rasterizer', 'auto', '--remove-vectors')
-    check_options(options)
-    assert '--remove-vectors has no effect' in caplog.text
-    src = resources / 'trivial.pdf'
-    assert _rasterize(options, src, out, filter_vector=True) == out
+        square = b'0 0 10 10 re f'
+        nested = form(square)
+        # The innermost path is beyond PdfPage.get_objects()'s default depth.
+        for _ in range(16):
+            nested = form(b'/Inner Do', Dictionary(XObject=Dictionary(Inner=nested)))
+
+        type3 = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Font,
+                Subtype=Name.Type3,
+                FontBBox=Array([0, 0, 10, 10]),
+                FontMatrix=Array([0.1, 0, 0, 0.1, 0, 0]),
+                CharProcs=Dictionary(A=pdf.make_stream(b'10 0 d0 ' + square)),
+                Encoding=Dictionary(Differences=Array([65, Name.A])),
+                FirstChar=65,
+                LastChar=65,
+                Widths=Array([10]),
+                Resources=Dictionary(),
+            )
+        )
+        image = pdf.make_stream(
+            b'\x00',
+            Type=Name.XObject,
+            Subtype=Name.Image,
+            Width=1,
+            Height=1,
+            ColorSpace=Name.DeviceGray,
+            BitsPerComponent=1,
+        )
+        shading = Dictionary(
+            ShadingType=2,
+            ColorSpace=Name.DeviceGray,
+            Coords=Array([35, 74, 45, 74]),
+            Function=Dictionary(
+                FunctionType=2, Domain=Array([0, 1]), C0=Array([0]), C1=Array([0]), N=1
+            ),
+        )
+        pattern = pdf.make_stream(
+            b'0 g ' + square,
+            Type=Name.Pattern,
+            PatternType=1,
+            PaintType=1,
+            TilingType=1,
+            BBox=Array([0, 0, 10, 10]),
+            XStep=10,
+            YStep=10,
+            Resources=Dictionary(),
+        )
+        page.obj.Resources = Dictionary(
+            XObject=Dictionary(Im=image, Shared=nested),
+            Font=Dictionary(
+                Ordinary=Dictionary(
+                    Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica
+                ),
+                Type3=type3,
+            ),
+            Shading=Dictionary(Shade=shading),
+            Pattern=Dictionary(Tile=pattern),
+        )
+        page.obj.Contents = pdf.make_stream(
+            b'5 74 10 10 re f 4 w 20 79 m 30 79 l S '
+            b'q 35 74 10 10 re W n /Shade sh Q '
+            b'q /Pattern cs /Tile scn 50 74 10 10 re f Q '
+            b'q 1 0 0 1 65 74 cm /Shared Do Q '
+            b'q 1 0 0 1 80 74 cm /Shared Do Q '
+            b'q 5 40 10 10 re W n 20 0 0 10 5 40 cm /Im Do Q '
+            b'BT /Ordinary 12 Tf 28 40 Td (H) Tj ET '
+            b'BT /Type3 10 Tf 45 40 Td (A) Tj ET'
+        )
+        annot = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Annot,
+                Subtype=Name.Square,
+                Rect=Array([95, 74, 105, 84]),
+                AP=Dictionary(N=form(square)),
+            )
+        )
+        widget = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Annot,
+                Subtype=Name.Widget,
+                Rect=Array([65, 40, 75, 50]),
+                FT=Name.Btn,
+                T=pikepdf.String('check'),
+                V=Name.Yes,
+                AS=Name.Yes,
+                AP=Dictionary(N=Dictionary(Yes=form(square), Off=form(b''))),
+            )
+        )
+        page.obj.Annots = Array([annot, widget])
+        pdf.Root.AcroForm = Dictionary(Fields=Array([widget]))
+        pdf.save(path)
+    return path
 
 
 @pytest.mark.parametrize(
-    'args, warns',
+    'device,mode', [('pngmono', '1'), ('pnggray', 'L'), ('png16m', 'RGB')]
+)
+@pytest.mark.parametrize('rotation', [0, 90])
+@pytest.mark.parametrize(
+    'rasterizer,gs_available',
+    [('pypdfium', False), ('auto', False), ('auto', True)],
+)
+def test_remove_vectors(
+    monkeypatch, caplog, outdir, device, mode, rotation, rasterizer, gs_available
+):
+    monkeypatch.setattr('ocrmypdf._exec.ghostscript.available', lambda: gs_available)
+    src = _vector_filter_pdf(outdir / 'objects.pdf', rotation)
+    out = outdir / 'out.png'
+    options = _options('--rasterizer', rasterizer, '--remove-vectors')
+
+    def render(filter_vector):
+        assert (
+            _rasterize(
+                options, src, out, raster_device=device, filter_vector=filter_vector
+            )
+            == out
+        )
+        with Image.open(out) as image:
+            assert image.mode == mode
+            if rotation:
+                return image.transpose(Image.Transpose.ROTATE_90)
+            return image.copy()
+
+    check_options(options)
+    unfiltered = render(False)
+    filtered = render(True).convert('L')
+    before = unfiltered.convert('L')
+
+    # Filled path, stroke, shading, pattern, and both invocations of the deep form.
+    for x in (10, 25, 40, 55, 70, 85):
+        assert before.getpixel((x, 21)) < 128
+        assert filtered.getpixel((x, 21)) == 255
+
+    # The annotation, clipped image, ordinary text, Type 3 text and widget
+    # all retain their ink. The image's other half remains clipped.
+    for box in (
+        (95, 16, 105, 26),
+        (5, 50, 15, 60),
+        (28, 50, 38, 60),
+        (45, 50, 55, 60),
+        (65, 50, 75, 60),
+    ):
+        expected = before.crop(box)
+        assert expected.getextrema()[0] < 128
+        assert filtered.crop(box).tobytes() == expected.tobytes()
+    assert filtered.crop((15, 50, 25, 60)).getextrema() == (255, 255)
+    assert render(False).tobytes() == unfiltered.tobytes()
+    assert '--remove-vectors has no effect' not in caplog.text
+
+
+def test_remove_vectors_on_scan_grid(outdir):
+    # At 72 DPI the requested width rounds to 1001, within the scan tolerance.
+    scan = Image.new('1', (1000, 24), 255)
+    scan.paste(0, (200, 8, 201, 16))
+    src = _scan_pdf(outdir / 'scan.pdf', scan, (1001, 24))
+    with pikepdf.Pdf.open(src, allow_overwriting_input=True) as pdf:
+        page = pdf.pages[0]
+        page.Contents = pdf.make_stream(
+            page.Contents.read_bytes() + b' 10 4 10 16 re f'
+        )
+        pdf.save(src)
+
+    out = outdir / 'out.png'
+    options = _options('--rasterizer', 'pypdfium')
+    for filter_vector in (False, True):
+        _rasterize(
+            options, src, out, raster_device='pngmono', filter_vector=filter_vector
+        )
+        with Image.open(out) as image:
+            assert image.size == scan.size
+            if filter_vector:
+                assert image.tobytes() == scan.tobytes()
+            else:
+                assert image.getpixel((15, 12)) == 0
+
+
+def test_remove_vectors_only_changes_ocr_image(monkeypatch, outdir):
+    from ocrmypdf._pipelines import _common
+
+    monkeypatch.setattr('ocrmypdf._exec.ghostscript.available', lambda: False)
+    src = outdir / 'path.pdf'
+    with pikepdf.Pdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(100, 80))
+        page.Contents = pdf.make_stream(b'10 10 60 50 re f')
+        pdf.save(src)
+
+    create_ocr_image = _common.create_ocr_image
+    ocr_darkest = []
+
+    def record_ocr_image(*args, **kwargs):
+        path = create_ocr_image(*args, **kwargs)
+        with Image.open(path) as image:
+            ocr_darkest.append(image.convert('L').getextrema()[0])
+        return path
+
+    monkeypatch.setattr(_common, 'create_ocr_image', record_ocr_image)
+    visible = []
+    for remove_vectors in (False, True):
+        output = check_ocrmypdf(
+            src,
+            outdir / f'output-{remove_vectors}.pdf',
+            '--jobs',
+            '1',
+            '--force-ocr',
+            '--output-type',
+            'pdf',
+            '--optimize',
+            '0',
+            '--plugin',
+            'tests/plugins/tesseract_noop.py',
+            '--remove-vectors' if remove_vectors else None,
+        )
+        with (
+            closing(pypdfium.pdfium.PdfDocument(output)) as pdf,
+            closing(pdf[0]) as page,
+            closing(page.render()) as bitmap,
+        ):
+            visible.append(bitmap.to_pil().convert('L'))
+
+    assert ocr_darkest == [0, 255]
+    assert visible[0].getextrema()[0] == 0
+    assert _differing_pixels(*visible) == 0
+
+
+@pytest.mark.parametrize(
+    'deskew,clean_flag,remove_vectors',
     [
-        (('--rasterizer', 'pypdfium', '--remove-vectors'), True),
-        (('--rasterizer', 'auto', '--remove-vectors'), False),
-        (('--rasterizer', 'ghostscript', '--remove-vectors'), False),
-        (('--rasterizer', 'pypdfium'), False),
+        pytest.param(True, None, True, id='deskew-remove-vectors'),
+        pytest.param(False, '--clean-final', True, id='clean-final-remove-vectors'),
+        pytest.param(True, '--clean', False, id='deskew-clean-ocr-only'),
     ],
 )
-def test_remove_vectors_warning(monkeypatch, caplog, args, warns):
-    monkeypatch.setattr('ocrmypdf._exec.ghostscript.available', lambda: True)
-    check_options(_options(*args))
-    assert ('--remove-vectors has no effect' in caplog.text) == warns
+def test_separate_preprocessed_images(
+    monkeypatch, outdir, deskew, clean_flag, remove_vectors
+):
+    from ocrmypdf._exec import unpaper
+    from ocrmypdf._pipelines import _common
+
+    scan = Image.new('1', (96, 80), 255)
+    scan.paste(0, (62, 28, 82, 52))
+    src = _scan_pdf(outdir / 'scan.pdf', scan, scan.size)
+    with pikepdf.Pdf.open(src, allow_overwriting_input=True) as pdf:
+        page = pdf.pages[0]
+        page.Contents = pdf.make_stream(
+            page.Contents.read_bytes() + b' 10 28 20 24 re f'
+        )
+        pdf.save(src)
+
+    # Simulate cleaning so the test isolates which files each pass reads and writes.
+    monkeypatch.setattr(unpaper, 'version', lambda: Version('7.0.0'))
+    monkeypatch.setattr(
+        unpaper, 'clean', lambda src, dst, **kwargs: shutil.copyfile(src, dst)
+    )
+
+    measured = []
+    angle = 12.0
+
+    def get_deskew(path, options):
+        measured.append(path)
+        return angle if len(measured) == 1 else -angle
+
+    monkeypatch.setattr(
+        tesseract_noop.NoopOcrEngine, 'get_deskew', staticmethod(get_deskew)
+    )
+    make_images = _common.make_intermediate_images
+
+    def sample(image, x):
+        return image.convert('L').getpixel((image.width * x // 96, image.height // 2))
+
+    def check_images(page_context, orientation_correction):
+        images = make_images(page_context, orientation_correction)
+        assert images.visible_image is not None
+        with (
+            Image.open(images.visible_image) as visible,
+            Image.open(images.ocr_image) as ocr,
+        ):
+            assert sample(visible, 20) == 0
+            assert sample(ocr, 20) == (255 if remove_vectors else 0)
+            assert sample(visible, 72) == sample(ocr, 72) == 0
+            assert images.visible_image != images.ocr_image
+            if deskew:
+                visible_raster = page_context.get_path('rasterize.png')
+                ocr_raster = (
+                    page_context.get_path('rasterize_ocr.png')
+                    if remove_vectors
+                    else visible_raster
+                )
+                assert measured == [visible_raster]
+                for actual, raster in ((visible, visible_raster), (ocr, ocr_raster)):
+                    with Image.open(raster) as original:
+                        expected = original.convert('RGB').rotate(
+                            angle, resample=Image.Resampling.BICUBIC, fillcolor='white'
+                        )
+                    assert _differing_pixels(actual, expected) == 0
+        return images
+
+    monkeypatch.setattr(_common, 'make_intermediate_images', check_images)
+    output = check_ocrmypdf(
+        src,
+        outdir / 'output.pdf',
+        '--jobs',
+        '1',
+        '--force-ocr',
+        '--rasterizer',
+        'pypdfium',
+        '--output-type',
+        'pdf',
+        '--optimize',
+        '0',
+        '--plugin',
+        'tests.plugins.tesseract_noop',
+        '--deskew' if deskew else None,
+        clean_flag,
+        '--remove-vectors' if remove_vectors else None,
+    )
+    with (
+        closing(pypdfium.pdfium.PdfDocument(output)) as pdf,
+        closing(pdf[0]) as page,
+        closing(page.render()) as bitmap,
+    ):
+        assert sample(bitmap.to_pil(), 20) == 0
+
+
+def test_remove_vectors_reports_pdfium_failure(monkeypatch, outdir):
+    src = _vector_filter_pdf(outdir / 'objects.pdf', 0)
+    out = outdir / 'out.png'
+    raw = pypdfium.pdfium.raw
+    monkeypatch.setattr(raw, 'FPDFPageObj_SetIsActive', lambda obj, active: 0)
+    with pytest.raises(pypdfium.pdfium.PdfiumError, match='deactivate a vector'):
+        _rasterize(_options('--rasterizer', 'pypdfium'), src, out, filter_vector=True)
+    assert not out.exists()

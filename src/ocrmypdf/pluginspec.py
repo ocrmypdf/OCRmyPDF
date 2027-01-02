@@ -253,7 +253,8 @@ def rasterize_pdf_page(
         pageno: Page number to rasterize (beginning at page 1).
         page_dpi: Resolution, overriding output image DPI.
         rotation: Cardinal angle, clockwise, to rotate page.
-        filter_vector: If True, remove vector graphics objects.
+        filter_vector: If True, omit vector graphics from the image used for
+            OCR. The object types removed depend on the rasterizer.
         stop_on_soft_error: If there is an "soft error" such that PDF page image
             generation can proceed, but may visually differ from the original,
             the implementer of this hook should raise a detailed exception. If

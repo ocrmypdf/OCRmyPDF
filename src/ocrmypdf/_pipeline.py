@@ -931,29 +931,43 @@ def preprocess_remove_background(input_file: Path, page_context: PageContext) ->
     return input_file
 
 
-def preprocess_deskew(input_file: Path, page_context: PageContext) -> Path:
+def get_deskew_angle(input_file: Path, page_context: PageContext) -> float:
+    """Measure the deskew angle using the OCR engine."""
+    ocr_engine = page_context.plugin_manager.get_ocr_engine(
+        options=page_context.options
+    )
+    return ocr_engine.get_deskew(input_file, page_context.options)
+
+
+def preprocess_deskew(
+    input_file: Path,
+    page_context: PageContext,
+    *,
+    output_tag: str = '',
+    deskew_angle: float | None = None,
+) -> Path:
     """Deskews the input image using the OCR engine and saves the output to a file.
 
     Args:
         input_file: The input image file to deskew.
         page_context: The context of the page being processed.
+        output_tag: Suffix for the output filename.
+        deskew_angle: Angle in degrees, measured from the input image if omitted.
 
     Returns:
         Path: The path to the deskewed image file.
     """
-    output_file = page_context.get_path('pp_deskew.png')
+    output_file = page_context.get_path(f'pp_deskew{output_tag}.png')
     dpi = get_page_square_dpi(page_context, calculate_image_dpi(page_context))
 
-    ocr_engine = page_context.plugin_manager.get_ocr_engine(
-        options=page_context.options
-    )
-    deskew_angle_degrees = ocr_engine.get_deskew(input_file, page_context.options)
+    if deskew_angle is None:
+        deskew_angle = get_deskew_angle(input_file, page_context)
 
     with Image.open(input_file) as im:
         # According to Pillow docs, .rotate() will automatically use Image.NEAREST
         # resampling if image is mode '1' or 'P'
         deskewed = im.rotate(
-            deskew_angle_degrees,
+            deskew_angle,
             resample=Image.Resampling.BICUBIC,
             fillcolor=ImageColor.getcolor('white', mode=im.mode),
         )
@@ -962,9 +976,11 @@ def preprocess_deskew(input_file: Path, page_context: PageContext) -> Path:
     return output_file
 
 
-def preprocess_clean(input_file: Path, page_context: PageContext) -> Path:
+def preprocess_clean(
+    input_file: Path, page_context: PageContext, *, output_tag: str = ''
+) -> Path:
     """Clean the input image using unpaper."""
-    output_file = page_context.get_path('pp_clean.png')
+    output_file = page_context.get_path(f'pp_clean{output_tag}.png')
     dpi = get_page_square_dpi(page_context, calculate_image_dpi(page_context))
     return unpaper.clean(
         input_file,

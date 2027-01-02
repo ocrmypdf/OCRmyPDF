@@ -359,8 +359,9 @@ Online documentation is located at:
     preprocessing.add_argument(
         '--remove-vectors',
         action='store_true',
-        help="EXPERIMENTAL. Mask out any vector objects in the PDF so that they "
-        "will not be included in OCR. This can eliminate false characters.",
+        help="EXPERIMENTAL. Omit vector graphics from the OCR image. "
+        "With pypdfium this removes paths and shadings and keeps images, "
+        "painted text, annotations, and form fields.",
     )
 
     ocrsettings = parser.add_argument_group("OCR options", "Control how OCR is applied")
