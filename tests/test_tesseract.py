@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2026 Ludovic Berset
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -179,6 +180,15 @@ def test_image_too_large_deskew(monkeypatch, resources):
 
     monkeypatch.setattr(tesseract, 'run', dummy_run)
     assert tesseract.get_deskew(resources / 'crom.png', ['eng'], None, 180.0) == 0.0
+
+
+def test_other_error_deskew(monkeypatch, resources):
+    def dummy_run(args, *, env=None, **kwargs):
+        raise subprocess.CalledProcessError(1, 'tesseract', output=b'Some other error')
+
+    monkeypatch.setattr(tesseract, 'run', dummy_run)
+    with pytest.raises(tesseract.SubprocessOutputError):
+        tesseract.get_deskew(resources / 'crom.png', ['eng'], None, 180.0)
 
 
 def test_timeout(caplog):
