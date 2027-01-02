@@ -179,7 +179,9 @@ Online documentation is located at:
         '--output-dpi',
         metavar='DPI',
         type=numeric(int, 1),
-        help="Limit the resolution of images in the output PDF after OCR.",
+        help="Limit the resolution of images in the output PDF after OCR. To reduce "
+        "file size, prefer --optimize 2 or 3, which usually gives better quality "
+        "at the same size. Black and white images may become larger.",
     )
     parser.add_argument(
         '--output-type',

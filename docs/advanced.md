@@ -488,8 +488,8 @@ compression and `Q=100` requests best quality; if the flag is omitted,
 OCRmyPDF passes `95` (the historical default). This only affects images
 Ghostscript transcodes — existing JPEGs pass through unchanged on modern
 Ghostscript releases. For end-to-end JPEG quality tuning, prefer
-`--jpeg-quality`, which is implemented by the OCRmyPDF optimizer and is
-applied independently of whatever Ghostscript decides to do.
+`--jpeg-quality` with `--optimize 2` or `3`. It is implemented by the OCRmyPDF
+optimizer and is applied independently of whatever Ghostscript decides to do.
 
 Note: setting both `--ghostscript-jpeg-quality` and `--jpeg-quality` can
 result in double JPEG recompression, since the optimizer may re-encode
@@ -509,8 +509,10 @@ looks much better than a 200 DPI JPEG, because the JPEG codec can spend
 bits where they count. Downsampling is also dangerous for PDFs that
 combine a low-resolution color image with a high-resolution monochrome
 mask — capping the mask resolution can produce visible quality loss.
-For these reasons, prefer `--jpeg-quality` over `--ghostscript-jpeg-maxdpi`
-unless you specifically want to force a hard DPI cap.
+For these reasons, prefer `--optimize 2` or `3` with `--jpeg-quality` over
+`--ghostscript-jpeg-maxdpi`. If you specifically want a hard DPI cap,
+`--output-dpi` is usually the better choice: it does not depend on Ghostscript,
+and leaves masks alone. See {ref}`output-dpi`.
 
 Example:
 

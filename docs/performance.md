@@ -52,9 +52,9 @@ caps the largest consumer:
 ocrmypdf --max-ocr-image-mpixels 8 --jobs 2 input.pdf output.pdf
 ```
 
-The visible page is never downsampled, so the appearance of the output is
-unaffected in every mode, including `--force-ocr`. What you trade is OCR
-accuracy on very high resolution scans. Tesseract is tuned for roughly 300 dpi
+This option never downsamples the visible page, so the appearance of the
+output is unaffected in every mode, including `--force-ocr`. What you trade is
+OCR accuracy on very high resolution scans. Tesseract is tuned for roughly 300 dpi
 and gains little above 400 dpi, so a cap around 8 megapixels is usually free for
 letter or A4 pages; on documents with unusually small print, check the results
 before adopting it.

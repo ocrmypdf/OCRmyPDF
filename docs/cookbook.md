@@ -1,5 +1,4 @@
 % SPDX-FileCopyrightText: 2025 James R. Barlow
-% SPDX-FileCopyrightText: 2026 Sviatoslav Barbutsa
 % SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Cookbook
@@ -36,7 +35,9 @@ ocrmypdf --output-type pdfa --pdfa-image-compression jpeg input.pdf output.pdf
 
 This is the recommended way to shrink JPEG content in the output. The
 optimizer applies regardless of `--output-type`, so it works on both
-plain PDFs and Ghostscript-produced PDF/A files.
+plain PDFs and Ghostscript-produced PDF/A files. `--jpeg-quality` needs
+`--optimize 2` or `3`; at the default level, JPEGs are normally not
+recompressed.
 
 ```bash
 ocrmypdf --optimize 2 --jpeg-quality 60 input.pdf output.pdf
@@ -211,19 +212,18 @@ might remove desirable content, especially from poor quality scans.
 -   `--clean-final` uses unpaper to clean up pages before OCR and
     inserts the page into the final output. You will want to review each
     page to ensure that unpaper did not remove something important.
--   `--force-grayscale` converts color pages in the final PDF to grayscale.
-    It uses contrast-preserving decolorization so that text, highlights, and
-    stamps with similar luminance remain distinguishable. The image sent to
-    the OCR engine remains in color. Pages that OCRmyPDF does not rasterize
-    keep their color: those left out by `--pages` or `--skip-text`, and pages
-    that contain only vector graphics.
+-   `--force-grayscale` converts color pages in the final PDF to grayscale,
+    and tries to keep colors of similar brightness distinguishable. OCR still
+    uses the color image. Pages that are not rasterized, such as those left out
+    by `--pages` or `--skip-text`, keep their color.
 
 :::{note}
 In many cases image processing will rasterize PDF pages as images,
 potentially losing quality. Pages drawn only with vector graphics, with no
 images or text, are left as they are: they are likely produced digitally, so
-`--deskew`, `--clean-final` and `--remove-background` have no effect on them,
-but they are still OCRed in case they contain text converted to outlines.
+`--deskew`, `--clean-final`, `--force-grayscale` and `--remove-background` have
+no effect on them, but they are still OCRed in case they contain text converted
+to outlines.
 :::
 
 :::{warning}
@@ -587,27 +587,6 @@ will also be incorrect).
 
 ## PDF optimization
 
-If you scan at 600 DPI to recognize small print but want to deliver a
-300 DPI copy, use `--output-dpi`:
-
-```bash
-ocrmypdf --output-dpi 300 scan.pdf searchable.pdf
-```
-
-OCR runs at its usual resolution. The output uses fewer pixels for the
-scan, keeping the page size and the position of the searchable text.
-An image below 300 DPI keeps its pixels. In Python, pass `output_dpi=300`
-to `ocrmypdf.ocr()`.
-
-The cap applies throughout the output document, including with `--optimize 0`.
-When the same image is drawn at several sizes, OCRmyPDF sizes it for its
-largest placement. Smaller copies can therefore have a higher effective DPI.
-Images used by annotations, patterns, glyphs, or soft masks keep their original
-pixels. So do images with transparency, masks, or unsupported color encodings.
-JBIG2 images need `jbig2dec` to be resized. Black-and-white scans may take
-more space because OCRmyPDF uses gray pixels to preserve thin strokes when
-reducing their resolution.
-
 By default OCRmyPDF will attempt to perform lossless optimizations on
 the images inside PDFs after OCR is complete. Optimization is performed
 even if no OCR text is found.
@@ -629,6 +608,42 @@ Some users may consider enabling lossy JBIG2. See:
 Image processing and PDF/A conversion can also introduce lossy
 transformations to your PDF images, even when `--optimize 1` is in use.
 :::
+
+(output-dpi)=
+
+### Limit the resolution of the output
+
+:::{versionadded} 17.17.0
+:::
+
+To make a file smaller, try `--optimize 2` or `3` first, and adjust
+`--jpeg-quality` if needed. JPEG compression works like smart downsampling:
+it spends its bits where the image has detail, and saves them where it does
+not. Lowering the resolution is a blunt instrument that discards fine detail
+everywhere, including in small print. At the same file size, a 600 DPI JPEG at
+lower quality usually looks better than a 300 DPI one. If the scan is not stored
+as JPEG, `--output-type pdfa --pdfa-image-compression jpeg` converts color and
+grayscale images to JPEG.
+
+Use `--output-dpi` if the number of pixels is itself the problem, for example
+because a scan at a needlessly high resolution is slow to display, or because
+the recipient requires a certain resolution:
+
+```bash
+ocrmypdf --output-dpi 300 scan.pdf searchable.pdf
+```
+
+OCR still uses the full resolution. Images above the limit are reduced, even
+with `--optimize 0`. The page size and the position of the text do not change.
+
+Do not use it to shrink black-and-white scans. They are converted to gray to
+preserve thin strokes, and can become several times larger. The default
+optimization already compresses them well.
+
+Some images keep their resolution: those with transparency or masks, those used
+in annotations or patterns, and those in unusual color encodings. An image that
+is drawn at several sizes is reduced only as far as its largest copy allows.
+JBIG2 images are reduced only if `jbig2dec` is installed.
 
 Digitally signed PDFs
 ---------------------

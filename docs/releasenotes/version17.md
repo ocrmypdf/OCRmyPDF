@@ -7,13 +7,14 @@
 
 **New features**
 
-- Added `--output-dpi`, which limits the resolution of images in the output
-  after OCR has used the full resolution. For example, scan at 600 DPI so that
-  small print is recognized, and deliver a 300 DPI file with
-  `--output-dpi 300`. {issue}`1698` Thanks @sviat-barbutsa.
+- Added `--output-dpi`, which limits the resolution of images in the output. OCR
+  still uses the full resolution. It is meant for scans with needlessly many
+  pixels. To reduce file size, prefer `--optimize 2` or `3`, which usually looks
+  better at the same size. See {ref}`output-dpi`. {issue}`1698` Thanks
+  @sviat-barbutsa.
 - Added `--force-grayscale`, which converts color pages in the output to
-  grayscale, and keeps colors of similar brightness distinguishable. OCR still
-  uses the color image. {issue}`1699` Thanks @ikeago and
+  grayscale, and tries to keep colors of similar brightness distinguishable. OCR
+  still uses the color image. {issue}`1699` Thanks @ikeago and
   @thiteswapnil1212-hue.
 - OCR engine plugins can now say whether a space follows a word, by setting
   `space_after` on an `OcrElement`. {issue}`1798` Thanks @poss89 for the
@@ -35,6 +36,8 @@
   still uses the oversampled image in the output. Thanks @Surfire.
 - The RapidOCR engine no longer accepts Georgian and Vietnamese, because none
   of its models can read them correctly. Thanks @palindromeRice.
+- The default `--optimize 1` is faster and needs less temporary disk space for
+  losslessly compressed color and gray images. Thanks @thejesh23.
 - The console output is quieter by default. Source file names are shown only
   with `-v 1` and above.
 
@@ -52,11 +55,12 @@
   longer missing from the output PDF. Thanks @ItsLimitlezz.
 - With the RapidOCR engine, words are no longer split into pieces in the output
   PDF, and Arabic words are no longer spelled backwards. Thanks @palindromeRice.
-- Headings, captions and other lines outside paragraphs in an hOCR file, and
-  lines marked `ocrx_line`, are no longer left out of the output PDF. Thanks
+- The RapidOCR engine can now read Arabic, Persian, Urdu and Uyghur. They failed
+  because `ocrmypdf[rapidocr]` did not install `python-bidi`. Thanks
+  @palindromeRice.
+- More text from hOCR files written by other OCR engines is kept: lines outside
+  paragraphs, words outside lines, and lines marked `ocrx_line`. Thanks
   @linhongyu510 and @404rez.
-- Words outside any line in an hOCR file are no longer left out when the page also
-  has lines. Thanks @linhongyu510.
 - With `--output-type pdf`, text in some Type 3 fonts no longer disappears from
   the page. Thanks @medricz.
 
@@ -82,9 +86,6 @@
   or fails, when the page before it ends with text used as a clipping path, as
   in some OCR text layers. Thanks @medricz.
 - TIFF pages with an orientation tag are no longer turned twice. Thanks @Rachi40.
-- Color images with 1 bit per color channel are no longer made unreadable by
-  optimization, and keep their colors when the page is replaced by an image.
-  Thanks @himavanthkar.
 - `--optimize 2` and `3` no longer reduce a JPEG that has a mask to a few
   colors. Thanks @himavanthkar.
 - `--optimize 2` and `3` no longer stop with an error at a damaged JPEG. The
@@ -99,25 +100,24 @@
   Thanks @fernandogzp.
 - When a cropped page is replaced by an image, a bleed box that covers the full
   sheet is now kept. Thanks @Bembaby.
+- Color images with 1 bit per color channel are no longer made unreadable by
+  optimization, and keep their colors when the page is replaced by an image.
+  Thanks @himavanthkar.
 - Very thin images no longer cause an error when they are reduced in size for
   OCR. Thanks @Ayushdevo.
 - A JBIG2 image in a DeviceN or Separation color space no longer causes an error
   after the output is written. This began in v17.13.0. Thanks @ludzerr.
-- The default `--optimize 1` is faster and needs less temporary disk space for
-  losslessly compressed color and gray images. Thanks @thejesh23.
 
 **Other fixes**
 
-- When a page is replaced by an image, links that fit the page's width or height
-  to the window now still lead to the same spot. Thanks @linhongyu510.
-- When a page is replaced by an image, bookmarks and named destinations now
-  still lead to the same spot. Thanks @medricz.
+- When a page is replaced by an image, bookmarks, named destinations and links
+  that fit the page's width or height now still lead to the same spot. Thanks
+  @medricz and @linhongyu510.
 - Links to destinations in the older `/Dests` dictionary are no longer disabled
   when the PDF also has a destination name tree. Thanks @linhongyu510.
-- `/dev/stdout` works again as the output file or sidecar. Since v17.8.0, the
-  output went to stderr. Thanks @hichembenamara.
-- File descriptor paths, such as `/dev/fd/3`, work again as the output file or
-  sidecar. Since v17.14.0, they received nothing. Thanks @hichembenamara.
+- `/dev/stdout` and file descriptor paths, such as `/dev/fd/3`, work again as the
+  output file or sidecar. They broke in v17.8.0 and v17.14.0. Thanks
+  @hichembenamara.
 - Ghostscript's error messages are no longer lost when it exits immediately.
   Thanks @karthikodes.
 - On Windows, OCRmyPDF no longer fails to start when the path of Tesseract's
@@ -127,9 +127,6 @@
   quality. Use `ghostscript_jpeg_quality` for that. Thanks @fernandogzp.
 - In the Python API, changes to settings such as `tesseract_timeout` are no
   longer ignored when an `OcrOptions` object is used again. Thanks @iskhakovzak.
-- The RapidOCR engine can now read Arabic, Persian, Urdu and Uyghur. They failed
-  because `ocrmypdf[rapidocr]` did not install `python-bidi`. Thanks
-  @palindromeRice.
 - hOCR files exported by the RapidOCR engine now place text lines more
   precisely. Thanks @790395245.
 - The OCR accuracy estimate no longer scores words with a typographic

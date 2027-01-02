@@ -86,26 +86,31 @@ objects more aggressively.
 
 ## Lossy optimizations
 
-At optimization level `-O1`, `-O2` and `-O3`, OCRmyPDF will some attempt
-loss image optimization.
+At `-O2` and `-O3`, the optimizer also reduces image quality to save space, for
+every `--output-type`:
 
-If Ghostscript is used to create a PDF/A (the default), Ghostscript will
-optimize some images by converting them to JPEG, which are lossy. If
-`--output-type pdf` is used, there are no lossy optimizations. Ghostscript's
-JPEG conversion is quite safe.
+- JPEGs are recompressed at a lower quality. The default quality is 75 at `-O2`
+  and 40 at `-O3`. Use `--jpeg-quality` to change it.
+- If `pngquant` is installed, losslessly compressed color and grayscale images
+  are reduced to a limited palette of colors. Use `--png-quality` to change the
+  quality.
 
-If `pngquant` is installed, OCRmyPDF will use it to perform quantize
-paletted images to reduce their size.
+An image is never replaced by a larger one. `--jpeg-quality` and
+`--png-quality` normally have no effect at `-O1`. The optimizer is the
+recommended way to reduce JPEG image sizes, because it works the same whether or
+not Ghostscript was used to produce a PDF/A.
 
-The quality of JPEGs may be lowered, on the assumption that a lower
-quality image may be suitable for storage after OCR. Use `--jpeg-quality`
-to control the optimizer's JPEG quality target. The optimizer is the
-recommended way to reduce JPEG image sizes: it applies consistently
-regardless of whether Ghostscript was used to produce a PDF/A.
+Separately from the optimizer, Ghostscript may convert some images to JPEG when
+it is used to create a PDF/A, even at `-O1`. This is usually safe. To prevent
+it, use `--pdfa-image-compression lossless`, or `--output-type pdf`, which does
+not use Ghostscript to create the output.
 
-If you specifically need to tune Ghostscript's own PDF/A image handling
-(for example, to force a hard DPI cap), see
-[Advanced Ghostscript tuning](advanced.md#advanced-ghostscript-tuning)
+Prefer lower JPEG quality to lower resolution. JPEG keeps detail where the image
+has it, while downsampling discards it everywhere. If you need a hard limit on
+the resolution, use `--output-dpi`. See {ref}`output-dpi`.
+
+If you specifically need to tune Ghostscript's own PDF/A image handling,
+see [Advanced Ghostscript tuning](advanced.md#advanced-ghostscript-tuning)
 for the separate `--ghostscript-jpeg-quality` and
 `--ghostscript-jpeg-maxdpi` options.
 
