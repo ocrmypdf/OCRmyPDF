@@ -228,8 +228,8 @@ Online documentation is located at:
         "If FILE is omitted, the sidecar file be named {output_file}.txt; the next "
         "argument must NOT be the name of the input PDF. "
         "If FILE is set to '-', the sidecar is written to stdout (a "
-        "convenient way to preview OCR quality). The output file and sidecar "
-        "may not both use stdout at the same time.",
+        "convenient way to preview OCR quality). The PDF and sidecar cannot "
+        "both use stdout. With --output-type=none, use '-' for the output file.",
     )
 
     parser.add_argument(

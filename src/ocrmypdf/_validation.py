@@ -108,8 +108,8 @@ def check_options_sidecar(options: OcrOptions) -> None:
     sidecar = options.sidecar_target
     if sidecar is None:
         return
-    if sidecar.same_target(options.input_target) or sidecar.same_target(
-        options.output_target
+    if sidecar.same_target(options.input_target) or (
+        options.output_type != 'none' and sidecar.same_target(options.output_target)
     ):
         raise BadArgsError(
             "--sidecar file must be different from the input and output files"
@@ -262,6 +262,9 @@ def create_input_file(options: OcrOptions, work_folder: Path) -> InputFile:
 
 
 def check_requested_output_file(options: OcrOptions) -> None:
+    if options.output_type == 'none':
+        return  # The required output argument is only a placeholder.
+
     destination = options.output_target
     if destination.kind is IOKind.STDOUT:
         # When stdout protection is active, fd 1 has been redirected to stderr,
