@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pikepdf
 import pytest
+from fpdf import FPDF
 
 from ocrmypdf.font import MultiFontManager
 from ocrmypdf.font.font_provider import BuiltinFontProvider
@@ -528,6 +529,103 @@ class TestFpdf2RendererWithHocr:
             invisible_text=False,
         ).render(output_path)
         assert extract_text(str(output_path)).split() == ['Header', 'Body', 'Footer']
+
+    @pytest.mark.parametrize(
+        'elements, expected',
+        [
+            pytest.param(
+                [
+                    OcrElement(
+                        ocr_class=OcrClass.WORD,
+                        text='Header',
+                        bbox=BoundingBox(left=10, top=10, right=110, bottom=40),
+                    ),
+                    OcrElement(
+                        ocr_class=OcrClass.PARAGRAPH,
+                        bbox=BoundingBox(left=10, top=100, right=110, bottom=130),
+                        children=[
+                            OcrElement(
+                                ocr_class=OcrClass.LINE,
+                                bbox=BoundingBox(
+                                    left=10, top=100, right=110, bottom=130
+                                ),
+                                children=[
+                                    OcrElement(
+                                        ocr_class=OcrClass.WORD,
+                                        text='Body',
+                                        bbox=BoundingBox(
+                                            left=10, top=100, right=110, bottom=130
+                                        ),
+                                    )
+                                ],
+                            )
+                        ],
+                    ),
+                    OcrElement(
+                        ocr_class=OcrClass.WORD,
+                        text='Footer',
+                        bbox=BoundingBox(left=10, top=200, right=110, bottom=230),
+                    ),
+                ],
+                [['Header'], ['Body'], ['Footer']],
+                id='above-and-below-paragraph',
+            ),
+            pytest.param(
+                [
+                    OcrElement(
+                        ocr_class=OcrClass.WORD,
+                        text='12',
+                        bbox=BoundingBox(left=10, top=100, right=40, bottom=130),
+                    ),
+                    OcrElement(
+                        ocr_class=OcrClass.LINE,
+                        bbox=BoundingBox(left=100, top=100, right=200, bottom=130),
+                        children=[
+                            OcrElement(
+                                ocr_class=OcrClass.WORD,
+                                text='Body',
+                                bbox=BoundingBox(
+                                    left=100, top=100, right=200, bottom=130
+                                ),
+                            )
+                        ],
+                    ),
+                    OcrElement(
+                        ocr_class=OcrClass.WORD,
+                        text='see',
+                        bbox=BoundingBox(left=300, top=100, right=350, bottom=130),
+                    ),
+                    OcrElement(
+                        ocr_class=OcrClass.WORD,
+                        text='note',
+                        bbox=BoundingBox(left=360, top=100, right=420, bottom=130),
+                    ),
+                ],
+                [['12'], ['Body'], ['see', 'note']],
+                id='both-sides-of-line',
+            ),
+        ],
+    )
+    def test_loose_words_are_rendered_in_page_order(
+        self, multi_font_manager, monkeypatch, elements, expected
+    ):
+        """Words outside lines stay where the page has them among its lines."""
+        page = OcrElement(
+            ocr_class=OcrClass.PAGE,
+            bbox=BoundingBox(left=0, top=0, right=1000, bottom=500),
+            children=elements,
+        )
+        renderer = Fpdf2PdfRenderer(
+            page=page, dpi=72, multi_font_manager=multi_font_manager
+        )
+        rendered = []
+        monkeypatch.setattr(
+            renderer,
+            '_render_line',
+            lambda pdf, line: rendered.append([word.text for word in line.words]),
+        )
+        renderer.render_to_pdf(FPDF(unit='pt'))
+        assert rendered == expected
 
     def test_render_hocr_words_only_on_two_rows(self, multi_font_manager, tmp_path):
         """Words with no lines are grouped into one line per row.
