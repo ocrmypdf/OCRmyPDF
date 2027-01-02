@@ -195,7 +195,7 @@ _ACC_GRID = [
     for k in range(_ACC_SIZE)
 ]
 _ACC_EDGES = (
-    [_ACC_WORST]
+    [0.0]
     + [(a + b) / 2 for a, b in zip(_ACC_GRID, _ACC_GRID[1:], strict=False)]
     + [1.0]
 )
