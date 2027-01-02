@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2027 Stefan Koch
 # SPDX-License-Identifier: MPL-2.0
 
 """Command line interface customization and validation."""
@@ -8,11 +9,16 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Callable, Mapping
-from typing import Any, TypeVar
+from typing import Any, TypeVar, get_args
 
 from ocrmypdf._defaults import DEFAULT_ROTATE_PAGES_THRESHOLD
 from ocrmypdf._defaults import PROGRAM_NAME as _PROGRAM_NAME
-from ocrmypdf._options import OcrOptions, ProcessingMode, TaggedPdfMode
+from ocrmypdf._options import (
+    OcrOptions,
+    ProcessingMode,
+    TaggedPdfMode,
+    ViewerPanel,
+)
 from ocrmypdf._plugin_manager import OcrmypdfPluginManager
 from ocrmypdf._stdoutprotect import write_to_real_stdout
 from ocrmypdf._version import __version__ as _VERSION
@@ -298,6 +304,28 @@ Online documentation is located at:
         '--subject', type=str, help="Set document subject description"
     )
     metadata.add_argument('--keywords', type=str, help="Set document keywords")
+
+    viewer = parser.add_argument_group(
+        "Viewer options",
+        "Control how PDF viewers open the output file (default: copy from the "
+        "input document). Some viewers ignore these settings.",
+    )
+    viewer.add_argument(
+        '--viewer-show-title',
+        action='store_true',
+        help="Show the document title instead of the file name in the title bar",
+    )
+    viewer.add_argument(
+        '--viewer-fit-window',
+        action='store_true',
+        help="Resize the window to fit the first page",
+    )
+    viewer.add_argument(
+        '--viewer-panel',
+        choices=get_args(ViewerPanel),
+        help="Show this side panel: the outlines (bookmarks), the page "
+        "thumbnails or none",
+    )
 
     preprocessing = parser.add_argument_group(
         "Image preprocessing options",

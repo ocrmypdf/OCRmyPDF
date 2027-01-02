@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2022 James R. Barlow
+# SPDX-FileCopyrightText: 2027 Stefan Koch
 # SPDX-License-Identifier: MPL-2.0
 
 from __future__ import annotations
@@ -745,3 +746,123 @@ def test_ghostscript_pdfa_keeps_whole_xmp_values(
     report = validate_written(outpdf, '2b')
     assert report.verdict == 'pass', report.summary()
     assert 'were not copied' not in caplog.text
+
+
+@pytest.fixture
+def viewer_settings_pdf(resources, outdir):
+    """A PDF with a document language and viewer settings of its own."""
+    path = outdir / 'viewer.pdf'
+    with pikepdf.open(resources / 'graph.pdf') as pdf:
+        pdf.Root.Lang = pikepdf.String('de-DE')
+        pdf.Root.PageMode = pikepdf.Name.UseThumbs
+        pdf.Root.ViewerPreferences = pdf.make_indirect(
+            pikepdf.Dictionary(
+                DisplayDocTitle=pdf.make_indirect(True),
+                Direction=pdf.make_indirect(pikepdf.Name.R2L),
+            )
+        )
+        pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    'output_args',
+    [
+        ('--output-type', 'pdf'),
+        ('--output-type', 'pdfa'),
+        ('--output-type', 'pdfa', '--pdfa-backend', 'ghostscript'),
+    ],
+)
+def test_viewer_settings_preserved(output_args, viewer_settings_pdf, outpdf):
+    check_ocrmypdf(
+        viewer_settings_pdf,
+        outpdf,
+        *output_args,
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.Root.Lang == 'de-DE'
+        assert pdf.Root.PageMode == pikepdf.Name.UseThumbs
+        assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(
+            DisplayDocTitle=True, Direction=pikepdf.Name.R2L
+        )
+
+
+def test_malformed_viewer_settings_keep_pdfa_valid(resources, outdir, outpdf):
+    input_file = outdir / 'malformed.pdf'
+    with pikepdf.open(resources / 'graph.pdf') as pdf:
+        pdf.Root.Lang = pikepdf.Name.de
+        pdf.Root.ViewerPreferences = pikepdf.Dictionary(
+            DisplayDocTitle=pikepdf.String('true'),
+            FitWindow=True,
+            Direction=pikepdf.Name.Up,
+            Unknown=pikepdf.Name('/' + 'x' * 200),
+        )
+        pdf.save(input_file)
+    check_ocrmypdf(
+        input_file,
+        outpdf,
+        '--output-type',
+        'pdfa',
+        '--pdfa-backend',
+        'ghostscript',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.Root.Lang == 'en'
+        assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(FitWindow=True)
+    report = validate_written(outpdf, '2b')
+    assert report.verdict == 'pass', report.summary()
+
+
+@pytest.mark.parametrize(
+    'output_args',
+    [
+        ('--output-type', 'pdf'),
+        ('--output-type', 'pdfa-1'),
+        ('--output-type', 'pdfa', '--pdfa-backend', 'ghostscript'),
+    ],
+)
+def test_viewer_options(output_args, viewer_settings_pdf, outpdf):
+    check_ocrmypdf(
+        viewer_settings_pdf,
+        outpdf,
+        *output_args,
+        '--viewer-fit-window',
+        '--viewer-panel',
+        'outlines',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.Root.PageMode == pikepdf.Name.UseOutlines
+        assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(
+            DisplayDocTitle=True,
+            FitWindow=True,
+            Direction=pikepdf.Name.R2L,
+        )
+
+
+@pytest.mark.parametrize(
+    'panel, page_mode',
+    [
+        ('none', pikepdf.Name.UseNone),
+        ('outlines', pikepdf.Name.UseOutlines),
+        ('thumbnails', pikepdf.Name.UseThumbs),
+    ],
+)
+def test_viewer_options_api(panel, page_mode, resources, outpdf):
+    run_ocrmypdf_api(
+        resources / 'graph.pdf',
+        outpdf,
+        '--viewer-show-title',
+        '--viewer-panel',
+        panel,
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.Root.PageMode == page_mode
+        assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(DisplayDocTitle=True)

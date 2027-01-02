@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2023 James R. Barlow
+# SPDX-FileCopyrightText: 2027 Stefan Koch
 # SPDX-License-Identifier: MPL-2.0
 
 """OCRmyPDF page processing pipeline functions."""
@@ -14,12 +15,13 @@ from pathlib import Path
 from typing import Any
 
 import pikepdf
-from pikepdf import Dictionary, Name, Pdf, XmpTypeWarning
+from pikepdf import Dictionary, Name, Pdf, String, XmpTypeWarning
 from pikepdf import __version__ as PIKEPDF_VERSION
 from pikepdf.models.metadata import PdfMetadata, decode_pdf_date, encode_pdf_date
 
 from ocrmypdf._defaults import PROGRAM_NAME
 from ocrmypdf._jobcontext import PdfContext
+from ocrmypdf._options import OcrOptions
 from ocrmypdf._version import __version__ as OCRMYPF_VERSION
 from ocrmypdf.languages import bcp47_from_tesseract
 
@@ -352,6 +354,63 @@ def _set_language(pdf: Pdf, languages: list[str]):
     pdf.Root.Lang = lang_tag
 
 
+_PAGE_MODES = {
+    'none': Name.UseNone,
+    'outlines': Name.UseOutlines,
+    'thumbnails': Name.UseThumbs,
+}
+
+
+_BOOLEAN_VIEWER_PREFERENCES = frozenset(
+    {
+        '/HideToolbar',
+        '/HideMenubar',
+        '/HideWindowUI',
+        '/FitWindow',
+        '/CenterWindow',
+        '/DisplayDocTitle',
+    }
+)
+
+
+def _copy_viewer_settings(original: Pdf, pdf: Pdf) -> None:
+    """Copy the document language and viewer preferences if they were lost.
+
+    Ghostscript drops both when it converts to PDF/A. Viewer preferences that
+    are malformed or not listed here are left out, because they could make the
+    PDF/A invalid.
+    """
+    lang = original.Root.get(Name.Lang)
+    if Name.Lang not in pdf.Root and isinstance(lang, String):
+        pdf.Root.Lang = String(bytes(lang))
+    prefs = original.Root.get(Name.ViewerPreferences)
+    if Name.ViewerPreferences not in pdf.Root and isinstance(prefs, Dictionary):
+        valid_prefs: dict[str, Any] = {
+            key: value
+            for key, value in prefs.items()
+            if key in _BOOLEAN_VIEWER_PREFERENCES and isinstance(value, pikepdf.Boolean)
+        }
+        direction = prefs.get(Name.Direction)
+        if direction in (Name.L2R, Name.R2L):
+            # A new Name, since an indirect object can't move to another PDF.
+            valid_prefs['/Direction'] = Name(str(direction))
+        if valid_prefs:
+            pdf.Root.ViewerPreferences = Dictionary(valid_prefs)
+
+
+def _set_viewer_options(pdf: Pdf, options: OcrOptions) -> None:
+    """Set how PDF viewers open the document."""
+    if options.viewer_show_title or options.viewer_fit_window:
+        if not isinstance(pdf.Root.get(Name.ViewerPreferences), Dictionary):
+            pdf.Root.ViewerPreferences = Dictionary()
+        if options.viewer_show_title:
+            pdf.Root.ViewerPreferences.DisplayDocTitle = True
+        if options.viewer_fit_window:
+            pdf.Root.ViewerPreferences.FitWindow = True
+    if options.viewer_panel:
+        pdf.Root.PageMode = _PAGE_MODES[options.viewer_panel]
+
+
 class PikepdfProgress:
     """Adapt a progress bar class to pikepdf's percent-complete callback."""
 
@@ -425,7 +484,9 @@ def metadata_fixup(
             _unset_empty_metadata(meta_pdf, options, docinfo['/Subject'])
             unset_keys = keys_before_unset - set(meta_original.keys())
 
+        _copy_viewer_settings(original, pdf)
         _set_language(pdf, options.languages)
+        _set_viewer_options(pdf, options)
         if pdfa_output_type is not None:
             from ocrmypdf.pdfa import prepare_pdfa
 

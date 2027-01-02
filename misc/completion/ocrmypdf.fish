@@ -113,6 +113,15 @@ complete -c ocrmypdf -x -l title -d "set metadata"
 complete -c ocrmypdf -x -l author -d "set metadata"
 complete -c ocrmypdf -x -l subject -d "set metadata"
 complete -c ocrmypdf -x -l keywords -d "set metadata"
+
+complete -c ocrmypdf -l viewer-show-title -d "show title instead of file name in viewer"
+complete -c ocrmypdf -l viewer-fit-window -d "resize viewer window to fit first page"
+function __fish_ocrmypdf_viewer_panel
+    echo -e "none\t"(_ "show no side panel")
+    echo -e "outlines\t"(_ "show the outlines (bookmarks)")
+    echo -e "thumbnails\t"(_ "show the page thumbnails")
+end
+complete -c ocrmypdf -x -l viewer-panel -a '(__fish_ocrmypdf_viewer_panel)' -d "side panel to show in viewer"
 complete -c ocrmypdf -x -l oversample -d "oversample images to this DPI"
 complete -c ocrmypdf -x -l skip-big -d "skip OCR on pages larger than this many MPixels"
 
