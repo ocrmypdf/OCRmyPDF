@@ -16,6 +16,7 @@ from contextlib import suppress
 from typing import NamedTuple
 
 from pikepdf import (
+    Array,
     ContentStreamInlineImage,
     ContentStreamInstruction,
     Dictionary,
@@ -51,7 +52,7 @@ class _GraphicsState(NamedTuple):
     ctm: Matrix = Matrix()
     text_render_mode: int = 0
     paints_all: bool = True
-    """False while a clipping path or transparency is in effect.
+    """False while a clipping path, transparency or overprinting is in effect.
 
     What is below an opaque image may be visible then.
     """
@@ -65,6 +66,18 @@ def _resource(
     return resources.get(NamePath(category, name)) if isinstance(name, Name) else None
 
 
+def _names_inks(colorspace: Object | None) -> bool:
+    """Check if a color space names its inks.
+
+    An ink may be absent from the output device or be /None, which paints nothing.
+    """
+    if not isinstance(colorspace, Array) or len(colorspace) < 2:
+        return False
+    if colorspace[0] == Name.Indexed:
+        return _names_inks(colorspace[1])
+    return colorspace[0] in (Name.Separation, Name.DeviceN)
+
+
 def _is_opaque_image(xobject: Object | None) -> bool:
     return (
         isinstance(xobject, Stream)
@@ -72,27 +85,35 @@ def _is_opaque_image(xobject: Object | None) -> bool:
         and not xobject.get_bool(Name.ImageMask, False, coerce=True)
         and not xobject.get_int(Name.SMaskInData, 0, coerce=True)
         and not any(key in xobject for key in (Name.SMask, Name.Mask, Name.OC))
+        and not _names_inks(xobject.get(Name.ColorSpace))
     )
 
 
 def _is_transparent(state: Object | None) -> bool:
-    """Check if a graphics state dictionary may make an image transparent."""
+    """Check if a graphics state dictionary may let what is below an image show."""
     if not isinstance(state, Dictionary):
         return False
+    # OP also applies to images if there is no op
+    overprint = Name.op if Name.op in state else Name.OP
     return (
-        state.get_float(Name.ca, 1.0, coerce=True) != 1.0
+        state.get_bool(overprint, False, coerce=True)
+        or state.get_float(Name.ca, 1.0, coerce=True) != 1.0
         or state.get(Name.SMask, Name('/None')) != Name('/None')
         or state.get(Name.BM, Name.Normal) not in (Name.Normal, Name.Compatible)
     )
 
 
 def _covers_page(ctm: Matrix, page: Page) -> bool:
-    """Check if an image drawn with ``ctm`` covers the whole visible page."""
+    """Check if an image drawn with ``ctm`` covers the whole page.
+
+    The crop box is not enough. Text outside it is not under the image, and can be
+    seen if the crop box is changed or ignored.
+    """
     try:
         to_image = ctm.inverse()
     except ValueError:
         return False  # drawn without any width or height
-    left, bottom, right, top = coerce_box(page.cropbox.as_list())
+    left, bottom, right, top = coerce_box(page.mediabox.as_list())
     # An image is drawn into the unit square
     return all(
         0 <= u <= 1 and 0 <= v <= 1

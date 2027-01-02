@@ -43,6 +43,9 @@ def _add_page(pdf, content, **image_keys):
             Faded=Dictionary(ca=0.5),
             Blended=Dictionary(BM=Name.Multiply),
             Masked=Dictionary(SMask=Dictionary(S=Name.Alpha)),
+            Overprint=Dictionary(op=True),
+            OverprintAll=Dictionary(OP=True),
+            OverprintStrokes=Dictionary(OP=True, op=False),
         ),
     )
     page.Contents = pdf.make_stream(content)
@@ -59,6 +62,9 @@ def _add_page(pdf, content, **image_keys):
         pytest.param(TEXT + b'q 0 792 -612 0 612 0 cm /Scan Do Q', id='turned'),
         pytest.param(TEXT + b'q 0 0 9 9 re W n Q ' + SCAN, id='clip-ended'),
         pytest.param(TEXT + b'q /Opaque gs ' + SCAN + b'Q', id='opaque-state'),
+        pytest.param(
+            TEXT + b'q /OverprintStrokes gs ' + SCAN + b'Q', id='overprinted-strokes'
+        ),
         pytest.param(TEXT + b'/Artifact BMC ' + SCAN + b'EMC', id='marked-content'),
     ],
 )
@@ -78,6 +84,8 @@ def test_text_under_page_image(pdf, content):
         pytest.param(TEXT + b'q /Faded gs ' + SCAN + b'Q', id='transparent'),
         pytest.param(TEXT + b'q /Blended gs ' + SCAN + b'Q', id='blended'),
         pytest.param(TEXT + b'q /Masked gs ' + SCAN + b'Q', id='soft-mask'),
+        pytest.param(TEXT + b'q /Overprint gs ' + SCAN + b'Q', id='overprint'),
+        pytest.param(TEXT + b'q /OverprintAll gs ' + SCAN + b'Q', id='overprint-all'),
         pytest.param(TEXT + b'/OC /Layer BDC ' + SCAN + b'EMC', id='optional-content'),
     ],
 )
@@ -100,6 +108,47 @@ def test_text_that_may_be_seen(pdf, content):
 )
 def test_image_that_may_be_seen_through(pdf, image_keys):
     assert not hide_covered_text(pdf, _add_page(pdf, TEXT + SCAN, **image_keys))
+
+
+def _separation(name):
+    return [Name.Separation, name, Name.DeviceGray, Dictionary()]
+
+
+@pytest.mark.parametrize(
+    'colorspace',
+    [
+        _separation(Name('/None')),
+        _separation(Name.Spot),
+        [Name.DeviceN, [Name('/None')], Name.DeviceGray, Dictionary()],
+        [Name.Indexed, _separation(Name('/None')), 0, b'\0'],
+    ],
+    ids=['none', 'spot', 'device-n', 'indexed'],
+)
+def test_image_in_separation_inks_may_be_seen_through(pdf, colorspace):
+    page = _add_page(pdf, TEXT + SCAN)
+    page.Resources.XObject.Scan.ColorSpace = pikepdf.Array(colorspace)
+    assert not hide_covered_text(pdf, page)
+
+
+def test_indexed_image_hides_text(pdf):
+    page = _add_page(pdf, TEXT + SCAN)
+    page.Resources.XObject.Scan.ColorSpace = pikepdf.Array(
+        [Name.Indexed, Name.DeviceGray, 0, b'\0']
+    )
+    assert hide_covered_text(pdf, page)
+
+
+def test_text_outside_crop_box_is_kept(pdf):
+    """Text in the margin is not under an image that only fills the crop box."""
+    page = _add_page(pdf, TEXT + b'q 400 0 0 600 100 100 cm /Scan Do Q')
+    page.cropbox = (100, 100, 500, 700)
+    assert not hide_covered_text(pdf, page)
+
+
+def test_image_covers_more_than_crop_box(pdf):
+    page = _add_page(pdf, TEXT + SCAN)
+    page.cropbox = (100, 100, 500, 700)
+    assert hide_covered_text(pdf, page)
 
 
 def test_rendering_mode_is_restored(pdf):
