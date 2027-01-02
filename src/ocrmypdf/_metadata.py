@@ -21,6 +21,7 @@ from pikepdf.models.metadata import PdfMetadata, decode_pdf_date, encode_pdf_dat
 
 from ocrmypdf._defaults import PROGRAM_NAME
 from ocrmypdf._jobcontext import PdfContext
+from ocrmypdf._options import OcrOptions
 from ocrmypdf._version import __version__ as OCRMYPF_VERSION
 from ocrmypdf.languages import bcp47_from_tesseract
 
@@ -353,6 +354,13 @@ def _set_language(pdf: Pdf, languages: list[str]):
     pdf.Root.Lang = lang_tag
 
 
+_PAGE_MODES = {
+    'none': Name.UseNone,
+    'outlines': Name.UseOutlines,
+    'thumbnails': Name.UseThumbs,
+}
+
+
 _BOOLEAN_VIEWER_PREFERENCES = frozenset(
     {
         '/HideToolbar',
@@ -388,6 +396,19 @@ def _copy_viewer_settings(original: Pdf, pdf: Pdf) -> None:
             valid_prefs['/Direction'] = Name(str(direction))
         if valid_prefs:
             pdf.Root.ViewerPreferences = Dictionary(valid_prefs)
+
+
+def _set_viewer_options(pdf: Pdf, options: OcrOptions) -> None:
+    """Set how PDF viewers open the document."""
+    if options.viewer_show_title or options.viewer_fit_window:
+        if not isinstance(pdf.Root.get(Name.ViewerPreferences), Dictionary):
+            pdf.Root.ViewerPreferences = Dictionary()
+        if options.viewer_show_title:
+            pdf.Root.ViewerPreferences.DisplayDocTitle = True
+        if options.viewer_fit_window:
+            pdf.Root.ViewerPreferences.FitWindow = True
+    if options.viewer_panel:
+        pdf.Root.PageMode = _PAGE_MODES[options.viewer_panel]
 
 
 class PikepdfProgress:
@@ -465,6 +486,7 @@ def metadata_fixup(
 
         _copy_viewer_settings(original, pdf)
         _set_language(pdf, options.languages)
+        _set_viewer_options(pdf, options)
         if pdfa_output_type is not None:
             from ocrmypdf.pdfa import prepare_pdfa
 

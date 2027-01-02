@@ -50,6 +50,20 @@ The file will only be overwritten if OCRmyPDF is successful.
 ocrmypdf myfile.pdf myfile.pdf
 ```
 
+### Set how PDF viewers open the file
+
+Use `--viewer-show-title` to show the document title instead of the file
+name in the title bar, `--viewer-fit-window` to resize the window to the
+first page, and `--viewer-panel outlines` or `--viewer-panel thumbnails` to
+open a side panel.
+
+```bash
+ocrmypdf --title "Annual report" --viewer-show-title --viewer-panel outlines input.pdf output.pdf
+```
+
+Settings that are not given are copied from the input file. Some viewers
+ignore these settings, or remember how a file was last opened.
+
 ### Correct page rotation
 
 OCR will attempt to automatic correct the rotation of each page. This

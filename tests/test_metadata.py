@@ -815,3 +815,54 @@ def test_malformed_viewer_settings_keep_pdfa_valid(resources, outdir, outpdf):
         assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(FitWindow=True)
     report = validate_written(outpdf, '2b')
     assert report.verdict == 'pass', report.summary()
+
+
+@pytest.mark.parametrize(
+    'output_args',
+    [
+        ('--output-type', 'pdf'),
+        ('--output-type', 'pdfa-1'),
+        ('--output-type', 'pdfa', '--pdfa-backend', 'ghostscript'),
+    ],
+)
+def test_viewer_options(output_args, viewer_settings_pdf, outpdf):
+    check_ocrmypdf(
+        viewer_settings_pdf,
+        outpdf,
+        *output_args,
+        '--viewer-fit-window',
+        '--viewer-panel',
+        'outlines',
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.Root.PageMode == pikepdf.Name.UseOutlines
+        assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(
+            DisplayDocTitle=True,
+            FitWindow=True,
+            Direction=pikepdf.Name.R2L,
+        )
+
+
+@pytest.mark.parametrize(
+    'panel, page_mode',
+    [
+        ('none', pikepdf.Name.UseNone),
+        ('outlines', pikepdf.Name.UseOutlines),
+        ('thumbnails', pikepdf.Name.UseThumbs),
+    ],
+)
+def test_viewer_options_api(panel, page_mode, resources, outpdf):
+    run_ocrmypdf_api(
+        resources / 'graph.pdf',
+        outpdf,
+        '--viewer-show-title',
+        '--viewer-panel',
+        panel,
+        '--plugin',
+        'tests/plugins/tesseract_noop.py',
+    )
+    with pikepdf.open(outpdf) as pdf:
+        assert pdf.Root.PageMode == page_mode
+        assert pdf.Root.ViewerPreferences == pikepdf.Dictionary(DisplayDocTitle=True)

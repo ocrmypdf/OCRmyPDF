@@ -46,6 +46,8 @@ Rasterizer = Literal['auto', 'ghostscript', 'pypdfium']
 
 PdfaBackend = Literal['auto', 'ghostscript', 'internal']
 
+ViewerPanel = Literal['none', 'outlines', 'thumbnails']
+
 
 class ProcessingMode(StrEnum):
     """OCR processing mode for handling pages with existing text.
@@ -252,6 +254,11 @@ class OcrOptions(BaseModel):
     author: str | None = None
     subject: str | None = None
     keywords: str | None = None
+
+    # Viewer preferences
+    viewer_show_title: bool = False
+    viewer_fit_window: bool = False
+    viewer_panel: ViewerPanel | None = None
 
     # Optimization
     optimize: int = 1

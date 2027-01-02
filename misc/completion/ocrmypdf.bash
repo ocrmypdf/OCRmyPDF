@@ -21,6 +21,9 @@ __ocrmypdf_arguments()
 --author                        (set metadata)
 --subject                       (set metadata)
 --keywords                      (set metadata)
+--viewer-show-title             (show title instead of file name in viewer)
+--viewer-fit-window             (resize viewer window to fit first page)
+--viewer-panel                  (side panel to show in viewer)
 --rotate-pages                  (rotate pages to correct orientation)
 --deskew                        (fix small horizontal alignment skew)
 --clean                         (clean document images before OCR)
@@ -250,6 +253,19 @@ ignore  (always warn but continue processing)"
     fi
 }
 
+__ocrmypdf_viewer-panel()
+{
+    local choices="none       (show no side panel)
+outlines   (show the outlines/bookmarks)
+thumbnails (show the page thumbnails)"
+
+    COMPREPLY=( $( compgen -W "$choices" -- "$cur") )
+    # Remove description if only one completion exists
+    if [[ ${#COMPREPLY[*]} -eq 1 ]]; then
+        COMPREPLY=( ${COMPREPLY[0]%% *} )
+    fi
+}
+
 __ocrmypdf_ocr-engine()
 {
     local choices="auto      (select best available engine)
@@ -309,6 +325,10 @@ __ocrmypdf_check_previous()
             ;;
         -m|--mode)
             __ocrmypdf_mode
+            return 0
+            ;;
+        --viewer-panel)
+            __ocrmypdf_viewer-panel
             return 0
             ;;
         --tagged-pdf-mode)
